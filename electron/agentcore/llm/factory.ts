@@ -73,10 +73,22 @@ export async function createChatClient(config: ClientProviderConfig, modelName: 
   const key = config.apiKey;
   const label = config.label || provider;
   const providerId = config.id || provider;
-  const endpoint = resolveModelEndpoint(providerId, modelName, config.modelEndpoints);
+  // Pass vendor `provider` (e.g. "anthropic") when resolving default endpoint so
+  // custom connection IDs like "prov_123" still route to /messages when vendor is anthropic.
+  const overrideEndpoint = config.modelEndpoints?.[modelName];
+  const endpoint: ChatEndpointKind =
+    overrideEndpoint === "chat" || overrideEndpoint === "responses" || overrideEndpoint === "messages"
+      ? overrideEndpoint
+      : defaultEndpointForProvider(provider);
   const zenHeaders = isZenEndpoint(config) ? zenClientHeaders() : undefined;
   const reasoning = options?.reasoningEffort;
-  const common = { providerId, label, model: modelName, extraHeaders: zenHeaders };
+  const common = {
+    providerId,
+    label,
+    model: modelName,
+    extraHeaders: zenHeaders,
+    ...(reasoning ? { defaultReasoningEffort: reasoning } : {}),
+  };
 
   if (endpoint === "responses") {
     return createOpenAICompatClient({
@@ -128,10 +140,10 @@ export async function createChatClient(config: ClientProviderConfig, modelName: 
         // custom Anthropic-compatible base instead of the native API.
         return createOpenAICompatClient({ ...common, baseUrl: config.baseUrl.trim().replace(/\/+$/, ""), apiKey: key, reasoningStyle: "effort" });
       }
-      return createAnthropicClient({ ...common, apiKey: key });
+      return createAnthropicClient({ ...common, baseUrl: config.baseUrl?.trim(), apiKey: key });
     }
     case "google":
-      return createGoogleClient({ ...common, apiKey: key });
+      return createGoogleClient({ ...common, baseUrl: config.baseUrl?.trim(), apiKey: key });
     case "azure": {
       const isUrl = Boolean(config.baseUrl && /^https?:\/\//i.test(config.baseUrl));
       return createOpenAICompatClient({

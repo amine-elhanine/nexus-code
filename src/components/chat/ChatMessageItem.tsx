@@ -10,6 +10,7 @@ import {
   Lightbulb,
   Loader2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   FileText,
   FileCode,
@@ -55,91 +56,8 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export type DeliverableChipItem = {
-  filename: string;
-  name: string;
-  extension: string;
-  meta?: string;
-};
-
-export function extractDeliverablesFromText(text: string): DeliverableChipItem[] {
-  if (!text) return [];
-  const results: DeliverableChipItem[] = [];
-  const seen = new Set<string>();
-  const extGroup = "(?:pptx|ppsx|xlsx|xls|pdf|docx|doc|png|jpg|jpeg|svg|webp|gif|csv|txt|md|html|tex)";
-
-  // 1. Explicit lines with File / Deliverable / Generated / Output / Document / Presentation etc.
-  // e.g. **File:** `Attack on Titan Presentation.pptx` (13 slides), File: ElGrande Toto.pptx, Deliverable created: foo.pptx
-  const linePattern = new RegExp(
-    "(?:^|\\n)[^\\r\\n]*?(?:File|Deliverable(?:\\s+created)?|Generated(?:\\s+file)?|Document|Presentation|Spreadsheet|Report|Output):?(?:\\*\\*)?\\s*:?\\s*[`\"'*]*([^\\r\\n`\"'*()<>]+\\." + extGroup + ")[`\"'*]*(?:\\s*\\(([^)]+)\\))?",
-    "gi"
-  );
-  let m: RegExpExecArray | null;
-  while ((m = linePattern.exec(text)) !== null) {
-    const rawPath = m[1].trim();
-    const filename = rawPath.replace(/\\/g, "/").split("/").pop() || rawPath;
-    if (!seen.has(filename.toLowerCase())) {
-      seen.add(filename.toLowerCase());
-      const ext = filename.split(".").pop()?.toLowerCase() || "";
-      results.push({
-        filename,
-        name: filename.replace(/\.[^.]+$/, ""),
-        extension: ext,
-        meta: m[2]?.trim(),
-      });
-    }
-  }
-
-  // 2. Markdown links: [name.pptx](...) or [Download](name.pptx)
-  const linkPattern = new RegExp("\\[([^\\]]+?\\." + extGroup + ")\\]\\([^)]+\\)", "gi");
-  while ((m = linkPattern.exec(text)) !== null) {
-    const rawPath = m[1].trim();
-    const filename = rawPath.replace(/\\/g, "/").split("/").pop() || rawPath;
-    if (!seen.has(filename.toLowerCase())) {
-      seen.add(filename.toLowerCase());
-      const ext = filename.split(".").pop()?.toLowerCase() || "";
-      results.push({
-        filename,
-        name: filename.replace(/\.[^.]+$/, ""),
-        extension: ext,
-      });
-    }
-  }
-
-  // 3. Fallback scan for inline filenames in backticks: `file.pptx` or `file.docx`
-  const codePattern = new RegExp("`([^`\\r\\n]+\\." + extGroup + ")`", "gi");
-  while ((m = codePattern.exec(text)) !== null) {
-    const rawPath = m[1].trim();
-    const filename = rawPath.replace(/\\/g, "/").split("/").pop() || rawPath;
-    if (!seen.has(filename.toLowerCase())) {
-      seen.add(filename.toLowerCase());
-      const ext = filename.split(".").pop()?.toLowerCase() || "";
-      results.push({
-        filename,
-        name: filename.replace(/\.[^.]+$/, ""),
-        extension: ext,
-      });
-    }
-  }
-
-  // 4. Bold filenames: **file.pptx** or **financial_summary.xlsx**
-  const boldPattern = new RegExp("\\*\\*([^*\\r\\n]+\\." + extGroup + ")\\*\\*", "gi");
-  while ((m = boldPattern.exec(text)) !== null) {
-    const rawPath = m[1].trim();
-    const filename = rawPath.replace(/\\/g, "/").split("/").pop() || rawPath;
-    if (!seen.has(filename.toLowerCase())) {
-      seen.add(filename.toLowerCase());
-      const ext = filename.split(".").pop()?.toLowerCase() || "";
-      results.push({
-        filename,
-        name: filename.replace(/\.[^.]+$/, ""),
-        extension: ext,
-      });
-    }
-  }
-
-  return results;
-}
+import { extractDeliverablesFromText, type DeliverableChipItem } from "../../utils/deliverables.js";
+export { extractDeliverablesFromText, type DeliverableChipItem };
 
 export function CopyTextButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -474,6 +392,14 @@ export function parseEventText(text: string, kind?: string): ParsedStepMeta {
           category: "run",
           badgeLabel: "BASH",
           title: "Execute command",
+          toolName: tool,
+          command: arg,
+        };
+      case "run_data_analysis":
+        return {
+          category: "run",
+          badgeLabel: "DATA",
+          title: "Run data analysis",
           toolName: tool,
           command: arg,
         };
@@ -1036,11 +962,13 @@ function StepItemView({
   isExpanded,
   onToggle,
   onOpenArtifact,
+  onOpenFile,
 }: {
   step: NormalizedStep;
   isExpanded: boolean;
   onToggle: () => void;
   onOpenArtifact?: (artifact: ArtifactItem) => void;
+  onOpenFile?: (path: string) => void;
 }) {
   const isRunning = step.status === "running";
   const isError = step.status === "error";
@@ -1065,6 +993,15 @@ function StepItemView({
     }
     return lines.join("\n");
   }, [step.detail, step.command, step.target, step.query, step.skill, step.title, isRunning]);
+
+  const diffPreviewLines = useMemo(() => {
+    if (!isExpanded || !detailText || step.category !== "write") return null;
+    const rawLines = detailText.split(/\r?\n/);
+    const hasDiffMarkers = rawLines.some((l) => /^(\+|-|@@ )/.test(l) && !/^(\+\+\+|---)/.test(l));
+    return hasDiffMarkers ? rawLines : null;
+  }, [isExpanded, detailText, step.category]);
+
+  const clickableFile = Boolean(onOpenFile && step.target && step.fileExt && !/^https?:\/\//i.test(step.target));
 
   return (
     <div className={`agent-timeline-step ${step.status}`}>
@@ -1091,9 +1028,24 @@ function StepItemView({
             )}
 
             {(step.displayFile || step.target) && (
-              <span className="step-target-name" title={step.target || step.displayFile}>
-                {step.displayFile || formatTarget(step.target!)}
-              </span>
+              clickableFile ? (
+                <button
+                  type="button"
+                  className="step-target-name"
+                  style={{ background: "transparent", border: 0, padding: 0, cursor: "pointer", textDecoration: "underline dotted", textUnderlineOffset: 2, font: "inherit", color: "inherit" }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenFile?.(step.target!);
+                  }}
+                  title={`Open ${step.target} in Editor`}
+                >
+                  {step.displayFile || formatTarget(step.target!)}
+                </button>
+              ) : (
+                <span className="step-target-name" title={step.target || step.displayFile}>
+                  {step.displayFile || formatTarget(step.target!)}
+                </span>
+              )
             )}
 
             {step.lineRange && (
@@ -1171,7 +1123,33 @@ function StepItemView({
                   </span>
                   <CopyTextButton text={detailText} />
                 </div>
-                <pre className={`step-detail-pre ${step.category === "thinking" ? "thinking-detail-pre" : ""}`}>{detailText}</pre>
+                {diffPreviewLines ? (
+                  <pre className="step-detail-pre">
+                    {diffPreviewLines.map((line, i) => {
+                      const isAdd = line.startsWith("+") && !line.startsWith("+++");
+                      const isDel = line.startsWith("-") && !line.startsWith("---");
+                      const isHunk = line.startsWith("@@");
+                      return (
+                        <div
+                          key={i}
+                          style={
+                            isAdd
+                              ? { color: "var(--success, #34d399)", background: "rgba(52, 211, 153, 0.08)" }
+                              : isDel
+                                ? { color: "var(--danger, #f87171)", background: "rgba(248, 113, 113, 0.08)" }
+                                : isHunk
+                                  ? { color: "var(--accent, #60a5fa)", opacity: 0.85 }
+                                  : undefined
+                          }
+                        >
+                          {line || " "}
+                        </div>
+                      );
+                    })}
+                  </pre>
+                ) : (
+                  <pre className={`step-detail-pre ${step.category === "thinking" ? "thinking-detail-pre" : ""}`}>{detailText}</pre>
+                )}
               </div>
             )}
           </div>
@@ -1188,6 +1166,7 @@ export function ActivityGroupView({
   onOpenArtifact,
   onOpenImage,
   onOpenAttachment,
+  onOpenFile,
 }: {
   events: ChatItem[];
   running: boolean;
@@ -1195,6 +1174,7 @@ export function ActivityGroupView({
   onOpenArtifact?: (artifact: ArtifactItem) => void;
   onOpenImage?: (src: string) => void;
   onOpenAttachment?: (attachment: ChatAttachment) => void;
+  onOpenFile?: (path: string) => void;
 }) {
   const steps = useMemo(
     () => normalizeActivityEvents(events, running, currentText),
@@ -1334,6 +1314,7 @@ export function ActivityGroupView({
                     isExpanded={isStepExpanded}
                     onToggle={() => toggleStep(step.id)}
                     onOpenArtifact={onOpenArtifact}
+                    onOpenFile={onOpenFile}
                   />
                 );
               })}
@@ -1368,25 +1349,40 @@ export function ChatItemView(props: Parameters<typeof ChatItemViewInner>[0]) {
 function ChatItemViewInner({
   message,
   index,
+  sessionId,
   artifacts,
   onOpenArtifact,
   onOpenImage,
   onOpenAttachment,
   onEditMessage,
+  onEditAndSubmit,
   onForkChat,
   onRegenerate,
+  branchInfo,
+  onSwitchBranch,
+  onFeedback,
 }: {
   message: ChatItem;
   index?: number;
+  sessionId?: string;
   artifacts?: ArtifactItem[];
   onOpenArtifact?: (artifact: ArtifactItem) => void;
   onOpenImage?: (src: string) => void;
   onOpenAttachment?: (attachment: ChatAttachment) => void;
   onEditMessage?: (index: number, text: string) => void;
+  onEditAndSubmit?: (index: number, text: string) => void;
   onForkChat?: (index: number) => void;
   onRegenerate?: (index: number) => void;
+  branchInfo?: { forkIndex: number; current: number; total: number };
+  onSwitchBranch?: (forkIndex: number, targetZeroBasedIndex: number) => void;
+  onFeedback?: (index: number, feedback: "up" | "down" | null) => void;
 }) {
-  const [feedback, setFeedback] = useState<"up" | "down" | null>(null);
+  const [feedback, setFeedback] = useState<"up" | "down" | null>(message.userFeedback ?? null);
+  useEffect(() => {
+    setFeedback(message.userFeedback ?? null);
+  }, [message.userFeedback]);
+  const [editingInline, setEditingInline] = useState(false);
+  const [editDraft, setEditDraft] = useState(message.text || "");
   const deliverables = useMemo<ArtifactItem[]>(() => {
     if (message.role !== "assistant") return [];
     const seen = new Set<string>();
@@ -1546,15 +1542,96 @@ function ChatItemViewInner({
           ))}
         </div>
       )}
-      <RichMarkdown source={message.text} className="chat-message-text" />
-      {message.role === "user" && (
+      {editingInline && message.role === "user" ? (
+        <div className="message-inline-edit">
+          <textarea
+            className="message-inline-edit-textarea"
+            value={editDraft}
+            onChange={(e) => setEditDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setEditingInline(false);
+              } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey || !e.shiftKey)) {
+                e.preventDefault();
+                const next = editDraft.trim();
+                if (next && typeof index === "number") {
+                  setEditingInline(false);
+                  onEditAndSubmit?.(index, next);
+                }
+              }
+            }}
+            rows={Math.min(10, Math.max(2, editDraft.split("\n").length))}
+            autoFocus
+          />
+          <div className="message-inline-edit-actions">
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              onClick={() => setEditingInline(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={!editDraft.trim()}
+              onClick={() => {
+                const next = editDraft.trim();
+                if (next && typeof index === "number") {
+                  setEditingInline(false);
+                  onEditAndSubmit?.(index, next);
+                }
+              }}
+            >
+              Save &amp; Submit
+            </button>
+          </div>
+        </div>
+      ) : (
+        <RichMarkdown
+          source={message.text}
+          className="chat-message-text"
+          persistPrefix={sessionId && typeof index === "number" ? `${sessionId}:m${index}` : undefined}
+        />
+      )}
+      {message.role === "user" && !editingInline && (
         <div className="message-actions-bar">
+          {branchInfo && branchInfo.total > 1 && onSwitchBranch && (
+            <div className="branch-switcher" title="Switch conversation branch">
+              <button
+                type="button"
+                className="msg-action-btn branch-nav-btn"
+                disabled={branchInfo.current <= 1}
+                onClick={() => onSwitchBranch(branchInfo.forkIndex, branchInfo.current - 2)}
+                aria-label="Previous branch"
+              >
+                <ChevronLeft size={12} />
+              </button>
+              <span className="branch-counter">{branchInfo.current} / {branchInfo.total}</span>
+              <button
+                type="button"
+                className="msg-action-btn branch-nav-btn"
+                disabled={branchInfo.current >= branchInfo.total}
+                onClick={() => onSwitchBranch(branchInfo.forkIndex, branchInfo.current)}
+                aria-label="Next branch"
+              >
+                <ChevronRight size={12} />
+              </button>
+            </div>
+          )}
           <CopyTextButton text={message.text} />
-          {onEditMessage && typeof index === "number" && (
+          {(onEditAndSubmit || onEditMessage) && typeof index === "number" && (
             <button
               type="button"
               className="msg-action-btn"
-              onClick={() => onEditMessage(index, message.text)}
+              onClick={() => {
+                if (onEditAndSubmit) {
+                  setEditDraft(message.text);
+                  setEditingInline(true);
+                } else {
+                  onEditMessage?.(index, message.text);
+                }
+              }}
               title="Edit & retry from this message"
             >
               <Pencil size={12} />
@@ -1576,6 +1653,29 @@ function ChatItemViewInner({
       )}
       {message.role === "assistant" && Boolean(message.text?.trim()) && (
         <div className="message-actions-bar">
+          {branchInfo && branchInfo.total > 1 && onSwitchBranch && (
+            <div className="branch-switcher" title="Switch conversation branch">
+              <button
+                type="button"
+                className="msg-action-btn branch-nav-btn"
+                disabled={branchInfo.current <= 1}
+                onClick={() => onSwitchBranch(branchInfo.forkIndex, branchInfo.current - 2)}
+                aria-label="Previous branch"
+              >
+                <ChevronLeft size={12} />
+              </button>
+              <span className="branch-counter">{branchInfo.current} / {branchInfo.total}</span>
+              <button
+                type="button"
+                className="msg-action-btn branch-nav-btn"
+                disabled={branchInfo.current >= branchInfo.total}
+                onClick={() => onSwitchBranch(branchInfo.forkIndex, branchInfo.current)}
+                aria-label="Next branch"
+              >
+                <ChevronRight size={12} />
+              </button>
+            </div>
+          )}
           <CopyTextButton text={message.text} />
           {onRegenerate && typeof index === "number" && (
             <button
@@ -1603,7 +1703,11 @@ function ChatItemViewInner({
           <button
             type="button"
             className={`msg-action-btn feedback-up ${feedback === "up" ? "active" : ""}`}
-            onClick={() => setFeedback((prev) => (prev === "up" ? null : "up"))}
+            onClick={() => {
+              const next = feedback === "up" ? null : "up";
+              setFeedback(next);
+              if (typeof index === "number") onFeedback?.(index, next);
+            }}
             title="Helpful response"
             aria-label="Helpful response"
           >
@@ -1612,7 +1716,11 @@ function ChatItemViewInner({
           <button
             type="button"
             className={`msg-action-btn feedback-down ${feedback === "down" ? "active" : ""}`}
-            onClick={() => setFeedback((prev) => (prev === "down" ? null : "down"))}
+            onClick={() => {
+              const next = feedback === "down" ? null : "down";
+              setFeedback(next);
+              if (typeof index === "number") onFeedback?.(index, next);
+            }}
             title="Needs improvement"
             aria-label="Needs improvement"
           >
@@ -1681,7 +1789,7 @@ export function StreamingAssistantMessage({
         </div>
       )}
 
-      <RichMarkdown source={text} className="chat-message-text" />
+      <RichMarkdown source={text} className="chat-message-text" streaming />
     </div>
   );
 }

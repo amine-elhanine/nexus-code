@@ -130,10 +130,16 @@ function metaPath() {
 // nbDir() because every notebook path (sources, chats, library, vectors,
 // audio, documents) flows through it.
 function assertNotebookId(notebookId: string): string {
-  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(notebookId)) {
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(notebookId) || notebookId.includes("..")) {
     throw new Error(`Invalid notebook id: ${JSON.stringify(String(notebookId).slice(0, 80))}`);
   }
   return notebookId;
+}
+function assertSourceId(sourceId: string): string {
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(sourceId) || sourceId.includes("..")) {
+    throw new Error(`Invalid source id: ${JSON.stringify(String(sourceId).slice(0, 80))}`);
+  }
+  return sourceId;
 }
 function nbDir(notebookId: string) {
   return path.join(notebooksRoot(), assertNotebookId(notebookId));
@@ -408,6 +414,8 @@ export async function touchNotebook(notebookId: string): Promise<void> {
 }
 
 export async function deleteNotebookSource(notebookId: string, sourceId: string): Promise<{ sources: NotebookSource[] }> {
+  assertNotebookId(notebookId);
+  assertSourceId(sourceId);
   const sources = await mutateJson<NotebookSource[]>(
     sourcesPath(notebookId),
     [],

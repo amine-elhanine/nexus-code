@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { parseSymbolsFromCode } from "./code-tools.js";
+import { ensureSymbolParsersReady } from "./symbol-parser.js";
 
 type IndexedFile = { mtimeMs: number; size: number; symbols: string[]; imports: string[]; references?: string[]; dependencies?: string[] };
 type ProjectIndex = { version: 1; files: Record<string, IndexedFile> };
@@ -66,6 +67,7 @@ function resolveImport(from: string, imported: string, files: Set<string>) {
 
 export async function getProjectIndexSection(projectRoot: string, task = "") {
   const root = path.resolve(projectRoot);
+  await ensureSymbolParsersReady().catch(() => false);
   const old = await load(root);
   const next: Record<string, IndexedFile> = {};
   for (const relative of await walk(root)) {

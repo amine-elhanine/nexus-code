@@ -1,0 +1,305 @@
+/* Phase 3: OpenAI Codex / Claude Code Parity Styles for Code Mode */
+
+/* Live status badges on Code sidebar session rows */
+.session-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.session-live-badge.running {
+  background: rgba(99, 102, 241, 0.16);
+  color: #a5b4fc;
+  border: 1px solid rgba(99, 102, 241, 0.34);
+}
+
+.session-live-badge.approval {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+}
+
+.session-live-badge.diff {
+  background: var(--bg-surface-2, rgba(255, 255, 255, 0.06));
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.session-live-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: phase3Pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes phase3Pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+
+/* Split diff + commit bar + branch switcher in DiffView */
+.git-diff-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--bg-surface-2, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  border-radius: 7px;
+  padding: 2px;
+}
+
+.git-diff-view-toggle .git-diff-action-btn.active {
+  background: var(--accent-soft, rgba(139, 92, 246, 0.22));
+  color: var(--text-primary);
+}
+
+.git-commit-bar,
+.git-branch-create-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-surface-2, rgba(255, 255, 255, 0.02));
+}
+
+.git-commit-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  padding: 5px 9px;
+}
+
+.git-commit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.git-feedback-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--text-primary);
+  border-bottom: 1px solid rgba(16, 185, 129, 0.28);
+}
+
+.git-feedback-banner button {
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.git-staged-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.git-diff-split-panel {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.git-diff-split-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.04));
+}
+
+.git-diff-split-cell {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  overflow: hidden;
+  padding: 1px 6px;
+  border-right: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.06));
+}
+
+.git-diff-split-cell:last-child {
+  border-right: none;
+}
+
+.git-diff-split-cell.deleted {
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.git-diff-split-cell.added {
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.git-diff-split-cell.empty {
+  background: var(--bg-surface-2, rgba(255, 255, 255, 0.02));
+  opacity: 0.45;
+}
+
+/* Multi-tab Searchable Terminal + Fix in Agent */
+.xterm-view-wrapper {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.xterm-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-surface-2, rgba(255, 255, 255, 0.03));
+  flex-shrink: 0;
+}
+
+.xterm-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  min-width: 0;
+}
+
+.xterm-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border: 1px solid transparent;
+  user-select: none;
+}
+
+.xterm-tab.active {
+  background: var(--bg-surface, rgba(255, 255, 255, 0.08));
+  color: var(--text-primary);
+  border-color: var(--border-default, rgba(255, 255, 255, 0.14));
+}
+
+.xterm-tab-close,
+.xterm-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 5px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.xterm-tool-btn:hover,
+.xterm-tool-btn.active {
+  background: var(--bg-surface, rgba(255, 255, 255, 0.1));
+  color: var(--text-primary);
+}
+
+.xterm-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.xterm-fix-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(167, 139, 250, 0.45);
+  background: rgba(139, 92, 246, 0.18);
+  color: #ddd6fe;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.xterm-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.xterm-search-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  padding: 3px 8px;
+}
+
+.xterm-search-count {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  padding: 0 4px;
+}
+
+.xterm-panes-host {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.xterm-container {
+  width: 100%;
+  height: 100%;
+}
+
+/* Code composer live steering & worktree isolation pill */
+.code-composer-send-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.composer-steer-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(99, 102, 241, 0.45);
+  background: rgba(99, 102, 241, 0.22);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.composer-tool-btn.worktree-active {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.4);
+  color: #34d399;
+}

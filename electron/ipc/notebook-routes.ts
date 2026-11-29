@@ -443,11 +443,42 @@ export function registerNotebookRoutes(ctx: MainIpcContext): void {
   ipcMain.handle("notebook:embedding-provider:remove", async (_event, providerId: string) => (await removeEmbeddingProvider(providerId)).map((p) => ({ ...p, apiKey: p.apiKey ? "********" : "" })));
   ipcMain.handle("notebook:embedding-provider:test", async (_event, input: EmbeddingEndpoint & { model: string; id?: string }) => {
     let apiKey = input.apiKey || "";
-    // Saved providers come back with a masked key — resolve the real one so
-    // testing an existing entry doesn't authenticate with "********".
+    let baseUrl = (input.baseUrl || "").trim();
+    // Saved providers come back with a masked key — resolve the real one only
+    // when the target baseUrl matches the saved provider's origin so a
+    // compromised renderer cannot exfiltrate stored embedding keys.
     if (isMaskedSecret(apiKey) && input.id) {
-      apiKey = (await listEmbeddingProviders()).find((p) => p.id === input.id)?.apiKey || "";
+      const stored = (await listEmbeddingProviders()).find((p) => p.id === input.id);
+      if (stored?.apiKey) {
+        const defaultBases: Record<string, string> = {
+          openai: "https://api.openai.com",
+          gemini: "https://generativelanguage.googleapis.com",
+          cohere: "https://api.cohere.com",
+          ollama: "http://127.0.0.1:11434",
+        };
+        const expectedBase = (stored.baseUrl || defaultBases[stored.kind] || "").trim();
+        if (!baseUrl) {
+          baseUrl = expectedBase;
+        } else if (expectedBase) {
+          let reqOrigin = "";
+          let expOrigin = "";
+          try {
+            reqOrigin = new URL(baseUrl).origin;
+            expOrigin = new URL(expectedBase).origin;
+          } catch {
+            throw new Error("Invalid embedding base URL.");
+          }
+          if (reqOrigin !== expOrigin) {
+            throw new Error("Refusing to send stored embedding API key to a different base URL origin.");
+          }
+        } else {
+          throw new Error("Refusing to send stored embedding API key to an unverified base URL.");
+        }
+        apiKey = stored.apiKey;
+      } else {
+        apiKey = "";
+      }
     }
-    return testEmbeddingEndpoint({ ...input, apiKey });
+    return testEmbeddingEndpoint({ ...input, baseUrl: baseUrl || input.baseUrl, apiKey });
   });
 }

@@ -135,7 +135,11 @@ export function PluginUiModal({
     return () => window.removeEventListener("message", onMessage);
   }, [api, pluginId, mode, onClose]);
 
-  const srcDoc = useMemo(() => (html === null ? undefined : `${BRIDGE_SHIM}${html}`), [html]);
+  const srcDoc = useMemo(() => {
+    if (html === null) return undefined;
+    const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">`;
+    return `${cspMeta}${BRIDGE_SHIM}${html}`;
+  }, [html]);
 
   return (
     <Modal title={title} subtitle={`Plugin UI · ${pluginId}${slot ? ` · ${slot}` : ""}`} onClose={onClose} wide>

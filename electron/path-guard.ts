@@ -17,10 +17,17 @@ export async function safePath(
   requested: string,
   options: { forWrite?: boolean } = {},
 ): Promise<string> {
+  if (typeof requested !== "string" || requested.includes("\0")) {
+    throw new Error("Invalid file path.");
+  }
   const root = await fs.realpath(path.resolve(projectRoot));
+  const isWin = process.platform === "win32";
+  const cmp = (p: string) => (isWin ? p.toLowerCase() : p);
+  const rootCmp = cmp(root);
   const stripped = stripProjectRoot(requested, projectRoot);
   const candidate = path.resolve(root, stripped || ".");
-  if (candidate !== root && !candidate.startsWith(`${root}${path.sep}`)) {
+  const candCmp = cmp(candidate);
+  if (candCmp !== rootCmp && !candCmp.startsWith(`${rootCmp}${path.sep}`)) {
     throw new Error("Path escapes the selected project root.");
   }
   if (options.forWrite) {
@@ -30,19 +37,22 @@ export async function safePath(
     }
   }
   // Resolve the existing target, or the nearest existing parent for a new
-  // file. This prevents a lexical-safe path from traversing an in-repo
-  // symlink that points outside the selected project.
+  // file. This prevents a lexical-safe path (or dangling symlink) from
+  // traversing an in-repo symlink that points outside the selected project.
   let probe = candidate;
-  while (probe !== root) {
+  while (cmp(probe) !== rootCmp) {
     try {
       const realProbe = await fs.realpath(probe);
-      if (realProbe !== root && !realProbe.startsWith(`${root}${path.sep}`)) {
+      const realCmp = cmp(realProbe);
+      if (realCmp !== rootCmp && !realCmp.startsWith(`${rootCmp}${path.sep}`)) {
         throw new Error("Path follows a symlink outside the selected project root.");
       }
       break;
     } catch (error: unknown) {
       if ((error as { code?: string })?.code !== "ENOENT") throw error;
-      probe = path.dirname(probe);
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
     }
   }
   return candidate;

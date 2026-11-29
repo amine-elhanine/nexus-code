@@ -3,24 +3,27 @@ import { createPortal } from "react-dom";
 import {
   Sparkles, Paperclip, ArrowUp, Square, Search, BarChart3, FileText,
   X, Presentation, Table2, Globe, Code2, PanelRight, Plus, Terminal, Brain, Bot,
-  Maximize2, Minimize2
+  Maximize2, Minimize2, Mic, AudioLines, Image as ImageIcon, Check, FolderOpen
 } from "lucide-react";
 import { suggestsCodeMode } from "../utils/modeSuggestion.js";
+import { collectSessionArtifacts } from "../utils/session-artifacts.js";
 import { ChatItemView, StreamingAssistantMessage, ActivityGroupView } from "../components/chat/ChatMessageItem.js";
 import { SlashCommandPopup, filterSlashCommands, type SlashCommand } from "../components/chat/SlashCommandPopup.js";
-import { ATTACHMENT_ACCEPT } from "../utils/attachments.js";
+import { ATTACHMENT_ACCEPT, isImageAttachment, formatAttachmentSize } from "../utils/attachments.js";
 import { insertAtCursor } from "../utils/textarea.js";
 import { useAutosizeTextarea } from "../state/useComposer.js";
 import { ChatShell } from "../components/chat/ChatShell.js";
-import type { ChatItem, ProviderConfig, ProviderDefinition, ChatAttachment, SkillInfo, AgentUsage, AgentContextUsageSnapshot, ArtifactItem, SessionRecord } from "../types.js";
+import type { ChatItem, ProviderConfig, ProviderDefinition, ChatAttachment, SkillInfo, AgentUsage, AgentContextUsageSnapshot, ArtifactItem, SessionRecord, HomeToolMode } from "../types.js";
 import type { HomeMemoryStructureView } from "../state/useHomeController.js";
 import { SlidingPlanDrawer, extractLatestPlan } from "../components/chat/SlidingPlanDrawer.js";
-import { HomeCanvasDrawer } from "../components/home/HomeCanvasDrawer.js";
+import { HomeArtifactsPanel } from "../components/home/HomeArtifactsPanel.js";
+const HomeCanvasDrawer = lazy(() => import("../components/home/HomeCanvasDrawer.js").then((module) => ({ default: module.HomeCanvasDrawer })));
 import { SidebarBrowser } from "../components/browser/SidebarBrowser.js";
 import { CodeInspectorSidebar } from "../components/code/CodeInspectorSidebar.js";
 import { MemoryView } from "./MemoryView.js";
 import { buildInspectorGoals, buildInspectorTasks } from "../utils/inspector.js";
 import { ModelSelect } from "./AgentView.js";
+import { VoiceModeOverlay } from "../components/voice/VoiceModeOverlay.js";
 
 const XTermView = lazy(() => import("../components/terminal/XTermView.js").then((module) => ({ default: module.XTermView })));
 
@@ -34,7 +37,7 @@ export interface HomeViewProps {
   messages: ChatItem[];
   draft: string;
   setDraft: (value: string) => void;
-  submit: (override?: string) => void;
+  submit: (override?: string, toolMode?: HomeToolMode) => void;
   running: boolean;
   onStop: () => void;
   streamingText: string;
@@ -64,8 +67,13 @@ export interface HomeViewProps {
   customCommands?: SlashCommand[];
   skills?: SkillInfo[];
   onRefreshSkills?: () => void;
+  homeFiles?: HomeFile[];
+  homeSessionFiles?: HomeFile[];
+  onRefreshSessionFiles?: () => void;
   onTruncateSession?: (fromIndex: number) => Promise<any>;
   onForkSession?: (fromIndex: number) => Promise<any>;
+  onSwitchBranch?: (forkIndex: number, targetIndex: number) => Promise<any>;
+  onRecordFeedback?: (messageIndex: number, feedback: "up" | "down" | null) => Promise<any>;
   /** Phase 5 mode routing: hands the current draft to Code mode (App switches
    *  the area and seeds the Code composer). */
   onHandoffToCode?: (draft: string) => void;
@@ -78,11 +86,12 @@ export interface HomeViewProps {
   onClearSessionMemory?: () => void;
 }
 
-const TOOL_PILLS = [
-  { id: "search", label: "Search", icon: <Search size={13} />, prefix: "Search the web for: ", placeholder: "Search the web for current facts, news, or sources..." },
-  { id: "visualize", label: "Visualize", icon: <BarChart3 size={13} />, prefix: "Create an interactive visual diagram or chart for: ", placeholder: "Describe the chart, graph, or interactive widget to build..." },
-  { id: "document", label: "Document", icon: <FileText size={13} />, prefix: "Create a polished document deliverable for: ", placeholder: "Describe the report (.docx/.pdf), slide deck (.pptx), or sheet (.xlsx)..." },
-  { id: "research", label: "Deep Research", icon: <Sparkles size={13} />, prefix: "Conduct deep multi-source research with citations on: ", placeholder: "Ask a complex topic for deep multi-source web research..." },
+const HOME_TOOL_MODES: Array<{ id: Exclude<HomeToolMode, "auto">; label: string; icon: ReactNode; placeholder: string }> = [
+  { id: "search", label: "Search web", icon: <Globe size={13} />, placeholder: "Search the web for current facts, news, or sources..." },
+  { id: "research", label: "Deep research", icon: <Sparkles size={13} />, placeholder: "Ask a complex topic for deep multi-source web research..." },
+  { id: "canvas", label: "Canvas", icon: <FileText size={13} />, placeholder: "Describe a document, report, or guide to co-edit in Canvas..." },
+  { id: "image", label: "Create image", icon: <ImageIcon size={13} />, placeholder: "Describe an illustration, diagram, or visual to create..." },
+  { id: "data", label: "Analyze data", icon: <BarChart3 size={13} />, placeholder: "Ask to analyze CSV/XLSX data, compute stats, or build charts..." },
 ];
 
 const STARTER_PROMPTS = [
@@ -144,8 +153,15 @@ export function HomeView({
   onOpenImage,
   onOpenAttachment,
   customCommands = [],
+  skills = [],
+  onRefreshSkills,
+  homeFiles = [],
+  homeSessionFiles = [],
+  onRefreshSessionFiles,
   onTruncateSession,
   onForkSession,
+  onSwitchBranch,
+  onRecordFeedback,
   onHandoffToCode,
   daemons = [],
   onOpenAllDaemons,
@@ -155,17 +171,26 @@ export function HomeView({
   onRemoveHomeFact,
   onClearSessionMemory,
 }: HomeViewProps) {
+  const api = window.nexus;
   const messagesViewportRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const plusBtnRef = useRef<HTMLButtonElement>(null);
 
-  const [activePill, setActivePill] = useState<string | null>(null);
+  const [toolMode, setToolMode] = useState<HomeToolMode>("auto");
+  const [showPlusMenu, setShowPlusMenu] = useState(false);
+  const [plusMenuPos, setPlusMenuPos] = useState<{ bottom: number; left: number }>({ bottom: 96, left: 24 });
   const [selectedCanvasFile, setSelectedCanvasFile] = useState<string | null>(null);
   const [rightSidebarOpen, setRightSidebarOpen] = useState(false);
   const [rightSidebarTab, setRightSidebarTab] = useState<string>("inspector");
   const [inspectorTabOpen, setInspectorTabOpen] = useState(true);
+  const [artifactsTabOpen, setArtifactsTabOpen] = useState(true);
   const [terminalTabOpen, setTerminalTabOpen] = useState(false);
   const [memoryTabOpen, setMemoryTabOpen] = useState(false);
+  const sessionArtifacts = useMemo(
+    () => collectSessionArtifacts({ sessionFiles: homeSessionFiles, messages, liveEvents }),
+    [homeSessionFiles, messages, liveEvents]
+  );
   const [browserTabs, setBrowserTabs] = useState<Array<{ id: string; url: string; title: string }>>([]);
   const [agentBrowserTab, setAgentBrowserTab] = useState<{ active: boolean; url: string; title: string }>({
     active: false,
@@ -180,6 +205,59 @@ export function HomeView({
   const [isSidebarExpanded, setIsSidebarExpanded] = useState(false);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const lastSkillsFetchRef = useRef<number>(0);
+
+  // Voice dictation + Voice Mode state
+  const [dictating, setDictating] = useState(false);
+  const [dictatingSeconds, setDictatingSeconds] = useState(0);
+  const [voiceModeOpen, setVoiceModeOpen] = useState(false);
+  const dictationRecRef = useRef<MediaRecorder | null>(null);
+  const dictationStreamRef = useRef<MediaStream | null>(null);
+  const dictationChunksRef = useRef<BlobPart[]>([]);
+  const dictationTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastAutoCanvasRef = useRef<string>("");
+
+  useEffect(() => {
+    const onWidgetAsk = (event: Event) => {
+      const prompt = (event as CustomEvent<string>).detail;
+      if (typeof prompt !== "string" || !prompt.trim()) return;
+      if (!running) submit(prompt, toolMode);
+      else setDraft(prompt);
+    };
+    window.addEventListener("nexus:widget-ask", onWidgetAsk);
+    return () => window.removeEventListener("nexus:widget-ask", onWidgetAsk);
+  }, [running, submit, setDraft, toolMode]);
+
+  useEffect(() => {
+    if (!showPlusMenu) return;
+    const close = (e: PointerEvent | MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".home-plus-menu-popover") || target?.closest(".home-plus-trigger")) return;
+      setShowPlusMenu(false);
+    };
+    const closeOnResize = () => setShowPlusMenu(false);
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("resize", closeOnResize);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("resize", closeOnResize);
+    };
+  }, [showPlusMenu]);
+
+  // Auto-open Canvas when Canvas mode produces a new artifact
+  useEffect(() => {
+    if (toolMode !== "canvas") return;
+    const latestArtEvent = [...liveEvents].reverse().find((ev) => ev.kind === "artifact" && ev.artifact);
+    const artPath = latestArtEvent?.artifact?.path || latestArtEvent?.artifact?.filename;
+    if (artPath && artPath !== lastAutoCanvasRef.current) {
+      lastAutoCanvasRef.current = artPath;
+      setSelectedCanvasFile(artPath);
+      setRightSidebarTab("artifact");
+      setRightSidebarOpen(true);
+    }
+  }, [liveEvents, toolMode]);
 
   const [rightSidebarWidth, setRightSidebarWidth] = useState<number>(() => {
     try {
@@ -232,12 +310,11 @@ export function HomeView({
     window.addEventListener("pointercancel", handlePointerUp);
   }, [rightSidebarWidth]);
 
-  // Close opened artifact/file in sidebar whenever active session switches
+  // Clear single-file preview when switching sessions; keep the session Artifacts window synced
   useEffect(() => {
     setSelectedCanvasFile(null);
     setIsSidebarExpanded(false);
-    setRightSidebarOpen(false);
-    setRightSidebarTab("inspector");
+    setRightSidebarTab((curr) => (curr === "artifact" ? "artifacts" : curr));
   }, [activeSessionId]);
 
   const handleToggleAddMenu = (e?: React.MouseEvent) => {
@@ -320,6 +397,8 @@ export function HomeView({
         setRightSidebarTab(browserTabs[browserTabs.length - 1].id);
       } else if (inspectorTabOpen) {
         setRightSidebarTab("inspector");
+      } else if (artifactsTabOpen) {
+        setRightSidebarTab("artifacts");
       } else if (terminalTabOpen) {
         setRightSidebarTab("terminal");
       } else if (memoryTabOpen) {
@@ -330,11 +409,12 @@ export function HomeView({
         setRightSidebarOpen(false);
       }
     }
-  }, [rightSidebarTab, browserTabs, inspectorTabOpen, terminalTabOpen, memoryTabOpen, selectedCanvasFile]);
+  }, [rightSidebarTab, browserTabs, inspectorTabOpen, artifactsTabOpen, terminalTabOpen, memoryTabOpen, selectedCanvasFile]);
 
   const closeSidebarTab = useCallback(
     (tab: string) => {
       let nextInspector = inspectorTabOpen;
+      let nextArtifacts = artifactsTabOpen;
       let nextTerminal = terminalTabOpen;
       let nextUserTabs = browserTabs;
       let nextAgentBrowser = agentBrowserTab.active;
@@ -344,6 +424,9 @@ export function HomeView({
       if (tab === "inspector") {
         nextInspector = false;
         setInspectorTabOpen(false);
+      } else if (tab === "artifacts") {
+        nextArtifacts = false;
+        setArtifactsTabOpen(false);
       } else if (tab === "terminal") {
         nextTerminal = false;
         setTerminalTabOpen(false);
@@ -364,6 +447,8 @@ export function HomeView({
       if (rightSidebarTab === tab) {
         if (nextInspector) {
           setRightSidebarTab("inspector");
+        } else if (nextArtifacts) {
+          setRightSidebarTab("artifacts");
         } else if (nextTerminal) {
           setRightSidebarTab("terminal");
         } else if (nextUserTabs.length > 0) {
@@ -379,7 +464,7 @@ export function HomeView({
         }
       }
     },
-    [inspectorTabOpen, terminalTabOpen, browserTabs, agentBrowserTab.active, selectedCanvasFile, memoryTabOpen, rightSidebarTab]
+    [inspectorTabOpen, artifactsTabOpen, terminalTabOpen, browserTabs, agentBrowserTab.active, selectedCanvasFile, memoryTabOpen, rightSidebarTab]
   );
 
   // Automatically follow browser agent activity in Watching mode
@@ -497,7 +582,34 @@ export function HomeView({
   useAutosizeTextarea(textareaRef, draft, { min: 26, max: 160 });
 
   const isEmpty = messages.length === 0 && !streamingText && liveEvents.length === 0;
-  const matchingCommands = slashQuery !== null ? filterSlashCommands(slashQuery, customCommands) : [];
+  const matchingCommands = slashQuery !== null ? filterSlashCommands(slashQuery, customCommands, [], "home") : [];
+
+  type MentionItem =
+    | { kind: "skill"; name: string; description: string }
+    | { kind: "file"; path: string; name: string };
+
+  const mentionItems = useMemo<MentionItem[]>(() => {
+    if (mentionQuery === null) return [];
+    const q = mentionQuery.toLowerCase();
+    const skillItems: MentionItem[] = skills
+      .filter((s) => s.name.toLowerCase().includes(q) || (s.description || "").toLowerCase().includes(q))
+      .slice(0, 6)
+      .map((s) => ({ kind: "skill", name: s.name, description: s.description || "" }));
+    const fileItems: MentionItem[] = homeFiles
+      .filter((f) => f.path.toLowerCase().includes(q) || f.name.toLowerCase().includes(q))
+      .slice(0, 6)
+      .map((f) => ({ kind: "file", path: f.path, name: f.name }));
+    return [...skillItems, ...fileItems].slice(0, 8);
+  }, [mentionQuery, skills, homeFiles]);
+
+  const insertMentionItem = (item: MentionItem) => {
+    const replacement = item.kind === "skill" ? `@${item.name} ` : `@${item.path} `;
+    const result = insertAtCursor(textareaRef.current, draft, /@([a-zA-Z0-9_./-]*)$/, () => replacement);
+    if (!result) return;
+    setDraft(result.nextDraft);
+    setMentionQuery(null);
+    textareaRef.current?.focus();
+  };
 
   const handleSlashSelect = (cmd: SlashCommand) => {
     const result = insertAtCursor(textareaRef.current, draft, /(?:^|\s)\/([a-zA-Z0-9_-]*)$/, (match) => {
@@ -509,7 +621,128 @@ export function HomeView({
     setSlashQuery(null);
   };
 
+  const stopDictation = useCallback((commit: boolean) => {
+    if (dictationTimerRef.current) {
+      clearInterval(dictationTimerRef.current);
+      dictationTimerRef.current = null;
+    }
+    const rec = dictationRecRef.current;
+    dictationRecRef.current = null;
+    if (!commit) {
+      dictationChunksRef.current = [];
+    }
+    if (rec && rec.state !== "inactive") {
+      rec.stop();
+    } else if (dictationStreamRef.current) {
+      dictationStreamRef.current.getTracks().forEach((t) => t.stop());
+      dictationStreamRef.current = null;
+    }
+    setDictating(false);
+    setDictatingSeconds(0);
+  }, []);
+
+  const startDictation = useCallback(async () => {
+    if (dictating) {
+      stopDictation(true);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      // Fallback to browser SpeechRecognition if available
+      const SR = (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any }).SpeechRecognition
+        || (window as unknown as { webkitSpeechRecognition?: any }).webkitSpeechRecognition;
+      if (SR) {
+        try {
+          const recog = new SR();
+          recog.continuous = false;
+          recog.interimResults = false;
+          recog.onresult = (evt: any) => {
+            const transcript = Array.from(evt.results || []).map((r: any) => r[0]?.transcript || "").join(" ").trim();
+            if (transcript) {
+              setDraft(draft ? `${draft.trimEnd()} ${transcript}` : transcript);
+            }
+          };
+          recog.start();
+        } catch { /* ignore */ }
+      }
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      dictationStreamRef.current = stream;
+      dictationChunksRef.current = [];
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : "audio/webm";
+      const rec = new MediaRecorder(stream, { mimeType });
+      dictationRecRef.current = rec;
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) dictationChunksRef.current.push(ev.data);
+      };
+      rec.onstop = async () => {
+        dictationStreamRef.current?.getTracks().forEach((t) => t.stop());
+        dictationStreamRef.current = null;
+        const chunks = dictationChunksRef.current;
+        dictationChunksRef.current = [];
+        if (chunks.length === 0 || !api?.transcribeAudio) return;
+        const blob = new Blob(chunks, { type: mimeType });
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const dataUrl = String(reader.result || "");
+          const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
+          if (!base64) return;
+          try {
+            const res = await api.transcribeAudio({ audioBase64: base64, mimeType });
+            if (res.text?.trim()) {
+              setDraft(draft ? `${draft.trimEnd()} ${res.text.trim()}` : res.text.trim());
+              textareaRef.current?.focus();
+            }
+          } catch { /* ignore */ }
+        };
+        reader.readAsDataURL(blob);
+      };
+      rec.start(250);
+      setDictating(true);
+      setDictatingSeconds(0);
+      dictationTimerRef.current = setInterval(() => {
+        setDictatingSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      setDictating(false);
+    }
+  }, [dictating, stopDictation, api, draft, setDraft]);
+
+  useEffect(() => {
+    return () => {
+      if (dictationTimerRef.current) clearInterval(dictationTimerRef.current);
+      if (dictationStreamRef.current) {
+        dictationStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, []);
+
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionQuery !== null && mentionItems.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setMentionIndex((i) => (i + 1) % mentionItems.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setMentionIndex((i) => (i - 1 + mentionItems.length) % mentionItems.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        insertMentionItem(mentionItems[mentionIndex]);
+        return;
+      }
+      if (e.key === "Escape") {
+        setMentionQuery(null);
+        return;
+      }
+    }
+
     if (slashQuery !== null && matchingCommands.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -532,37 +765,22 @@ export function HomeView({
       }
     }
 
+    if (e.key === "Backspace" && !draft && toolMode !== "auto") {
+      e.preventDefault();
+      setToolMode("auto");
+      return;
+    }
+
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (!running && (draft.trim() || attachments.length > 0)) {
-
-        let submitOverride: string | undefined;
-        const pillObj = TOOL_PILLS.find((p) => p.id === activePill);
-        if (pillObj && draft.trim() && !draft.startsWith(pillObj.prefix)) {
-          submitOverride = `${pillObj.prefix}${draft.trim()}`;
-        }
         stickToBottomRef.current = true;
         scrollToBottom(true);
-        submit(submitOverride);
-        setActivePill(null);
+        submit(undefined, toolMode);
         setSlashQuery(null);
+        setMentionQuery(null);
       }
     }
-  };
-
-  const handleApplyToolPill = (pill: typeof TOOL_PILLS[0]) => {
-    if (activePill === pill.id) {
-      setActivePill(null);
-      if (draft.startsWith(pill.prefix)) {
-        // Keep user draft clean without mutating text
-      }
-    } else {
-      setActivePill(pill.id);
-      if (!draft.startsWith(pill.prefix)) {
-        // Mode guidance is applied cleanly on submit
-      }
-    }
-    textareaRef.current?.focus();
   };
 
   const saveAndAttachFile = (file: File, fallbackName?: string) => {
@@ -636,9 +854,10 @@ export function HomeView({
               setRightSidebarOpen((prev) => {
                 const next = !prev;
                 if (next) {
-                  if (!inspectorTabOpen && !terminalTabOpen && browserTabs.length === 0 && !agentBrowserTab.active && !selectedCanvasFile && !memoryTabOpen) {
+                  if (!inspectorTabOpen && !artifactsTabOpen && !terminalTabOpen && browserTabs.length === 0 && !agentBrowserTab.active && !selectedCanvasFile && !memoryTabOpen) {
                     setInspectorTabOpen(true);
-                    setRightSidebarTab("inspector");
+                    setArtifactsTabOpen(true);
+                    setRightSidebarTab("artifacts");
                   }
                 }
                 return next;
@@ -707,47 +926,70 @@ export function HomeView({
                     onOpenImage={onOpenImage}
                   />
                 ) : (
-                  <ChatItemView
-                    key={`msg-${block.index}`}
-                    message={block.message}
-                    index={block.index}
-                    artifacts={block.artifacts}
-                    onOpenAttachment={onOpenAttachment}
-                    onOpenImage={onOpenImage}
-                    onOpenArtifact={(art) => {
-                      setSelectedCanvasFile(art.path || art.filename || art.name);
-                      setRightSidebarTab("artifact");
-                      setRightSidebarOpen(true);
-                    }}
-                    onEditMessage={
-                      onTruncateSession && block.message.role === "user" && !running
-                        ? async (idx, newText) => {
-                            await onTruncateSession(idx);
-                            submit(newText);
-                          }
-                        : undefined
-                    }
-                    onForkChat={
-                      onForkSession && !running
-                        ? (idx) => {
-                            void onForkSession(idx);
-                          }
-                        : undefined
-                    }
-                    onRegenerate={
-                      onTruncateSession && block.message.role === "assistant" && !running
-                        ? async (idx) => {
-                            let userIdx = idx - 1;
-                            while (userIdx >= 0 && messages[userIdx]?.role !== "user") userIdx--;
-                            if (userIdx >= 0 && messages[userIdx]?.role === "user") {
-                              const promptText = messages[userIdx].text || "";
-                              await onTruncateSession(userIdx);
-                              submit(promptText);
-                            }
-                          }
-                        : undefined
-                    }
-                  />
+                  (() => {
+                    const bGroup = activeSession?.branches?.[String(block.index)];
+                    const branchTotal = bGroup?.allVariants?.length
+                      ? bGroup.allVariants.length + (bGroup.activeIdx >= bGroup.allVariants.length && block.index < messages.length ? 1 : 0)
+                      : 0;
+                    const branchInfo = branchTotal > 1 && bGroup
+                      ? { forkIndex: block.index, current: Math.min(bGroup.activeIdx, branchTotal - 1) + 1, total: branchTotal }
+                      : undefined;
+                    return (
+                      <ChatItemView
+                        key={`msg-${block.index}`}
+                        message={block.message}
+                        index={block.index}
+                        sessionId={activeSessionId}
+                        artifacts={block.artifacts}
+                        onOpenAttachment={onOpenAttachment}
+                        onOpenImage={onOpenImage}
+                        onOpenArtifact={(art) => {
+                          setSelectedCanvasFile(art.path || art.filename || art.name);
+                          setRightSidebarTab("artifact");
+                          setRightSidebarOpen(true);
+                        }}
+                        branchInfo={branchInfo}
+                        onSwitchBranch={running || !onSwitchBranch ? undefined : (forkIdx, targetIdx) => void onSwitchBranch(forkIdx, targetIdx)}
+                        onFeedback={!onRecordFeedback ? undefined : (idx, fb) => void onRecordFeedback(idx, fb)}
+                        onEditAndSubmit={
+                          onTruncateSession && block.message.role === "user" && !running
+                            ? async (idx, newText) => {
+                                await onTruncateSession(idx);
+                                submit(newText, toolMode);
+                              }
+                            : undefined
+                        }
+                        onEditMessage={
+                          onTruncateSession && block.message.role === "user" && !running
+                            ? (idx, newText) => {
+                                setDraft(newText);
+                                void onTruncateSession(idx);
+                              }
+                            : undefined
+                        }
+                        onForkChat={
+                          onForkSession && !running
+                            ? (idx) => {
+                                void onForkSession(idx);
+                              }
+                            : undefined
+                        }
+                        onRegenerate={
+                          onTruncateSession && block.message.role === "assistant" && !running
+                            ? async (idx) => {
+                                let userIdx = idx - 1;
+                                while (userIdx >= 0 && messages[userIdx]?.role !== "user") userIdx--;
+                                if (userIdx >= 0 && messages[userIdx]?.role === "user") {
+                                  const promptText = messages[userIdx].text || "";
+                                  await onTruncateSession(userIdx);
+                                  submit(promptText, toolMode);
+                                }
+                              }
+                            : undefined
+                        }
+                      />
+                    );
+                  })()
                 ),
               )}
 
@@ -827,6 +1069,8 @@ export function HomeView({
               filter={slashQuery}
               items={matchingCommands}
               customCommands={customCommands}
+              defaults={[]}
+              scope="home"
               selectedIndex={slashIndex}
               onSelect={handleSlashSelect}
             />
@@ -842,27 +1086,62 @@ export function HomeView({
             />
           )}
 
+          {mentionQuery !== null && mentionItems.length > 0 && (
+            <div className="mention-popup" role="listbox" aria-label="Mention skills or workspace files">
+              {mentionItems.map((item, idx) => (
+                <button
+                  key={item.kind === "skill" ? `skill:${item.name}` : `file:${item.path}`}
+                  type="button"
+                  className={`mention-item ${idx === mentionIndex ? "active" : ""}`}
+                  onClick={() => insertMentionItem(item)}
+                >
+                  <span className="mention-badge">{item.kind === "skill" ? "SKILL" : "FILE"}</span>
+                  <span className="mention-name">{item.kind === "skill" ? `@${item.name}` : item.path}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="home-composer-box">
-            {/* Attachment preview strip */}
+            {/* Image thumbnail previews + document attachment pills */}
             {attachments.length > 0 && (
-              <div className="home-composer-attachments">
-                {attachments.map((att, idx) => (
-                  <div key={idx} className="home-attachment-pill">
-                    <FileText size={12} />
-                    <span style={{ maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {att.name}
-                    </span>
-                    <button
-                      className="btn-icon-sm"
-                      onClick={() => {
-                        setAttachments((p) => p.filter((_, i) => i !== idx));
-                        setAttachedImages((imgs) => imgs.filter((u) => u !== att.url));
-                      }}
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                ))}
+              <div className="home-composer-thumbs">
+                {attachments.map((att, idx) =>
+                  isImageAttachment(att) ? (
+                    <div key={`${att.url}-${idx}`} className="home-attach-thumb">
+                      <img src={att.url} alt={att.name} onClick={() => onOpenAttachment?.(att)} />
+                      <button
+                        type="button"
+                        className="home-attach-thumb-remove"
+                        onClick={() => {
+                          setAttachments((p) => p.filter((_, i) => i !== idx));
+                          setAttachedImages((imgs) => imgs.filter((u) => u !== att.url));
+                        }}
+                        title="Remove image"
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  ) : (
+                    <div key={`${att.name}-${idx}`} className="home-attachment-pill">
+                      <FileText size={12} />
+                      <span style={{ maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {att.name}
+                      </span>
+                      <small style={{ opacity: 0.65, fontSize: 10 }}>{formatAttachmentSize(att.size)}</small>
+                      <button
+                        type="button"
+                        className="btn-icon-sm"
+                        onClick={() => {
+                          setAttachments((p) => p.filter((_, i) => i !== idx));
+                          setAttachedImages((imgs) => imgs.filter((u) => u !== att.url));
+                        }}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  )
+                )}
               </div>
             )}
 
@@ -870,67 +1149,162 @@ export function HomeView({
             <textarea
               ref={textareaRef}
               className="home-composer-textarea"
-              placeholder={TOOL_PILLS.find((p) => p.id === activePill)?.placeholder || (isEmpty ? "Ask anything, or request a document..." : "Ask anything... (Enter to send)")}
+              placeholder={
+                HOME_TOOL_MODES.find((m) => m.id === toolMode)?.placeholder ||
+                (isEmpty ? "Message Nexus, drop images, or type @ for skills/files…" : "Reply… (Enter to send, / commands, @ mentions)")
+              }
               value={draft}
               onChange={(e) => {
                 const val = e.target.value;
                 setDraft(val);
-                const slashMatch = val.match(/(?:^|\s)\/([a-zA-Z0-9_-]*)$/);
-                if (slashMatch) {
-                  setSlashQuery(slashMatch[1]);
-                } else {
+                const cursor = e.target.selectionStart ?? val.length;
+                const beforeCursor = val.slice(0, cursor);
+                const mentionMatch = beforeCursor.match(/@([a-zA-Z0-9_./-]*)$/);
+                if (mentionMatch) {
+                  setMentionQuery(mentionMatch[1]);
+                  setMentionIndex(0);
                   setSlashQuery(null);
+                  const now = Date.now();
+                  if (now - lastSkillsFetchRef.current > 5000) {
+                    lastSkillsFetchRef.current = now;
+                    onRefreshSkills?.();
+                  }
+                  return;
+                } else {
+                  setMentionQuery(null);
                 }
+                const slashMatch = beforeCursor.match(/(?:^|\s)\/([a-zA-Z0-9_-]*)$/);
+                if (slashMatch) setSlashQuery(slashMatch[1]);
+                else setSlashQuery(null);
               }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               rows={1}
             />
 
-            {/* Model / effort / context selector — lives inside the composer,
-                ChatGPT-style, instead of crowding the top bar. */}
-            <div className="home-composer-modelrow">
-              <ModelSelect
-                selectedProviderId={selectedProviderId}
-                selectedModel={selectedModel}
-                selectedEffort={selectedEffort}
-                providers={providers}
-                definitions={definitions}
-                switchModel={switchModel}
-                switchEffort={switchEffort}
-                onOpenProviders={onOpenProviders}
-                sessionUsage={sessionUsage}
-                contextUsage={contextUsage}
-                activeSessionId={activeSessionId}
-              />
-            </div>
-
-            {/* Bottom Toolbar: Tools on Left, Send on Right */}
+            {/* Whisper-Clean 2-Row Bottom Toolbar: + Tools on Left, Mic + Voice + Send on Right */}
             <div className="home-composer-toolbar">
               <div className="home-composer-tools-group">
                 <button
+                  ref={plusBtnRef}
                   type="button"
-                  className="composer-tool-btn"
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Attach file or image"
+                  className="composer-tool-btn home-plus-trigger"
+                  onClick={() => {
+                    const rect = plusBtnRef.current?.getBoundingClientRect();
+                    if (rect) {
+                      setPlusMenuPos({
+                        bottom: Math.max(16, window.innerHeight - rect.top + 8),
+                        left: Math.max(12, Math.min(rect.left, window.innerWidth - 235)),
+                      });
+                    }
+                    setShowPlusMenu((v) => !v);
+                  }}
+                  title="Attach files or choose tool mode"
                 >
-                  <Paperclip size={13} />
+                  <Plus size={15} />
                 </button>
-                {TOOL_PILLS.map((pill) => (
-                  <button
-                    key={pill.id}
-                    type="button"
-                    className={`composer-tool-btn ${activePill === pill.id ? "active" : ""}`}
-                    onClick={() => handleApplyToolPill(pill)}
-                    title={pill.prefix}
+
+                {showPlusMenu && typeof document !== "undefined" && createPortal(
+                  <div
+                    className="home-plus-menu-popover"
+                    style={{ bottom: `${plusMenuPos.bottom}px`, left: `${plusMenuPos.left}px` }}
+                    role="menu"
                   >
-                    {pill.icon}
-                    <span>{pill.label}</span>
-                  </button>
-                ))}
+                    <button
+                      type="button"
+                      className="home-plus-menu-item"
+                      onClick={() => {
+                        setShowPlusMenu(false);
+                        fileInputRef.current?.click();
+                      }}
+                    >
+                      <Paperclip size={14} />
+                      <span>Attach photos &amp; files</span>
+                    </button>
+                    <div className="home-plus-menu-divider" />
+                    {HOME_TOOL_MODES.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        className={`home-plus-menu-item ${toolMode === m.id ? "active" : ""}`}
+                        onClick={() => {
+                          setToolMode(toolMode === m.id ? "auto" : m.id);
+                          setShowPlusMenu(false);
+                          textareaRef.current?.focus();
+                        }}
+                      >
+                        {m.icon}
+                        <span>{m.label}</span>
+                        {toolMode === m.id && <Check size={12} style={{ marginLeft: "auto" }} />}
+                      </button>
+                    ))}
+                  </div>,
+                  document.body
+                )}
+
+                {toolMode !== "auto" && (() => {
+                  const activeModeObj = HOME_TOOL_MODES.find((m) => m.id === toolMode);
+                  if (!activeModeObj) return null;
+                  return (
+                    <span className="home-tool-mode-pill">
+                      {activeModeObj.icon}
+                      <span>{activeModeObj.label}</span>
+                      <button type="button" onClick={() => setToolMode("auto")} title="Clear mode">
+                        <X size={12} />
+                      </button>
+                    </span>
+                  );
+                })()}
+
+                <ModelSelect
+                  selectedProviderId={selectedProviderId}
+                  selectedModel={selectedModel}
+                  selectedEffort={selectedEffort}
+                  providers={providers}
+                  definitions={definitions}
+                  switchModel={switchModel}
+                  switchEffort={switchEffort}
+                  onOpenProviders={onOpenProviders}
+                  sessionUsage={sessionUsage}
+                  contextUsage={contextUsage}
+                  activeSessionId={activeSessionId}
+                />
               </div>
 
               <div className="home-composer-send-group">
+                {dictating ? (
+                  <div className="voice-dictate-pill">
+                    <span className="voice-dictate-dot" />
+                    <span>0:{String(dictatingSeconds).padStart(2, "0")}</span>
+                    <button type="button" className="voice-dictate-btn" onClick={() => stopDictation(false)} title="Cancel dictation">
+                      <X size={12} />
+                    </button>
+                    <button type="button" className="voice-dictate-btn" onClick={() => stopDictation(true)} title="Finish dictation">
+                      <Check size={12} />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="composer-tool-btn"
+                    onClick={() => void startDictation()}
+                    title="Voice dictation"
+                    aria-label="Voice dictation"
+                  >
+                    <Mic size={14} />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="composer-tool-btn"
+                  onClick={() => setVoiceModeOpen(true)}
+                  title="Open hands-free Voice Mode"
+                  aria-label="Open Voice Mode"
+                >
+                  <AudioLines size={14} />
+                </button>
+
                 {running ? (
                   <button
                     type="button"
@@ -945,15 +1319,7 @@ export function HomeView({
                     type="button"
                     className="composer-send-btn"
                     disabled={!draft.trim() && attachments.length === 0}
-                    onClick={() => {
-                      const pillObj = TOOL_PILLS.find((p) => p.id === activePill);
-                      if (pillObj && draft.trim() && !draft.startsWith(pillObj.prefix)) {
-                        submit(`${pillObj.prefix}${draft.trim()}`);
-                      } else {
-                        submit();
-                      }
-                      setActivePill(null);
-                    }}
+                    onClick={() => submit(undefined, toolMode)}
                     title="Send message (Enter)"
                   >
                     <ArrowUp size={16} />
@@ -1018,6 +1384,36 @@ export function HomeView({
                       closeSidebarTab("inspector");
                     }}
                     title="Close Inspector"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              )}
+
+              {artifactsTabOpen && (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  className={`sidebar-tab ${rightSidebarTab === "artifacts" ? "active" : ""}`}
+                  onClick={() => setRightSidebarTab("artifacts")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") setRightSidebarTab("artifacts");
+                  }}
+                  title="Session Artifacts"
+                >
+                  <FolderOpen size={12} />
+                  <span className="sidebar-tab-text">Artifacts</span>
+                  {sessionArtifacts.length > 0 && (
+                    <span className="sidebar-tab-count">{sessionArtifacts.length}</span>
+                  )}
+                  <button
+                    type="button"
+                    className="sidebar-tab-close-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closeSidebarTab("artifacts");
+                    }}
+                    title="Close Artifacts"
                   >
                     <X size={11} />
                   </button>
@@ -1195,6 +1591,19 @@ export function HomeView({
                       type="button"
                       className="sidebar-tab-add-item"
                       onClick={() => {
+                        setArtifactsTabOpen(true);
+                        setRightSidebarTab("artifacts");
+                        setRightSidebarOpen(true);
+                        setShowAddTabMenu(false);
+                      }}
+                    >
+                      <FolderOpen size={13} />
+                      <span>Artifacts</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="sidebar-tab-add-item"
+                      onClick={() => {
                         setTerminalTabOpen(true);
                         setRightSidebarTab("terminal");
                         setRightSidebarOpen(true);
@@ -1283,12 +1692,48 @@ export function HomeView({
                   setMemoryTabOpen(true);
                   setRightSidebarTab("memory");
                 }}
+                onOpenArtifacts={() => {
+                  setArtifactsTabOpen(true);
+                  setRightSidebarTab("artifacts");
+                  setRightSidebarOpen(true);
+                }}
+                artifactsCount={sessionArtifacts.length}
                 onNavigateUrl={(url) => {
                   addUserBrowserTab(url);
                 }}
                 onOpenAllDaemons={() => onOpenAllDaemons?.()}
               />
             </div>
+
+            {/* Sidebar Tab: Session Artifacts */}
+            {artifactsTabOpen && (
+              <div
+                style={{
+                  display: rightSidebarTab === "artifacts" ? "flex" : "none",
+                  flex: 1,
+                  minHeight: 0,
+                  width: "100%",
+                  height: "100%",
+                }}
+              >
+                <HomeArtifactsPanel
+                  artifacts={sessionArtifacts}
+                  selectedPath={selectedCanvasFile}
+                  sessionTitle={sessionTitle}
+                  running={running}
+                  onSelectArtifact={(artifactPath) => {
+                    setSelectedCanvasFile(artifactPath);
+                    setRightSidebarTab("artifact");
+                    setRightSidebarOpen(true);
+                  }}
+                  onDownloadArtifact={(artifactPath) => onDownloadFile?.(artifactPath)}
+                  onOpenExternal={(artifactPath) => {
+                    void api?.openHomeFile?.(artifactPath);
+                  }}
+                  onRefresh={onRefreshSessionFiles}
+                />
+              </div>
+            )}
 
             {/* Sidebar Tab 2: Terminal */}
             {terminalTabOpen && (
@@ -1383,19 +1828,22 @@ export function HomeView({
                   height: "100%",
                 }}
               >
-                <HomeCanvasDrawer
-                  filePath={selectedCanvasFile}
-                  scope="home"
-                  width="100%"
-                  isExpanded={isSidebarExpanded}
-                  onToggleExpand={() => setIsSidebarExpanded((prev) => !prev)}
-                  refreshToken={running ? "running" : `${messages.length}`}
-                  onClose={() => {
-                    closeSidebarTab("artifact");
-                  }}
-                  onDownload={(path: string) => onDownloadFile?.(path)}
-                  onRefine={(prompt: string) => submit(prompt)}
-                />
+                <Suspense fallback={null}>
+                  <HomeCanvasDrawer
+                    filePath={selectedCanvasFile}
+                    sessionId={activeSessionId}
+                    scope="home"
+                    width="100%"
+                    isExpanded={isSidebarExpanded}
+                    onToggleExpand={() => setIsSidebarExpanded((prev) => !prev)}
+                    refreshToken={running ? "running" : `${messages.length}`}
+                    onClose={() => {
+                      closeSidebarTab("artifact");
+                    }}
+                    onDownload={(path: string) => onDownloadFile?.(path)}
+                    onRefine={(prompt: string) => submit(prompt)}
+                  />
+                </Suspense>
               </div>
             )}
 
@@ -1433,6 +1881,16 @@ export function HomeView({
         </aside>
       )}
       </div>
+      <VoiceModeOverlay
+        open={voiceModeOpen}
+        onClose={() => setVoiceModeOpen(false)}
+        running={running}
+        latestAssistantText={
+          [...messages].reverse().find((m) => m.role === "assistant" && m.text?.trim())?.text || ""
+        }
+        selectedProviderId={selectedProviderId}
+        onSendTranscript={(spoken) => submit(spoken, toolMode)}
+      />
     </div>
   );
 }

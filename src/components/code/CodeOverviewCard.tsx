@@ -72,15 +72,9 @@ export const CodeOverviewCard: React.FC<CodeOverviewCardProps> = ({
     return () => window.removeEventListener("pointerdown", handleOutsideClick);
   }, [isExpanded]);
 
-  const defaultItems = [
-    { text: "Code sidebar: Task list header + search, relative times, Show more", status: "completed" as const },
-    { text: "Code composer: ZCode layout (model right, quick links row, shorter placeholder)", status: "completed" as const },
-    { text: "Typecheck + build verify", status: "completed" as const },
-  ];
-
   const itemsToDisplay = planItems && planItems.length > 0
     ? planItems.map((p) => ({ text: p.content, status: p.status }))
-    : defaultItems;
+    : [];
 
   const completedCount = itemsToDisplay.filter((i) => i.status === "completed").length;
   const totalCount = itemsToDisplay.length;

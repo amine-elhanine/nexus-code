@@ -5,6 +5,7 @@ import {
   FileJson, FileText, Sparkles
 } from "lucide-react";
 import "../../utils/monaco-setup.js";
+import { getStoredThemeId, isThemeLight } from "../../state/theme.js";
 
 interface MonacoEditorViewProps {
   activeFile: string;
@@ -15,6 +16,7 @@ interface MonacoEditorViewProps {
   setContent: (content: string) => void;
   dirty: boolean;
   save: () => void;
+  revealLocation?: { path: string; line: number; column?: number; nonce: number } | null;
 }
 
 function detectLanguage(filePath: string): string {
@@ -72,17 +74,20 @@ function detectLanguage(filePath: string): string {
 
 export const MonacoEditorView: React.FC<MonacoEditorViewProps> = ({
   activeFile,
-  openFiles,
-  setActiveFile,
-  setOpenFiles,
+  openFiles: _openFiles,
+  setActiveFile: _setActiveFile,
+  setOpenFiles: _setOpenFiles,
   content,
   setContent,
   dirty,
   save,
+  revealLocation,
 }) => {
   const [wordWrap, setWordWrap] = useState<"on" | "off">("on");
   const [minimap, setMinimap] = useState(false);
+  const [isLight, setIsLight] = useState(() => isThemeLight(getStoredThemeId()));
   const editorRef = useRef<any>(null);
+  const monacoRef = useRef<any>(null);
   // Ctrl+S is registered once at mount; a plain closure would capture the
   // FIRST render's save/fileContent and silently write stale buffer content.
   const saveRef = useRef(save);
@@ -90,10 +95,34 @@ export const MonacoEditorView: React.FC<MonacoEditorViewProps> = ({
     saveRef.current = save;
   }, [save]);
 
+  useEffect(() => {
+    if (!revealLocation || !editorRef.current || revealLocation.path !== activeFile) return;
+    const editor = editorRef.current;
+    const lineNumber = Math.max(1, Number(revealLocation.line) || 1);
+    const column = Math.max(1, Number(revealLocation.column) || 1);
+    try {
+      editor.revealLineInCenter(lineNumber);
+      editor.setPosition({ lineNumber, column });
+      editor.focus();
+    } catch { /* ignore if model still initializing */ }
+  }, [revealLocation, activeFile]);
+
+  useEffect(() => {
+    const onThemeChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: string; isLight?: boolean }>).detail;
+      const nextLight = typeof detail?.isLight === "boolean" ? detail.isLight : isThemeLight(getStoredThemeId());
+      setIsLight(nextLight);
+      monacoRef.current?.editor?.setTheme(nextLight ? "nexus-light" : "nexus-dark");
+    };
+    window.addEventListener("nexus-theme-change", onThemeChange);
+    return () => window.removeEventListener("nexus-theme-change", onThemeChange);
+  }, []);
+
   const language = detectLanguage(activeFile);
 
   const handleEditorDidMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
+    monacoRef.current = monaco;
 
     // Define custom dark theme matching Nexus aesthetics
     monaco.editor.defineTheme("nexus-dark", {
@@ -120,21 +149,36 @@ export const MonacoEditorView: React.FC<MonacoEditorViewProps> = ({
       },
     });
 
-    monaco.editor.setTheme("nexus-dark");
+    monaco.editor.defineTheme("nexus-light", {
+      base: "vs",
+      inherit: true,
+      rules: [
+        { token: "comment", foreground: "64748b", fontStyle: "italic" },
+        { token: "keyword", foreground: "7c3aed" },
+        { token: "string", foreground: "047857" },
+        { token: "number", foreground: "b45309" },
+        { token: "type", foreground: "0369a1" },
+        { token: "function", foreground: "1d4ed8" },
+      ],
+      colors: {
+        "editor.background": "#f8fafc",
+        "editor.foreground": "#0f172a",
+        "editor.lineHighlightBackground": "#f1f5f9",
+        "editorLineNumber.foreground": "#94a3b8",
+        "editorLineNumber.activeForeground": "#6d28d9",
+        "editorIndentGuide.background": "#e2e8f0",
+        "editorIndentGuide.activeBackground": "#cbd5e1",
+        "editorCursor.foreground": "#6d28d9",
+        "editor.selectionBackground": "#ddd6fe",
+      },
+    });
+
+    monaco.editor.setTheme(isThemeLight(getStoredThemeId()) ? "nexus-light" : "nexus-dark");
 
     // Add Ctrl+S / Cmd+S save hotkey
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
       saveRef.current();
     });
-  };
-
-  const closeTab = (fileToClose: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const remaining = openFiles.filter((f) => f !== fileToClose);
-    setOpenFiles(remaining);
-    if (activeFile === fileToClose) {
-      setActiveFile(remaining[remaining.length - 1] || "");
-    }
   };
 
   if (!activeFile) {
@@ -149,32 +193,14 @@ export const MonacoEditorView: React.FC<MonacoEditorViewProps> = ({
 
   return (
     <div className="monaco-editor-container">
-      {/* File Tabs */}
+      {/* Compact active file breadcrumb + toolbar (tabs live in the right sidebar strip) */}
       <div className="monaco-tab-bar">
-        <div className="monaco-tab-list">
-          {openFiles.map((file) => {
-            const fileName = file.split("/").pop() || file;
-            const isActive = file === activeFile;
-            return (
-              <div
-                key={file}
-                className={`monaco-tab ${isActive ? "active" : ""}`}
-                onClick={() => setActiveFile(file)}
-                title={file}
-              >
-                <FileCode2 size={13} className="monaco-tab-icon" />
-                <span className="monaco-tab-title">{fileName}</span>
-                {isActive && dirty && <span className="monaco-dirty-dot" title="Unsaved changes">●</span>}
-                <button
-                  className="monaco-tab-close"
-                  onClick={(e) => closeTab(file, e)}
-                  title="Close tab"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            );
-          })}
+        <div className="monaco-tab-list" style={{ alignItems: "center", gap: 6, paddingLeft: 10 }}>
+          <FileCode2 size={13} className="monaco-tab-icon" />
+          <span className="monaco-tab-title" title={activeFile} style={{ fontSize: 12, opacity: 0.88 }}>
+            {activeFile}
+          </span>
+          {dirty && <span className="monaco-dirty-dot" title="Unsaved changes">●</span>}
         </div>
 
         {/* Editor Toolbar Actions */}
@@ -215,7 +241,7 @@ export const MonacoEditorView: React.FC<MonacoEditorViewProps> = ({
           path={activeFile}
           language={language}
           value={content}
-          theme="nexus-dark"
+          theme={isLight ? "nexus-light" : "nexus-dark"}
           onChange={(value) => setContent(value || "")}
           onMount={handleEditorDidMount}
           options={{

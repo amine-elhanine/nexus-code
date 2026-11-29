@@ -27,7 +27,7 @@ export default defineConfig({
               return undefined;
             }
             if (id.includes("react") || id.includes("react-dom")) return "react";
-            if (id.includes("@monaco-editor")) return "monaco";
+            if (id.includes("monaco-editor")) return "monaco";
             if (id.includes("@xterm")) return "xterm";
             if (id.includes("lucide-react")) return "icons";
           }

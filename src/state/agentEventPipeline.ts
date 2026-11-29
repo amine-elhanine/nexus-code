@@ -48,6 +48,11 @@ export type AgentEventSinkOptions = {
   setLiveEvents: (next: Record<string, ChatItem[]>) => void;
   appendStreamingToken: (delta: string) => void;
   clearStreamingText: () => void;
+  /** Optional per-session streaming token accumulators so background sessions preserve streamed text. */
+  appendSessionToken?: (bucket: string, delta: string) => void;
+  clearSessionStreamingText?: (bucket: string) => void;
+  /** Coalesce high-frequency thinking/token UI commits to one requestAnimationFrame per tick when available. */
+  rafBatch?: boolean;
   /** Append a context event to the active session transcript (both controllers do the same thing). */
   onContextItem: (bucket: string, item: ChatItem) => void;
   /** Extra controller-specific handling (e.g. Code's artifact approval modal).
@@ -63,6 +68,47 @@ export type AgentEventSinkOptions = {
 
 export function createAgentEventSink(options: AgentEventSinkOptions) {
   const { liveEventsRef, thinkingAccRef, activeSessionRef } = options;
+  let rafId: number | null = null;
+  let dirtyLiveEvents = false;
+  let pendingTokens: Record<string, string> = {};
+
+  function flushPending(): void {
+    if (rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = null;
+    if (dirtyLiveEvents) {
+      dirtyLiveEvents = false;
+      options.setLiveEvents(liveEventsRef.current);
+    }
+    const tokenBuckets = Object.keys(pendingTokens);
+    if (tokenBuckets.length > 0) {
+      const batch = pendingTokens;
+      pendingTokens = {};
+      for (const b of tokenBuckets) {
+        const delta = batch[b];
+        if (!delta) continue;
+        if (options.appendSessionToken) {
+          options.appendSessionToken(b, delta);
+        } else if (activeSessionRef.current?.id && b === activeSessionRef.current.id) {
+          options.appendStreamingToken(delta);
+        }
+      }
+    }
+  }
+
+  function scheduleFlush(): void {
+    if (!options.rafBatch || typeof requestAnimationFrame !== "function") {
+      flushPending();
+      return;
+    }
+    if (rafId !== null) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      flushPending();
+    });
+  }
+
   return function handleEvent(event: import("../types.js").AgentEvent): void {
     const bucket = event.sessionId || "unknown";
 
@@ -78,22 +124,41 @@ export function createAgentEventSink(options: AgentEventSinkOptions) {
         ? [...log.slice(0, -1), { ...last, text, detail: text }]
         : [...log, { role: "event", kind: "thinking", text, detail: text, createdAt: event.timestamp } as ChatItem];
       liveEventsRef.current = { ...liveEventsRef.current, [bucket]: nextLog };
-      options.setLiveEvents(liveEventsRef.current);
+      dirtyLiveEvents = true;
+      scheduleFlush();
       return;
     }
 
     if (event.type === "token") {
       // This subscription intentionally runs once. Read the ref so tokens
       // follow the session selected after the initial render as well.
-      if (activeSessionRef.current?.id && event.sessionId === activeSessionRef.current.id) {
-        options.appendStreamingToken(event.text);
+      if (options.appendSessionToken) {
+        pendingTokens[bucket] = (pendingTokens[bucket] || "") + event.text;
+        scheduleFlush();
+      } else if (activeSessionRef.current?.id && event.sessionId === activeSessionRef.current.id) {
+        pendingTokens[bucket] = (pendingTokens[bucket] || "") + event.text;
+        scheduleFlush();
+      }
+      return;
+    }
+
+    // Flush any pending rAF-batched deltas before processing state transitions.
+    flushPending();
+
+    if (event.type === "stream-reset") {
+      if (options.clearSessionStreamingText) {
+        options.clearSessionStreamingText(bucket);
+      } else if (activeSessionRef.current?.id && event.sessionId === activeSessionRef.current.id) {
+        options.clearStreamingText();
       }
       return;
     }
 
     // While tool actions or steps are running, clear any speculative pre-tool text
     if (event.type === "tool" || event.type === "status" || event.type === "plan") {
-      if (activeSessionRef.current?.id && event.sessionId === activeSessionRef.current.id) {
+      if (options.clearSessionStreamingText) {
+        options.clearSessionStreamingText(bucket);
+      } else if (activeSessionRef.current?.id && event.sessionId === activeSessionRef.current.id) {
         options.clearStreamingText();
       }
       // A tool call closes the current thinking burst — the next reasoning
@@ -129,7 +194,11 @@ export function createAgentEventSink(options: AgentEventSinkOptions) {
       liveEventsRef.current = rest;
       delete thinkingAccRef.current[bucket];
       options.setLiveEvents(rest);
-      options.clearStreamingText();
+      if (options.clearSessionStreamingText) {
+        options.clearSessionStreamingText(bucket);
+      } else {
+        options.clearStreamingText();
+      }
       options.onRunEnded?.(bucket);
       options.onFinal(bucket, event, log);
       options.reconcile(bucket, event, log);

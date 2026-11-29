@@ -40,12 +40,13 @@ jobs:
           node -e '
           const fs = require("node:fs");
           const path = require("node:path");
+          const crypto = require("node:crypto");
           const { execFileSync } = require("node:child_process");
           const root = path.join(process.cwd(), "plugins");
           const out = path.join(process.cwd(), ".registry-build");
           fs.rmSync(out, { recursive: true, force: true });
           fs.mkdirSync(out, { recursive: true });
-          const SECTIONS = ["skills", "agents", "commands", "rules", "hooks"];
+          const SECTIONS = ["skills", "agents", "commands", "rules", "hooks", "mcp"];
           const bundleDirs = [];
           for (const e of fs.readdirSync(root, { withFileTypes: true }).filter((x) => x.isDirectory())) {
             const dir = path.join(root, e.name);
@@ -89,9 +90,25 @@ jobs:
             try {
               if (fs.statSync(path.join(dir, "hooks.json")).isFile()) caps.push("hooks");
             } catch { /* absent */ }
+            if (
+              fs.existsSync(path.join(dir, "mcp.json")) ||
+              fs.existsSync(path.join(dir, ".mcp.json")) ||
+              (Array.isArray(manifest.mcp) && manifest.mcp.length > 0)
+            ) {
+              caps.push("mcp");
+            }
+            if (
+              typeof manifest.entry === "string" &&
+              manifest.entry.trim() &&
+              !caps.some((c) => c === "tools" || c === "services" || c === "ui")
+            ) {
+              caps.push("tools");
+            }
             const declared = Array.isArray(manifest.capabilities) ? manifest.capabilities.filter((c) => typeof c === "string") : [];
             const zipName = `${id}.zip`;
-            execFileSync("zip", ["-qr", path.join(out, zipName), "."], { cwd: dir });
+            const zipOut = path.join(out, zipName);
+            execFileSync("zip", ["-qr", zipOut, "."], { cwd: dir });
+            const sha256 = crypto.createHash("sha256").update(fs.readFileSync(zipOut)).digest("hex");
             entries.push({
               id,
               name: manifest.name.trim(),
@@ -101,6 +118,7 @@ jobs:
               capabilities: declared.length ? declared : caps,
               ...(manifest.modes !== undefined ? { modes: manifest.modes } : {}),
               source: `https://github.com/${process.env.REPO}/releases/download/plugins-latest/${zipName}`,
+              sha256,
             });
           }
           entries.sort((a, b) => a.name.localeCompare(b.name));

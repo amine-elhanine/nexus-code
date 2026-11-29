@@ -41,6 +41,8 @@ export type ChatMessage =
       toolCalls?: ToolCall[];
       stopReason?: "stop" | "tool" | "length";
       usage?: Usage;
+      /** Provider-specific round-trip state (e.g. Anthropic thinking blocks + signatures). */
+      providerMeta?: Record<string, unknown>;
     }
   | {
       role: "tool";
@@ -193,7 +195,12 @@ export function reviveMessage(stored: unknown): ChatMessage | null {
       const calls = Array.isArray(anyStored.toolCalls)
         ? anyStored.toolCalls.map((c: any) => ({ id: String(c?.id ?? ""), name: String(c?.name ?? "tool"), args: c?.args ?? {} })).filter((c: ToolCall) => c.name)
         : undefined;
-      return assistantMsg(anyStored.content ?? "", calls);
+      return {
+        ...assistantMsg(anyStored.content ?? "", calls),
+        ...(anyStored.providerMeta && typeof anyStored.providerMeta === "object" ? { providerMeta: anyStored.providerMeta } : {}),
+        ...(anyStored.usage && typeof anyStored.usage === "object" ? { usage: anyStored.usage } : {}),
+        ...(typeof anyStored.stopReason === "string" ? { stopReason: anyStored.stopReason } : {}),
+      };
     }
     return anyStored.role === "system" ? systemMsg(String(anyStored.content ?? "")) : userMsg(anyStored.content ?? "");
   }

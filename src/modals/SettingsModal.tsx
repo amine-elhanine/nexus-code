@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Eye, EyeOff, KeyRound, FolderOpen, ChevronRight, Globe, Puzzle, Server, Terminal, Download, RefreshCw, Loader2, Check, BookOpen, Plus, Settings2, Trash2, X, Palette, FileText, Shield, ShieldCheck, Search, Sparkles, SlidersHorizontal, Store, Keyboard, HardDrive } from "lucide-react";
+import { Eye, EyeOff, KeyRound, FolderOpen, ChevronRight, Globe, Puzzle, Server, Terminal, Download, RefreshCw, Loader2, Check, BookOpen, Plus, Settings2, Trash2, X, Palette, FileText, Shield, ShieldCheck, Search, Sparkles, SlidersHorizontal, Store, Keyboard, HardDrive, Activity } from "lucide-react";
 import { Modal } from "../components/common/Modal.js";
 import { Toggle } from "../components/common/Toggle.js";
 import { ProviderManager } from "../components/settings/ProviderManager.js";
@@ -11,7 +11,7 @@ import { MemoryRow } from "../views/MemoryView.js";
 import { APP_THEMES, applyTheme, getStoredThemeId } from "../state/theme.js";
 import type { EmbeddingEndpointKind, EmbeddingProviderConfig, ProviderConfig, ProviderDefinition, UpdaterState } from "../types.js";
 
-export type SettingsSection = "appearance" | "browser" | "providers" | "notebook" | "mcp" | "skills" | "plugins" | "rules" | "services" | "updates" | "workspace" | "shortcuts" | "storage";
+export type SettingsSection = "appearance" | "browser" | "providers" | "notebook" | "mcp" | "skills" | "plugins" | "rules" | "insights" | "services" | "updates" | "workspace" | "shortcuts" | "storage";
 
 export function SettingsModal({
   area,
@@ -48,14 +48,32 @@ export function SettingsModal({
   onClose: () => void;
   initialSection?: string;
 }) {
+const VALID_SECTIONS = new Set<SettingsSection>([
+  "appearance", "browser", "providers", "notebook", "mcp", "skills",
+  "plugins", "rules", "insights", "services", "updates", "workspace",
+  "shortcuts", "storage",
+]);
+
+function normalizeSection(sec?: string): SettingsSection {
+  return sec && VALID_SECTIONS.has(sec as SettingsSection) ? (sec as SettingsSection) : "appearance";
+}
+
   const api = window.nexus;
-  const [section, setSection] = useState<SettingsSection>((initialSection as SettingsSection) || "appearance");
+  const [section, setSection] = useState<SettingsSection>(() => normalizeSection(initialSection));
+  useEffect(() => {
+    if (initialSection) setSection(normalizeSection(initialSection));
+  }, [initialSection]);
   const [navSearch, setNavSearch] = useState("");
   const [themeId, setThemeId] = useState(() => getStoredThemeId());
   const [themeNote, setThemeNote] = useState("");
+  const [layoutVisuals, setLayoutVisuals] = useState<"auto" | "rich" | "simple">("auto");
+  const [layoutVisualsNote, setLayoutVisualsNote] = useState("");
   const [headless, setHeadless] = useState(true);
   const [editPolicy, setEditPolicy] = useState<"auto" | "ask">("auto");
   const [editPolicyNote, setEditPolicyNote] = useState("");
+  const [commandSandbox, setCommandSandbox] = useState<"off" | "auto" | "strict">("off");
+  const [sandboxPlatform, setSandboxPlatform] = useState<string>("");
+  const [sandboxNote, setSandboxNote] = useState("");
   const [searchBackend, setSearchBackend] = useState<string>("auto");
   const [searchKeys, setSearchKeys] = useState<{ tavily: string; brave: string; exa: string }>({ tavily: "", brave: "", exa: "" });
   const [searxngBaseUrl, setSearxngBaseUrl] = useState("");
@@ -77,12 +95,73 @@ export function SettingsModal({
   const [parserTimeout, setParserTimeout] = useState("600");
   const [parserNote, setParserNote] = useState("");
   const [notebookSubTab, setNotebookSubTab] = useState<"pipeline" | "parser" | "vision" | "custom">("pipeline");
+  const [insightsSummary, setInsightsSummary] = useState<{
+    totalRuns: number;
+    passedRuns: number;
+    failedRuns: number;
+    interruptedRuns: number;
+    undoneRuns: number;
+    totalRepairs: number;
+    totalCost: number;
+    totalTokens: number;
+    avgDurationMs: number;
+    avgToolCalls: number;
+    passRate: number | null;
+    recent: Array<any>;
+  } | null>(null);
+  const [learnedLessons, setLearnedLessons] = useState<Array<{
+    id: string;
+    category: string;
+    summary: string;
+    confidence: number;
+    status: string;
+    appliedCount: number;
+    successCount: number;
+    failureCount: number;
+    updatedAt: string;
+  }>>([]);
+  const [draftSkills, setDraftSkills] = useState<Array<{ name: string; description: string; path: string; source: string; modes: string[]; status?: string }>>([]);
+  const [insightsLoading, setInsightsLoading] = useState(false);
+  const [insightsNote, setInsightsNote] = useState("");
+
+  async function refreshInsights() {
+    setInsightsLoading(true);
+    setInsightsNote("");
+    try {
+      const [summary, lessons, skills] = await Promise.all([
+        typeof api.getTelemetrySummary === "function" ? api.getTelemetrySummary() : Promise.resolve(null),
+        typeof api.listLearnedLessons === "function" ? api.listLearnedLessons() : Promise.resolve([]),
+        typeof (api as any).listSkills === "function" ? (api as any).listSkills() : Promise.resolve([]),
+      ]);
+      if (summary) setInsightsSummary(summary);
+      if (Array.isArray(lessons)) setLearnedLessons(lessons);
+      if (Array.isArray(skills)) {
+        setDraftSkills(skills.filter((s: any) => s?.status === "draft"));
+      }
+    } catch (error) {
+      setInsightsNote(error instanceof Error ? error.message : "Could not load self-improvement insights.");
+    } finally {
+      setInsightsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (section === "insights") {
+      void refreshInsights();
+    }
+  }, [section]);
 
   useEffect(() => {
     const typed = api as unknown as { getBrowserHeadless?: () => Promise<boolean> };
     if (typeof typed.getBrowserHeadless === "function") {
       typed.getBrowserHeadless().then(setHeadless).catch(() => {});
     }
+    const sandboxApi = api as unknown as { getSandboxConfig?: () => Promise<{ commandSandbox?: "off" | "auto" | "strict"; platform?: string }> };
+    sandboxApi.getSandboxConfig?.().then((cfg) => {
+      const m = cfg?.commandSandbox;
+      setCommandSandbox(m === "strict" ? "strict" : m === "auto" ? "auto" : "off");
+      if (cfg?.platform) setSandboxPlatform(cfg.platform);
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -99,9 +178,10 @@ export function SettingsModal({
   }, []);
 
   useEffect(() => {
-    const typed = api as unknown as { getAppSettings?: () => Promise<{ notebookRerankEnabled?: boolean; notebookRerankProviderId?: string; notebookRerankModel?: string; notebookVisionEnabled?: boolean; notebookVisionProviderId?: string; notebookVisionModel?: string; theme?: string; editPolicy?: string }> };
+    const typed = api as unknown as { getAppSettings?: () => Promise<{ notebookRerankEnabled?: boolean; notebookRerankProviderId?: string; notebookRerankModel?: string; notebookVisionEnabled?: boolean; notebookVisionProviderId?: string; notebookVisionModel?: string; theme?: string; editPolicy?: string; homeLayoutVisuals?: "auto" | "rich" | "simple" }> };
     typed.getAppSettings?.().then((value) => {
       setEditPolicy(value.editPolicy === "ask" ? "ask" : "auto");
+      setLayoutVisuals(value.homeLayoutVisuals === "rich" || value.homeLayoutVisuals === "simple" ? value.homeLayoutVisuals : "auto");
       setRerankEnabled(Boolean(value.notebookRerankEnabled));
       setRerankProviderId(value.notebookRerankProviderId || "");
       setRerankModel(value.notebookRerankModel || "");
@@ -117,6 +197,20 @@ export function SettingsModal({
       applyTheme(getStoredThemeId());
     });
   }, []);
+
+  async function selectLayoutVisuals(next: "auto" | "rich" | "simple") {
+    setLayoutVisuals(next);
+    setLayoutVisualsNote("");
+    try {
+      const typed = api as unknown as { saveAppSettings?: (value: unknown) => Promise<unknown> };
+      if (typeof typed.saveAppSettings === "function") {
+        await typed.saveAppSettings({ homeLayoutVisuals: next });
+        setLayoutVisualsNote("Home Layout & Visuals preference updated.");
+      }
+    } catch (error) {
+      setLayoutVisualsNote(error instanceof Error ? error.message : "Could not save layout preference.");
+    }
+  }
 
   async function selectTheme(nextId: string) {
     const applied = applyTheme(nextId);
@@ -156,9 +250,9 @@ export function SettingsModal({
       const unmask = (value: string) => (/^•+$/.test(value) ? undefined : value);
       await api.saveSearchConfig({
         backend: searchBackend,
-        tavilyKey: unmask(searchKeys.tavily) ?? null,
-        braveKey: unmask(searchKeys.brave) ?? null,
-        exaKey: unmask(searchKeys.exa) ?? null,
+        tavilyKey: unmask(searchKeys.tavily),
+        braveKey: unmask(searchKeys.brave),
+        exaKey: unmask(searchKeys.exa),
         searxngBaseUrl: searchBackend === "searxng" ? searxngBaseUrl : null,
       });
       setSearchNote("Saved. web_search now routes through the selected backend (auto falls back to DuckDuckGo).");
@@ -435,6 +529,13 @@ export function SettingsModal({
           badge: rulesEnabled ? "ON" : "OFF",
           badgeType: rulesEnabled ? "active" : "neutral",
         },
+        {
+          id: "insights",
+          label: "Insights",
+          icon: <Activity size={13} />,
+          badge: draftSkills.length > 0 ? draftSkills.length : learnedLessons.length > 0 ? learnedLessons.length : null,
+          badgeType: draftSkills.length > 0 ? "alert" : "neutral",
+        },
       ],
     },
     {
@@ -496,6 +597,11 @@ export function SettingsModal({
       title: "Engineering Standards (System Rules)",
       subtitle: "Toggle the bundled coding standards injected into Code runs; auto-matched to the detected project stack.",
     },
+    insights: {
+      kicker: "AI & Agents",
+      title: "Self-Improvement Insights",
+      subtitle: "Inspect closed-loop run telemetry, Proof-of-Fix lessons with confidence decay, and promote draft learned skills.",
+    },
     services: {
       kicker: "System",
       title: "Background Services & Daemons",
@@ -514,7 +620,7 @@ export function SettingsModal({
     shortcuts: {
       kicker: "System & Data",
       title: "Keyboard Shortcuts",
-      subtitle: "Navigate across ChatGPT Home, Codex Engineering, and NotebookLM Studio at keyboard speed.",
+      subtitle: "Navigate across Home, Code, and Notebook workspaces at keyboard speed.",
     },
     storage: {
       kicker: "System & Data",
@@ -526,7 +632,7 @@ export function SettingsModal({
   return (
     <Modal
       title="Settings"
-      subtitle="Unified preferences for ChatGPT Home, Codex Engineering, and NotebookLM Studio."
+      subtitle="Unified preferences for Home, Code, and Notebook workspaces."
       onClose={onClose}
       className="settings-modal-card"
     >
@@ -600,7 +706,7 @@ export function SettingsModal({
                 <span className="setting-icon"><Palette size={15} /></span>
                 <div className="setting-text">
                   <strong>Interface Color Theme</strong>
-                  <small>Choose a curated visual palette for Chat, Codex, and NotebookLM. Applies immediately.</small>
+                  <small>Choose a curated visual palette across Home, Code, and Notebook. Applies immediately.</small>
                 </div>
                 <span className="setting-status-pill">{APP_THEMES.find((t) => t.id === themeId)?.name || themeId}</span>
               </div>
@@ -647,10 +753,42 @@ export function SettingsModal({
                 })}
               </div>
               {!!themeNote && <div className="settings-note" style={{ marginTop: 8 }}><Check size={12} /><span>{themeNote}</span></div>}
+
+              <div className="setting-row setting-row-inline" style={{ marginTop: 18, paddingTop: 16, borderTop: "1px solid var(--border-subtle)" }}>
+                <span className="setting-icon"><Sparkles size={15} /></span>
+                <div className="setting-text">
+                  <strong>Home Layout &amp; Visuals</strong>
+                  <small>Choose whether Home mode answers with adaptive interactive widgets/visuals or simpler markdown text.</small>
+                </div>
+                <div className="seg seg-inline" role="group" aria-label="Home Layout and Visuals">
+                  <button
+                    type="button"
+                    className={layoutVisuals === "auto" ? "active" : ""}
+                    onClick={() => void selectLayoutVisuals("auto")}
+                  >
+                    Auto
+                  </button>
+                  <button
+                    type="button"
+                    className={layoutVisuals === "rich" ? "active" : ""}
+                    onClick={() => void selectLayoutVisuals("rich")}
+                  >
+                    Rich UI
+                  </button>
+                  <button
+                    type="button"
+                    className={layoutVisuals === "simple" ? "active" : ""}
+                    onClick={() => void selectLayoutVisuals("simple")}
+                  >
+                    Simple Text
+                  </button>
+                </div>
+              </div>
+              {!!layoutVisualsNote && <div className="settings-note" style={{ marginTop: 8 }}><Check size={12} /><span>{layoutVisualsNote}</span></div>}
             </div>
           )}
 
-          {section === "plugins" && <PluginMarketplace hasProject={hasProject} />}
+          {section === "plugins" && <PluginMarketplace hasProject={hasProject} activeMode={area} />}
 
           {section === "browser" && (
             <div className="settings-group-label">Browser automation</div>
@@ -702,8 +840,8 @@ export function SettingsModal({
                   <strong>Code file-edit approval policy</strong>
                   <small>
                     {editPolicy === "ask"
-                      ? "Every file change in Codex runs pauses and waits for your confirmation."
-                      : "Codex modifies files directly — instant Undo and Git Diffs always protect your work."}
+                      ? "Every file change in Code runs pauses and waits for your confirmation."
+                      : "Code agent modifies files directly — instant Undo and Git Diffs always protect your work."}
                   </small>
                 </div>
                 <div className="seg seg-inline" role="group" aria-label="Edit approval">
@@ -1254,9 +1392,9 @@ export function SettingsModal({
               <div className="shortcuts-grid">
                 {[
                   { title: "Open Command Palette", desc: "Jump to any mode, conversation, notebook, or setting", keys: ["Ctrl", "K"] },
-                  { title: "Switch to Home Mode", desc: "Open ChatGPT-inspired conversation & canvas studio", keys: ["Ctrl", "1"] },
-                  { title: "Switch to Code Mode", desc: "Open Codex-inspired agentic coding workspace", keys: ["Ctrl", "2"] },
-                  { title: "Switch to Notebook Mode", desc: "Open NotebookLM-inspired source-grounded studio", keys: ["Ctrl", "3"] },
+                  { title: "Switch to Home Mode", desc: "Open general conversation & canvas studio", keys: ["Ctrl", "1"] },
+                  { title: "Switch to Code Mode", desc: "Open agentic coding & terminal workspace", keys: ["Ctrl", "2"] },
+                  { title: "Switch to Notebook Mode", desc: "Open source-grounded research notebook studio", keys: ["Ctrl", "3"] },
                   { title: "New Conversation", desc: "Start a fresh chat in Home mode", keys: ["Ctrl", "N"] },
                   { title: "Toggle Left Sidebar", desc: "Collapse or expand the navigation & history rail", keys: ["Ctrl", "B"] },
                   { title: "Toggle Right Inspector", desc: "Collapse or expand the right context drawer", keys: ["Ctrl", "J"] },
@@ -1279,6 +1417,125 @@ export function SettingsModal({
                 ))}
               </div>
             </div>
+          )}
+
+          {section === "insights" && (
+            <>
+              <div className="setting-card">
+                <div className="setting-row">
+                  <span className="setting-icon"><Activity size={15} /></span>
+                  <div className="setting-text">
+                    <strong>Closed-Loop Telemetry</strong>
+                    <small>Local-only run outcomes, verification pass rate, repair loop efficiency, and undo tracking.</small>
+                  </div>
+                  <button type="button" className="secondary" disabled={insightsLoading} onClick={() => void refreshInsights()}>
+                    {insightsLoading ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />} Refresh
+                  </button>
+                </div>
+                <div style={{ marginTop: 12 }}>
+                  <MemoryRow label="Recorded Runs" value={String(insightsSummary?.totalRuns ?? 0)} />
+                  <MemoryRow
+                    label="Verification Pass Rate"
+                    value={insightsSummary?.passRate != null ? `${Math.round(insightsSummary.passRate * 100)}% (${insightsSummary.passedRuns}/${insightsSummary.passedRuns + insightsSummary.failedRuns})` : "—"}
+                  />
+                  <MemoryRow label="Self-Healing Repairs" value={String(insightsSummary?.totalRepairs ?? 0)} />
+                  <MemoryRow label="User Undos" value={String(insightsSummary?.undoneRuns ?? 0)} />
+                  <MemoryRow label="Avg Tools / Run" value={String(insightsSummary?.avgToolCalls ?? 0)} />
+                  <MemoryRow label="Estimated Total Cost" value={insightsSummary ? `$${insightsSummary.totalCost.toFixed(4)}` : "$0.0000"} />
+                </div>
+                {!!insightsNote && (
+                  <div className="settings-note" style={{ marginTop: 10 }}>
+                    <Activity size={12} />
+                    <span>{insightsNote}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="setting-card">
+                <div className="setting-row">
+                  <span className="setting-icon"><Sparkles size={15} /></span>
+                  <div className="setting-text">
+                    <strong>Draft Learned Skills ({draftSkills.length})</strong>
+                    <small>Skills synthesized during runs start as drafts so you can review and promote trusted playbooks.</small>
+                  </div>
+                </div>
+                <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                  {draftSkills.length === 0 ? (
+                    <div style={{ fontSize: "12px", color: "var(--muted)" }}>No pending draft skills for this workspace.</div>
+                  ) : (
+                    draftSkills.map((skill) => (
+                      <div key={skill.path} className="setting-row" style={{ alignItems: "center", gap: 8 }}>
+                        <div className="setting-text">
+                          <strong>{skill.name}</strong>
+                          <small>{skill.description || skill.path}</small>
+                        </div>
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={async () => {
+                            try {
+                              await api.promoteDraftSkill(skill.path);
+                              setInsightsNote(`Promoted "${skill.name}" to active skill.`);
+                              await refreshInsights();
+                            } catch (error) {
+                              setInsightsNote(error instanceof Error ? error.message : "Could not promote skill.");
+                            }
+                          }}
+                        >
+                          <Check size={13} /> Promote
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="setting-card">
+                <div className="setting-row">
+                  <span className="setting-icon"><ShieldCheck size={15} /></span>
+                  <div className="setting-text">
+                    <strong>Proof-of-Fix Lesson Registry ({learnedLessons.length})</strong>
+                    <small>Lessons extracted exclusively from verified failure → fix → pass transitions, scored by confidence.</small>
+                  </div>
+                </div>
+                <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                  {learnedLessons.length === 0 ? (
+                    <div style={{ fontSize: "12px", color: "var(--muted)" }}>No verified Proof-of-Fix lessons recorded in this workspace yet.</div>
+                  ) : (
+                    learnedLessons.map((lesson) => (
+                      <div key={lesson.id} className="setting-row" style={{ alignItems: "flex-start", gap: 8 }}>
+                        <div className="setting-text">
+                          <strong>
+                            {lesson.summary}{" "}
+                            <span className="setting-status-pill" style={{ marginLeft: 6 }}>
+                              {lesson.status} · {Math.round(lesson.confidence * 100)}%
+                            </span>
+                          </strong>
+                          <small>
+                            {lesson.category} · applied {lesson.appliedCount}× · {lesson.successCount} pass / {lesson.failureCount} fail
+                          </small>
+                        </div>
+                        <button
+                          type="button"
+                          className="secondary"
+                          title="Delete lesson"
+                          onClick={async () => {
+                            try {
+                              const next = await api.deleteLearnedLesson(lesson.id);
+                              setLearnedLessons(Array.isArray(next) ? next : []);
+                            } catch (error) {
+                              setInsightsNote(error instanceof Error ? error.message : "Could not delete lesson.");
+                            }
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </>
           )}
 
           {section === "storage" && (
@@ -1311,16 +1568,67 @@ export function SettingsModal({
           )}
 
           {section === "workspace" && (
-            <div className="setting-card">
-              <button className="setting-nav-row" onClick={() => void api.openHomeFolder()}>
-                <span className="setting-icon"><FolderOpen size={14} /></span>
-                <span className="setting-text">
-                  <strong>Nexus folder</strong>
-                  <small>Where Home documents land — open it in your file manager</small>
-                </span>
-                <ChevronRight size={14} />
-              </button>
-            </div>
+            <>
+              <div className="setting-card">
+                <div className="setting-row">
+                  <span className="setting-icon"><Shield size={15} /></span>
+                  <div className="setting-text">
+                    <strong>OS Command Sandbox ({commandSandbox === "strict" ? "Strict" : commandSandbox === "auto" ? "Auto" : "Off"})</strong>
+                    <small>
+                      {sandboxPlatform === "darwin"
+                        ? "Uses macOS sandbox-exec to block writes outside the workspace and protect ~/.ssh, ~/.aws, ~/.gnupg, and credential stores."
+                        : sandboxPlatform === "linux"
+                          ? "Uses Linux bubblewrap (bwrap) when installed to mount / read-only and isolate workspace writes (strict masks credential dirs)."
+                          : "Scopes TEMP/TMP and tool caches (strict isolates npm/pip/git system config) into .nexus/tmp inside the workspace on Windows."}
+                    </small>
+                  </div>
+                  <select
+                    className="input"
+                    aria-label="OS Command Sandbox Mode"
+                    style={{ width: 120, padding: "4px 8px", fontSize: 12 }}
+                    value={commandSandbox}
+                    onChange={async (e) => {
+                      const nextMode = (e.target.value === "strict" ? "strict" : e.target.value === "auto" ? "auto" : "off") as "off" | "auto" | "strict";
+                      setCommandSandbox(nextMode);
+                      setSandboxNote("");
+                      try {
+                        const sandboxApi = api as unknown as { saveSandboxConfig?: (input: { commandSandbox: "off" | "auto" | "strict" }) => Promise<unknown> };
+                        await sandboxApi.saveSandboxConfig?.({ commandSandbox: nextMode });
+                        setSandboxNote(
+                          nextMode === "strict"
+                            ? "OS command sandbox set to Strict isolation."
+                            : nextMode === "auto"
+                              ? "OS command sandbox enabled (Auto)."
+                              : "OS command sandbox turned off."
+                        );
+                      } catch (error) {
+                        setSandboxNote(error instanceof Error ? error.message : "Could not save sandbox setting.");
+                      }
+                    }}
+                  >
+                    <option value="off">Off</option>
+                    <option value="auto">Auto</option>
+                    <option value="strict">Strict</option>
+                  </select>
+                </div>
+                {!!sandboxNote && (
+                  <div className="settings-note" style={{ marginTop: 10 }}>
+                    <ShieldCheck size={12} />
+                    <span>{sandboxNote}</span>
+                  </div>
+                )}
+              </div>
+              <div className="setting-card">
+                <button className="setting-nav-row" onClick={() => void api.openHomeFolder()}>
+                  <span className="setting-icon"><FolderOpen size={14} /></span>
+                  <span className="setting-text">
+                    <strong>Nexus folder</strong>
+                    <small>Where Home documents land — open it in your file manager</small>
+                  </span>
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            </>
           )}
         </section>
       </div>

@@ -38,7 +38,7 @@ export type CompactionResult = {
 const kindOf = (message: any): string => (
   message?.role
     || (typeof message?.type === "string" && ["user", "assistant", "tool", "system"].includes(message.type) ? message.type : "")
-    || (typeof message?._getType === "function" ? legacyKind(message._getType()) : "")
+    || (typeof message?._getType === "function" ? legacyKind(() => String(message._getType())) : "")
 );
 
 function legacyKind(getType: () => string): string {

@@ -12,6 +12,7 @@ export interface ChatRequest {
   temperature?: number;
   maxOutputTokens?: number;
   reasoningEffort?: string;
+  runId?: string;
   signal?: AbortSignal;
 }
 
@@ -19,13 +20,14 @@ export type ChatEvent =
   | { type: "text"; delta: string }
   | { type: "thinking"; delta: string }
   | { type: "tool_call"; id: string; name: string; argsDelta: string }
-  | { type: "done"; text: string; toolCalls: ToolCall[]; usage?: Usage; stopReason: "stop" | "tool" | "length" };
+  | { type: "done"; text: string; toolCalls: ToolCall[]; usage?: Usage; stopReason: "stop" | "tool" | "length"; providerMeta?: Record<string, unknown> };
 
 export interface ChatResult {
   text: string;
   toolCalls: ToolCall[];
   usage?: Usage;
   stopReason: "stop" | "tool" | "length";
+  providerMeta?: Record<string, unknown>;
 }
 
 export interface ChatClient {

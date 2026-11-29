@@ -71,8 +71,8 @@ const SENSITIVE: readonly PluginPermission[] = [
   "workspace.write",
   "shell.execute",
   "network.fetch",
+  "mcp.connect",
   "background.execute",
-  "providers.register",
 ];
 
 export function sensitivePermissions(requested: readonly PluginPermission[]): PluginPermission[] {

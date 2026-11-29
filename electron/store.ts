@@ -1,4 +1,5 @@
 import { promises as fs } from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { uid } from "./uid.js";
@@ -45,15 +46,18 @@ export type SkillsConfig = { enabled: boolean };
 export type HooksConfig = { enabled: boolean };
 export type RulesConfig = { enabled: boolean };
 export type SearchBackend = "auto" | "tavily" | "brave" | "exa" | "searxng" | "ddg";
+export type HomeLayoutVisuals = "auto" | "rich" | "simple";
 
 export type AppSettings = {
   browserHeadless?: boolean;
   /** Opt-in edit approval for Code runs: "ask" gates every file mutation behind the approval UI. */
   editPolicy?: "auto" | "ask";
+  /** Home Intelligent UI layout preference: "auto" (adaptive), "rich" (interactive UI first), or "simple" (plain prose). */
+  homeLayoutVisuals?: HomeLayoutVisuals;
   /** Web search backend for the web_search tool. "auto" = first configured API key, else DDG. */
   searchBackend?: SearchBackend;
   /** OS-level command sandbox for agent shell runs. "auto" = macOS sandbox-exec / Linux bwrap when available; Windows degrades to env scoping. */
-  commandSandbox?: "off" | "auto";
+  commandSandbox?: "off" | "auto" | "strict";
   searchSearxngBaseUrl?: string;
   /** safeStorage-sealed API keys (ENCRYPTED_PREFIX values). */
   searchApiKeys?: Partial<Record<"tavily" | "brave" | "exa", string>>;
@@ -88,6 +92,12 @@ export type PluginRegistryConfig = {
 /** The official catalog lives alongside Nexus source so maintainers can ship
  * plugin bundles and their registry in one GitHub repository. */
 export const DEFAULT_PLUGIN_REGISTRY_URL = "https://raw.githubusercontent.com/amine-elhanine/nexus-code/main/registry.json";
+export type PersistedPluginState = {
+  enabled: boolean;
+  approvedPermissions: string[];
+  secrets?: Record<string, string>;
+  approvedAt?: string;
+};
 export type NotebookParserConfig = {
   provider: "local" | "llamaparse";
   enabled: boolean;
@@ -100,8 +110,10 @@ export type NotebookParserConfig = {
 export type ProjectRecord = { id: string; name: string; root: string; createdAt: string; updatedAt: string; memory: string; /** Agent-recorded durable facts (home-memory markdown format). Optional so pre-facts snapshots load cleanly. */ facts?: string; sessions: SessionRecord[] };
 export type AgentUsage = { inputTokens: number; outputTokens: number; totalTokens: number; estimatedCost: number | null; /** Prompt-cache totals for the run (provider-reported when available). */ cacheReadTokens?: number; cacheCreationTokens?: number };
 export type ChatAttachment = { url: string; name: string; mimeType: string; size: number };
-export type SessionRecord = { id: string; title: string; createdAt: string; updatedAt: string; memory: string; checkpointId?: string; checkpointIds?: string[]; usage?: AgentUsage; messages: Array<{ role: "user" | "assistant" | "event"; text: string; images?: string[]; attachments?: ChatAttachment[]; kind?: "status" | "tool" | "token" | "assistant" | "plan" | "error" | "usage" | "context" | "subagent" | "artifact" | "thinking" | "stream-reset"; createdAt: string; plan?: Array<{ content: string; status: "pending" | "in_progress" | "completed" }>; usage?: AgentUsage; context?: { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean }; subagent?: SubagentItem; artifact?: unknown; detail?: string }>; model?: { providerId: string; model: string; effort?: string } };
-type PersistedState = { stateVersion?: number; projects: ProjectRecord[]; providers: ProviderConfig[]; embeddingProviders?: EmbeddingProviderConfig[]; mcpServers?: McpServerConfig[]; skills?: SkillsConfig; hooks?: HooksConfig; trustedHookHashes?: Record<string, string>; rules?: RulesConfig; appSettings?: AppSettings; pluginRegistry?: PluginRegistryConfig; notebookParser?: NotebookParserConfig; homeSessions?: SessionRecord[]; homeMemory?: string };
+export type SessionBranchVariant = { id: string; createdAt: string; messages: SessionRecord["messages"] };
+export type SessionBranchGroup = { allVariants: SessionBranchVariant[]; activeIdx: number };
+export type SessionRecord = { id: string; title: string; createdAt: string; updatedAt: string; memory: string; checkpointId?: string; checkpointIds?: string[]; usage?: AgentUsage; branches?: Record<string, SessionBranchGroup>; messages: Array<{ role: "user" | "assistant" | "event"; text: string; images?: string[]; attachments?: ChatAttachment[]; kind?: "status" | "tool" | "token" | "assistant" | "plan" | "error" | "usage" | "context" | "subagent" | "artifact" | "thinking" | "stream-reset"; createdAt: string; plan?: Array<{ content: string; status: "pending" | "in_progress" | "completed" }>; usage?: AgentUsage; context?: { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean }; subagent?: SubagentItem; artifact?: unknown; detail?: string; userFeedback?: "up" | "down" }>; model?: { providerId: string; model: string; effort?: string } };
+type PersistedState = { stateVersion?: number; projects: ProjectRecord[]; providers: ProviderConfig[]; embeddingProviders?: EmbeddingProviderConfig[]; mcpServers?: McpServerConfig[]; skills?: SkillsConfig; hooks?: HooksConfig; trustedHookHashes?: Record<string, string>; rules?: RulesConfig; appSettings?: AppSettings; pluginRegistry?: PluginRegistryConfig; pluginStates?: Record<string, PersistedPluginState>; notebookParser?: NotebookParserConfig; homeSessions?: SessionRecord[]; homeMemory?: string };
 
 let cache: PersistedState | null = null;
 
@@ -247,14 +259,24 @@ export function calculateSessionUsage(messages: SessionRecord["messages"]): Agen
 // write serializes, so there is exactly one source of truth.
 const STATE_VERSION = 2;
 const messageCache = new Map<string, SessionRecord["messages"]>();
+const branchCache = new Map<string, Record<string, SessionBranchGroup>>();
+
+function assertSafeStoreId(id: string, label: string): string {
+  if (typeof id !== "string" || !/^[a-z0-9][a-z0-9._-]{0,199}$/i.test(id) || id.includes("..")) {
+    throw new Error(`Invalid ${label}: ${JSON.stringify(String(id).slice(0, 80))}`);
+  }
+  return id;
+}
 
 function messageFileKey(projectId: string | null, sessionId: string): string {
   return projectId ? `${projectId}/${sessionId}` : `home/${sessionId}`;
 }
 
 function messageFilePath(projectId: string | null, sessionId: string): string {
+  const safeProject = projectId ? assertSafeStoreId(projectId, "project id") : "home";
+  const safeSession = assertSafeStoreId(sessionId, "session id");
   const userData = path.dirname(statePath());
-  return path.join(userData, "sessions", projectId ?? "home", `${sessionId}.json`);
+  return path.join(userData, "sessions", safeProject, `${safeSession}.json`);
 }
 
 async function readMessageFile(projectId: string | null, sessionId: string): Promise<SessionRecord["messages"]> {
@@ -270,6 +292,7 @@ async function readMessageFile(projectId: string | null, sessionId: string): Pro
       // Genuinely missing file (new session): an empty transcript is correct.
       const empty: SessionRecord["messages"] = [];
       messageCache.set(key, empty);
+      branchCache.set(key, {});
       return empty;
     }
     // Unreadable for any other reason (EBUSY from an AV lock, EACCES, ...):
@@ -278,9 +301,9 @@ async function readMessageFile(projectId: string | null, sessionId: string): Pro
     // destroy the transcript on what is usually a transient error.
     throw error;
   }
-  let parsed: { messages?: SessionRecord["messages"] };
+  let parsed: { messages?: SessionRecord["messages"]; branches?: Record<string, SessionBranchGroup> };
   try {
-    parsed = JSON.parse(raw) as { messages?: SessionRecord["messages"] };
+    parsed = JSON.parse(raw) as { messages?: SessionRecord["messages"]; branches?: Record<string, SessionBranchGroup> };
   } catch {
     // Corrupt transcript: preserve the bytes for recovery and fail loudly.
     // Silently starting empty would let the next append clobber the file.
@@ -290,22 +313,47 @@ async function readMessageFile(projectId: string | null, sessionId: string): Pro
     throw new Error(`Session transcript for ${sessionId} is corrupt (failed to parse). The file was preserved with a .corrupt- suffix for recovery.`);
   }
   const messages = Array.isArray(parsed.messages) ? parsed.messages : [];
+  const branches = parsed.branches && typeof parsed.branches === "object" ? parsed.branches : {};
   messageCache.set(key, messages);
+  branchCache.set(key, branches);
   return messages;
 }
 
-async function writeMessageFile(projectId: string | null, sessionId: string, messages: SessionRecord["messages"]): Promise<void> {
-  messageCache.set(messageFileKey(projectId, sessionId), messages);
-  const target = messageFilePath(projectId, sessionId);
-  await fs.mkdir(path.dirname(target), { recursive: true });
-  const temporary = `${target}.tmp-${process.pid}-${Date.now().toString(36)}`;
-  try {
-    await fs.writeFile(temporary, JSON.stringify({ version: 1, messages }), "utf8");
-    await fs.rename(temporary, target);
-  } catch (error) {
-    try { await fs.unlink(temporary); } catch { /* best effort cleanup */ }
-    throw error;
-  }
+const messageWriteLocks = new Map<string, Promise<void>>();
+
+async function writeMessageFile(
+  projectId: string | null,
+  sessionId: string,
+  messages: SessionRecord["messages"],
+  branches?: Record<string, SessionBranchGroup>
+): Promise<void> {
+  const key = messageFileKey(projectId, sessionId);
+  messageCache.set(key, messages);
+  const resolvedBranches = branches !== undefined ? branches : (branchCache.get(key) ?? {});
+  branchCache.set(key, resolvedBranches);
+  const prev = messageWriteLocks.get(key) ?? Promise.resolve();
+  const next = prev.then(async () => {
+    const target = messageFilePath(projectId, sessionId);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    const temporary = `${target}.tmp-${process.pid}-${Date.now().toString(36)}-${crypto.randomBytes(4).toString("hex")}`;
+    try {
+      const payload = Object.keys(resolvedBranches).length > 0
+        ? { version: 1, messages, branches: resolvedBranches }
+        : { version: 1, messages };
+      await fs.writeFile(temporary, JSON.stringify(payload), "utf8");
+      await fs.rename(temporary, target);
+    } catch (error) {
+      try { await fs.unlink(temporary); } catch { /* best effort cleanup */ }
+      throw error;
+    }
+  });
+  const settled = next.catch(() => {}).finally(() => {
+    if (messageWriteLocks.get(key) === settled) {
+      messageWriteLocks.delete(key);
+    }
+  });
+  messageWriteLocks.set(key, settled);
+  await next;
 }
 
 async function hydrateSession(projectId: string | null, session: SessionRecord): Promise<SessionRecord> {
@@ -318,6 +366,10 @@ async function hydrateSession(projectId: string | null, session: SessionRecord):
     // authoritative until the next append persists it.
     const inMemory = session.messages;
     session.messages = (inMemory?.length || 0) > (fromFile?.length || 0) ? inMemory : fromFile;
+    const cachedBranches = branchCache.get(messageFileKey(projectId, session.id));
+    if (cachedBranches && Object.keys(cachedBranches).length > 0) {
+      session.branches = cachedBranches;
+    }
     session.usage = calculateSessionUsage(session.messages);
   } catch (error) {
     // Corrupt/unreadable transcript: keep the session list usable instead of
@@ -336,7 +388,9 @@ async function hydrateSessions(projectId: string | null, sessions: SessionRecord
 }
 
 async function deleteMessageFile(projectId: string | null, sessionId: string): Promise<void> {
-  messageCache.delete(messageFileKey(projectId, sessionId));
+  const key = messageFileKey(projectId, sessionId);
+  messageCache.delete(key);
+  branchCache.delete(key);
   try { await fs.unlink(messageFilePath(projectId, sessionId)); } catch { /* already gone */ }
 }
 
@@ -348,7 +402,20 @@ export function sortSessionsInPlace(sessions: SessionRecord[]): SessionRecord[] 
   });
 }
 
+let loadPromise: Promise<PersistedState> | null = null;
+
 async function ensureLoaded(): Promise<PersistedState> {
+  if (cache) return cache;
+  if (loadPromise) return loadPromise;
+  loadPromise = doEnsureLoaded();
+  try {
+    return await loadPromise;
+  } finally {
+    loadPromise = null;
+  }
+}
+
+async function doEnsureLoaded(): Promise<PersistedState> {
   if (cache) return cache;
 
   const candidates = candidateStatePaths();
@@ -400,6 +467,15 @@ async function ensureLoaded(): Promise<PersistedState> {
         }
       }
     });
+    if (cache.pluginStates && typeof cache.pluginStates === "object") {
+      for (const [pluginId, pState] of Object.entries(cache.pluginStates)) {
+        if (pState?.secrets) {
+          for (const [key, value] of Object.entries(pState.secrets)) {
+            pState.secrets[key] = decryptSecret(value, `plugin:${pluginId}:secret:${key}`);
+          }
+        }
+      }
+    }
     cache.projects.forEach((project) => {
       project.sessions = project.sessions || [];
       sortSessionsInPlace(project.sessions);
@@ -479,7 +555,11 @@ async function ensureLoaded(): Promise<PersistedState> {
 function buildEncryptedSnapshot(stripMessages: boolean): PersistedState {
   if (!cache) throw new Error("store not loaded");
   const keepOrEncrypt = (value: string, trackKey: string) => failedCiphertext.get(trackKey) ?? encryptSecret(value);
-  const stripSessions = (sessions: SessionRecord[]) => sessions.map((session) => ({ ...session, messages: stripMessages ? [] : session.messages }));
+  const stripSessions = (sessions: SessionRecord[]) => sessions.map((session) => ({
+    ...session,
+    messages: stripMessages ? [] : session.messages,
+    ...(stripMessages ? { branches: undefined } : {}),
+  }));
   return {
     ...cache,
     projects: (cache.projects || []).map((project) => ({ ...project, sessions: stripSessions(project.sessions || []) })),
@@ -496,6 +576,24 @@ function buildEncryptedSnapshot(stripMessages: boolean): PersistedState {
         ? Object.fromEntries(Object.entries(server.headers).map(([key, value]) => [key, keepOrEncrypt(value, `mcp:${server.id}:headers:${key}`)]))
         : undefined,
     })),
+    pluginStates: cache.pluginStates
+      ? Object.fromEntries(
+          Object.entries(cache.pluginStates).map(([pluginId, pState]) => [
+            pluginId,
+            {
+              ...pState,
+              secrets: pState.secrets
+                ? Object.fromEntries(
+                    Object.entries(pState.secrets).map(([key, value]) => [
+                      key,
+                      keepOrEncrypt(value, `plugin:${pluginId}:secret:${key}`),
+                    ])
+                  )
+                : undefined,
+            },
+          ])
+        )
+      : undefined,
   };
 }
 
@@ -540,6 +638,15 @@ export async function listProjects() {
   for (const project of state.projects) {
     await hydrateSessions(project.id, project.sessions);
   }
+  return state.projects;
+}
+
+/**
+ * Lightweight startup project listing that keeps session metadata (messageCount,
+ * titles, timestamps) without eagerly reading every session's message history from disk.
+ */
+export async function listProjectsSummary() {
+  const state = await ensureLoaded();
   return state.projects;
 }
 export async function getProject(projectId: string) {
@@ -731,6 +838,9 @@ export async function appendHomeSessionMessages(
   state.homeSessions = state.homeSessions || [];
   const session = state.homeSessions.find((s) => s.id === sessionId);
   if (!session) throw new Error("Home session not found");
+  // Hydrate per-session transcript before pushing so cold-loaded Home
+  // sessions never wipe prior messages with an empty index array.
+  await hydrateSession(null, session);
   session.messages.push(...messages);
   session.usage = calculateSessionUsage(session.messages);
   session.updatedAt = new Date().toISOString();
@@ -740,40 +850,141 @@ export async function appendHomeSessionMessages(
 }
 
 export async function deleteHomeSession(sessionId: string): Promise<boolean> {
+  assertSafeStoreId(sessionId, "home session id");
   const state = await ensureLoaded();
   state.homeSessions = (state.homeSessions || []).filter((s) => s.id !== sessionId);
   await Promise.all([persist(), deleteMessageFile(null, sessionId)]);
   return true;
 }
 
-/** Truncate a code session's messages from a given index (Edit & Resubmit / Regenerate). */
+function archiveTruncatedBranch(
+  projectId: string | null,
+  session: SessionRecord,
+  fromIndex: number
+): void {
+  const displaced = session.messages.slice(fromIndex);
+  if (displaced.length === 0) return;
+  const k = String(fromIndex);
+  const nextBranches: Record<string, SessionBranchGroup> = { ...(session.branches || {}) };
+  const existing = nextBranches[k];
+  const now = new Date().toISOString();
+  const cloneTail = displaced.map((m) => ({ ...m }));
+  if (existing && Array.isArray(existing.allVariants) && existing.allVariants.length > 0) {
+    const slots = existing.allVariants.map((v) => ({ ...v, messages: v.messages.map((m) => ({ ...m })) }));
+    if (existing.activeIdx >= 0 && existing.activeIdx < slots.length) {
+      slots[existing.activeIdx] = { ...slots[existing.activeIdx], messages: cloneTail };
+    } else {
+      slots.push({ id: uid("branch"), createdAt: now, messages: cloneTail });
+    }
+    while (slots.length > 20) slots.shift();
+    nextBranches[k] = { allVariants: slots, activeIdx: slots.length };
+  } else {
+    nextBranches[k] = {
+      allVariants: [{ id: uid("branch"), createdAt: now, messages: cloneTail }],
+      activeIdx: 1,
+    };
+  }
+  session.branches = nextBranches;
+  branchCache.set(messageFileKey(projectId, session.id), nextBranches);
+}
+
+/** Truncate a code session's messages from a given index (Edit & Resubmit / Regenerate), archiving prior branch. */
 export async function truncateSessionFromMessage(projectId: string, sessionId: string, fromIndex: number): Promise<SessionRecord> {
   const project = await getProject(projectId);
   if (!project) throw new Error("Project not found");
   const session = await getSession(projectId, sessionId);
   if (!session) throw new Error("Session not found");
   if (fromIndex >= 0 && fromIndex < session.messages.length) {
+    archiveTruncatedBranch(projectId, session, fromIndex);
     session.messages = session.messages.slice(0, fromIndex);
     session.usage = calculateSessionUsage(session.messages);
     session.updatedAt = new Date().toISOString();
     project.updatedAt = session.updatedAt;
     sortSessionsInPlace(project.sessions);
-    await Promise.all([persist(), writeMessageFile(projectId, sessionId, session.messages)]);
+    await Promise.all([persist(), writeMessageFile(projectId, sessionId, session.messages, session.branches)]);
   }
   return session;
 }
 
-/** Truncate a home session's messages from a given index (Edit & Resubmit / Regenerate). */
+/** Truncate a home session's messages from a given index (Edit & Resubmit / Regenerate), archiving prior branch. */
 export async function truncateHomeSessionFromMessage(sessionId: string, fromIndex: number): Promise<SessionRecord> {
   const state = await ensureLoaded();
   const session = await getHomeSession(sessionId);
   if (!session) throw new Error("Home session not found");
   if (fromIndex >= 0 && fromIndex < session.messages.length) {
+    archiveTruncatedBranch(null, session, fromIndex);
     session.messages = session.messages.slice(0, fromIndex);
     session.usage = calculateSessionUsage(session.messages);
     session.updatedAt = new Date().toISOString();
     if (state.homeSessions) sortSessionsInPlace(state.homeSessions);
-    await Promise.all([persist(), writeMessageFile(null, sessionId, session.messages)]);
+    await Promise.all([persist(), writeMessageFile(null, sessionId, session.messages, session.branches)]);
+  }
+  return session;
+}
+
+/** Switch an archived/active conversation branch variant at `forkIndex` without losing alternative histories. */
+export async function switchSessionBranch(
+  projectId: string | null,
+  sessionId: string,
+  forkIndex: number,
+  targetIndex: number
+): Promise<SessionRecord> {
+  const state = await ensureLoaded();
+  const session = projectId ? await getSession(projectId, sessionId) : await getHomeSession(sessionId);
+  if (!session) throw new Error("Session not found");
+  const k = String(forkIndex);
+  const group = session.branches?.[k];
+  if (!group || !Array.isArray(group.allVariants) || group.allVariants.length === 0) {
+    return session;
+  }
+  const now = new Date().toISOString();
+  const slots = group.allVariants.map((v) => ({ ...v, messages: v.messages.map((m) => ({ ...m })) }));
+  const liveTail = session.messages.slice(forkIndex).map((m) => ({ ...m }));
+  if (liveTail.length > 0) {
+    if (group.activeIdx >= 0 && group.activeIdx < slots.length) {
+      slots[group.activeIdx] = { ...slots[group.activeIdx], messages: liveTail };
+    } else {
+      slots.push({ id: uid("branch"), createdAt: now, messages: liveTail });
+    }
+  }
+  const clampedIdx = Math.max(0, Math.min(targetIndex, slots.length - 1));
+  const chosenTail = slots[clampedIdx]?.messages.map((m) => ({ ...m })) || [];
+  session.messages = [...session.messages.slice(0, forkIndex), ...chosenTail];
+  session.branches = {
+    ...(session.branches || {}),
+    [k]: { allVariants: slots, activeIdx: clampedIdx },
+  };
+  session.usage = calculateSessionUsage(session.messages);
+  session.updatedAt = now;
+  if (projectId) {
+    const project = await getProject(projectId);
+    if (project) {
+      project.updatedAt = now;
+      sortSessionsInPlace(project.sessions);
+    }
+  } else if (state.homeSessions) {
+    sortSessionsInPlace(state.homeSessions);
+  }
+  await Promise.all([persist(), writeMessageFile(projectId, sessionId, session.messages, session.branches)]);
+  return session;
+}
+
+/** Persist thumbs-up / thumbs-down feedback directly onto a transcript message. */
+export async function setSessionMessageFeedback(
+  projectId: string | null,
+  sessionId: string,
+  messageIndex: number,
+  feedback: "up" | "down" | null
+): Promise<SessionRecord> {
+  await ensureLoaded();
+  const session = projectId ? await getSession(projectId, sessionId) : await getHomeSession(sessionId);
+  if (!session) throw new Error("Session not found");
+  if (messageIndex >= 0 && messageIndex < session.messages.length) {
+    const msg = session.messages[messageIndex];
+    if (msg) {
+      msg.userFeedback = feedback ?? undefined;
+      await writeMessageFile(projectId, sessionId, session.messages, session.branches);
+    }
   }
   return session;
 }
@@ -860,6 +1071,9 @@ export async function removeProvider(providerId: string) {
     for (const session of project.sessions) {
       if (session.model?.providerId === providerId) delete session.model;
     }
+  }
+  for (const session of state.homeSessions || []) {
+    if (session.model?.providerId === providerId) delete session.model;
   }
   await persist();
   return state.providers;
@@ -1086,6 +1300,7 @@ export async function deleteSession(projectId: string, sessionId: string) {
   return project;
 }
 export async function deleteProject(projectId: string) {
+  assertSafeStoreId(projectId, "project id");
   const state = await ensureLoaded();
   const proj = state.projects.find((p) => p.id === projectId);
   if (proj) {
@@ -1098,10 +1313,14 @@ export async function deleteProject(projectId: string) {
     }
   }
   const userData = path.dirname(statePath());
-  try {
-    await fs.rm(path.join(userData, "sessions", projectId), { recursive: true, force: true });
-  } catch {
-    /* best effort */
+  const sessionsRoot = path.resolve(userData, "sessions");
+  const projectSessionsDir = path.resolve(sessionsRoot, projectId);
+  if (projectSessionsDir.startsWith(sessionsRoot + path.sep)) {
+    try {
+      await fs.rm(projectSessionsDir, { recursive: true, force: true });
+    } catch {
+      /* best effort */
+    }
   }
   state.projects = state.projects.filter((project) => project.id !== projectId);
   await persist();
@@ -1109,13 +1328,16 @@ export async function deleteProject(projectId: string) {
 }
 
 export async function listMcpServers() { return (await ensureLoaded()).mcpServers ?? []; }
-/** Renderer-facing view: env/header secrets are masked like provider keys. */
-export async function listMcpServersMasked() {
-  return (await ensureLoaded()).mcpServers?.map((server) => ({
+export function maskMcpServers(servers: McpServerConfig[]): McpServerConfig[] {
+  return servers.map((server) => ({
     ...server,
     env: server.env ? Object.fromEntries(Object.entries(server.env).map(([key, value]) => [key, value ? SECRET_MASK : ""])) : undefined,
     headers: server.headers ? Object.fromEntries(Object.entries(server.headers).map(([key, value]) => [key, value ? SECRET_MASK : ""])) : undefined,
-  })) ?? [];
+  }));
+}
+/** Renderer-facing view: env/header secrets are masked like provider keys. */
+export async function listMcpServersMasked() {
+  return maskMcpServers((await ensureLoaded()).mcpServers ?? []);
 }
 export async function upsertMcpServer(input: Omit<McpServerConfig, "id"> & { id?: string }) {
   const state = await ensureLoaded();
@@ -1165,6 +1387,17 @@ export async function getTrustedHookHash(projectRoot: string): Promise<string | 
 export async function setTrustedHookHash(projectRoot: string, hash: string): Promise<void> {
   const state = await ensureLoaded();
   const key = path.resolve(projectRoot);
+  state.trustedHookHashes = { ...(state.trustedHookHashes || {}), [key]: hash };
+  await persist();
+}
+export async function getTrustedWorkspaceHash(key: string): Promise<string | undefined> {
+  return (await ensureLoaded()).trustedHookHashes?.[key];
+}
+export function getTrustedWorkspaceHashSync(key: string): string | undefined {
+  return cache?.trustedHookHashes?.[key];
+}
+export async function setTrustedWorkspaceHash(key: string, hash: string): Promise<void> {
+  const state = await ensureLoaded();
   state.trustedHookHashes = { ...(state.trustedHookHashes || {}), [key]: hash };
   await persist();
 }
@@ -1239,6 +1472,94 @@ export async function savePluginRegistryConfig(input: PluginRegistryConfig): Pro
   };
   await persist();
   return state.pluginRegistry;
+}
+export function maskPluginSecrets(secrets?: Record<string, string>): Record<string, string> {
+  if (!secrets) return {};
+  return Object.fromEntries(
+    Object.entries(secrets).map(([key, value]) => [key, value ? SECRET_MASK : ""])
+  );
+}
+export async function getPersistedPluginStates(): Promise<Record<string, PersistedPluginState>> {
+  const state = await ensureLoaded();
+  const out: Record<string, PersistedPluginState> = {};
+  for (const [id, entry] of Object.entries(state.pluginStates || {})) {
+    if (!entry) continue;
+    out[id] = {
+      enabled: entry.enabled === true,
+      approvedPermissions: [...(entry.approvedPermissions || [])],
+      ...(entry.secrets ? { secrets: { ...entry.secrets } } : {}),
+      ...(entry.approvedAt ? { approvedAt: entry.approvedAt } : {}),
+    };
+  }
+  return out;
+}
+export async function getPersistedPluginState(pluginId: string): Promise<PersistedPluginState | undefined> {
+  const cleanId = assertSafeStoreId(pluginId.trim().toLowerCase(), "plugin id");
+  const state = await ensureLoaded();
+  const entry = state.pluginStates?.[cleanId];
+  if (!entry) return undefined;
+  return {
+    enabled: entry.enabled === true,
+    approvedPermissions: [...(entry.approvedPermissions || [])],
+    ...(entry.secrets ? { secrets: { ...entry.secrets } } : {}),
+    ...(entry.approvedAt ? { approvedAt: entry.approvedAt } : {}),
+  };
+}
+export async function savePersistedPluginState(
+  pluginId: string,
+  patch: Partial<PersistedPluginState>,
+): Promise<PersistedPluginState> {
+  const cleanId = assertSafeStoreId(pluginId.trim().toLowerCase(), "plugin id");
+  const state = await ensureLoaded();
+  state.pluginStates = state.pluginStates || {};
+  const existing = state.pluginStates[cleanId];
+  let mergedSecrets: Record<string, string> | undefined = existing?.secrets ? { ...existing.secrets } : undefined;
+  if (patch.secrets !== undefined) {
+    const nextSecrets: Record<string, string> = { ...(existing?.secrets || {}) };
+    for (const [rawKey, rawVal] of Object.entries(patch.secrets)) {
+      const key = rawKey.trim();
+      if (!key) continue;
+      const val = typeof rawVal === "string" ? rawVal : String(rawVal ?? "");
+      if (isMaskedSecret(val)) {
+        if (existing?.secrets?.[key] !== undefined) nextSecrets[key] = existing.secrets[key];
+      } else if (val === "") {
+        delete nextSecrets[key];
+      } else {
+        nextSecrets[key] = val;
+      }
+    }
+    mergedSecrets = Object.keys(nextSecrets).length > 0 ? nextSecrets : undefined;
+    clearFailedSecrets(`plugin:${cleanId}:`);
+  }
+  const next: PersistedPluginState = {
+    enabled: patch.enabled !== undefined ? patch.enabled === true : (existing?.enabled ?? false),
+    approvedPermissions: patch.approvedPermissions !== undefined
+      ? [...patch.approvedPermissions]
+      : [...(existing?.approvedPermissions || [])],
+    ...(mergedSecrets ? { secrets: mergedSecrets } : {}),
+    ...(patch.approvedAt !== undefined
+      ? { approvedAt: patch.approvedAt }
+      : existing?.approvedAt
+        ? { approvedAt: existing.approvedAt }
+        : {}),
+  };
+  state.pluginStates[cleanId] = next;
+  await persist();
+  return {
+    enabled: next.enabled,
+    approvedPermissions: [...next.approvedPermissions],
+    ...(next.secrets ? { secrets: { ...next.secrets } } : {}),
+    ...(next.approvedAt ? { approvedAt: next.approvedAt } : {}),
+  };
+}
+export async function deletePersistedPluginState(pluginId: string): Promise<void> {
+  const cleanId = assertSafeStoreId(pluginId.trim().toLowerCase(), "plugin id");
+  const state = await ensureLoaded();
+  if (state.pluginStates && cleanId in state.pluginStates) {
+    delete state.pluginStates[cleanId];
+    clearFailedSecrets(`plugin:${cleanId}:`);
+    await persist();
+  }
 }
 export async function getNotebookParserConfig(): Promise<NotebookParserConfig> {
   const configured = (await ensureLoaded()).notebookParser;

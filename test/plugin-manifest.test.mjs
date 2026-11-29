@@ -84,9 +84,47 @@ await test('unsafe entry paths rejected', async () => {
   assert.equal(validateEntryPath('dist/worker.cjs'), null);
 });
 
-await test('ui contributions require the ui capability', async () => {
-  const result = validatePluginManifest({ ...base, capabilities: ['skills'], ui: [{ slot: 'settings', title: 'Prefs' }] });
+await test('ui contributions require the ui capability and drop unused slots', async () => {
+  const result = validatePluginManifest({ ...base, capabilities: ['skills'], ui: [{ slot: 'modal', title: 'Prefs' }] });
   assert.equal(result.ok, false);
+  const okModal = validatePluginManifest({ ...base, capabilities: ['ui'], entry: './dist/index.js', ui: [{ slot: 'modal', title: 'Panel', entry: './ui/panel.html' }] });
+  assert.equal(okModal.ok, true);
+  const droppedSlot = validatePluginManifest({ ...base, capabilities: ['ui'], entry: './dist/index.js', ui: [{ slot: 'sidebar', title: 'Side' }] });
+  assert.equal(droppedSlot.ok, false);
+});
+
+await test('removed providers capability and permission are rejected; mcp capability does not require entry', async () => {
+  assert.equal(validatePluginManifest({ ...base, capabilities: ['providers'], entry: './dist/index.js' }).ok, false);
+  assert.equal(validatePluginManifest({ ...base, capabilities: ['tools'], entry: './dist/index.js', permissions: ['providers.register'] }).ok, false);
+
+  const validMcp = validatePluginManifest({
+    ...base,
+    capabilities: ['mcp'],
+    permissions: ['mcp.connect'],
+    mcp: [{ id: 'github', transport: 'stdio', command: 'npx', args: ['-y', '@mcp/github'] }],
+  });
+  assert.equal(validMcp.ok, true);
+
+  // inline mcp without capability rejected
+  assert.equal(validatePluginManifest({
+    ...base,
+    capabilities: ['skills'],
+    mcp: [{ id: 'x', transport: 'http', url: 'https://example.com/mcp' }],
+  }).ok, false);
+
+  // duplicate mcp server id rejected
+  assert.equal(validatePluginManifest({
+    ...base,
+    capabilities: ['mcp'],
+    mcp: [
+      { id: 'dup', transport: 'http', url: 'https://a.example/mcp' },
+      { id: 'DUP', transport: 'sse', url: 'https://b.example/mcp' },
+    ],
+  }).ok, false);
+
+  // stdio without command or http without valid url rejected
+  assert.equal(validatePluginManifest({ ...base, capabilities: ['mcp'], mcp: [{ id: 'bad', transport: 'stdio' }] }).ok, false);
+  assert.equal(validatePluginManifest({ ...base, capabilities: ['mcp'], mcp: [{ id: 'bad2', transport: 'http', url: 'ftp://x' }] }).ok, false);
 });
 
 await test('unsupported apiVersion rejected; app version gate works', async () => {

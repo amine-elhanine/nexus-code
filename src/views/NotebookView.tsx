@@ -616,7 +616,7 @@ export function NotebookView({
 
   const matchingCommands = useMemo(() => {
     if (slashQuery === null) return [];
-    return filterSlashCommands(slashQuery, customCommands, []);
+    return filterSlashCommands(slashQuery, customCommands, [], "notebook");
   }, [slashQuery, customCommands]);
 
   function updateCursorTriggers(value: string, cursorPosition: number) {
@@ -1713,6 +1713,7 @@ export function NotebookView({
                   items={matchingCommands}
                   customCommands={customCommands}
                   defaults={[]}
+                  scope="notebook"
                   onSelect={handleSlashSelect}
                   selectedIndex={slashIndex}
                 />

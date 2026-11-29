@@ -115,8 +115,7 @@ app.whenReady().then(async () => {
 const { contextBridge } = require("electron");
 const stub = () => Promise.resolve([]);
 const api = {
-${methodNames.map((n) => `  ${n}: stub,`).join("
-")}
+${methodNames.map((n) => `  ${n}: stub,`).join("\n")}
 };
 contextBridge.exposeInMainWorld("nexus", api);
 `);

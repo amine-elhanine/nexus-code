@@ -8,6 +8,8 @@ const shell = (electronPkg as any)?.shell || (electronPkg as any)?.default?.shel
 import { z } from "zod";
 import { globalPluginsDir, pluginsDir, pluginSkillDirsWithModes } from "./plugins-service.js";
 import { foldToken, SKILLS_ES_RE } from "./notebook-text.js";
+import { getBlockedStatePathReason } from "./state-guard.js";
+import { safePath } from "./path-guard.js";
 
 // Skills are plain folders containing a SKILL.md (name + description frontmatter,
 // instructions below). Per-project skills live inside the repository; the global
@@ -30,7 +32,7 @@ const LEGACY_PROJECT_SKILLS_DIR = ".deepagents/skills";
 export const GLOBAL_SKILLS_ROUTE = "/global-skills";
 export const SYSTEM_SKILLS_ROUTE = "/system-skills";
 
-export type SkillInfo = { name: string; description: string; path: string; source: "global" | "project" | "system"; modes: SkillMode[] };
+export type SkillInfo = { name: string; description: string; path: string; source: "global" | "project" | "system"; modes: SkillMode[]; status?: "draft" | "active" };
 
 /** Agent modes a skill may serve. Empty `modes` on a skill = all modes. */
 export type SkillMode = "home" | "code" | "notebook";
@@ -181,6 +183,7 @@ async function readSkillInfo(skillDir: string, source: SkillInfo["source"]): Pro
     path: skillMdPath,
     source,
     modes: parseSkillModes(content).modes,
+    ...(frontmatter?.status === "draft" ? { status: "draft" as const } : {}),
   };
 }
 
@@ -562,7 +565,7 @@ function canonicalPathExisting(target: string): string {
   }
 }
 
-function validateSkillPathAllowed(skillPath: string, projectRoot?: string | null, allowSystem = false): string {
+export function validateSkillPathAllowed(skillPath: string, projectRoot?: string | null, allowSystem = false): string {
   const resolved = canonicalPathExisting(skillPath);
   const globalRoot = canonicalPathExisting(globalSkillsDir());
   // Marketplace bundles install globally (userData/plugins), so a plugin's
@@ -858,7 +861,7 @@ export function selectSkills(all: SkillInfo[], request: string, mode?: SkillMode
   const evidence = new Map<string, SkillEvidence>();
   for (const entry of scoreSkills(eligible, request)) {
     const current = evidence.get(entry.skill.name);
-    if (!current || compareEvidence(entry, current) < 0) evidence.set(entry.skill.name, entry);
+    if (!current || compareEvidence(entry, current) > 0) evidence.set(entry.skill.name, entry);
   }
   const of = (skill: SkillInfo): SkillEvidence => evidence.get(skill.name) ?? { skill, score: 0, direct: 0, inferred: 0 };
   // One entry per skill name, highest-priority source winning. The framework
@@ -900,10 +903,9 @@ export function selectSkills(all: SkillInfo[], request: string, mode?: SkillMode
 type SkillEvidence = ScoredSkill;
 
 /** Ascending comparator over how well a request evidences a skill: literal
- *  overlap first, raw overlap second. Sorts best-first the usual way, and 0
- *  means two skills rank identically. */
+ *  overlap first, raw overlap second. */
 function compareEvidence(a: SkillEvidence, b: SkillEvidence): number {
-  return a.direct - b.direct || a.score - b.score;
+  return (a.direct - b.direct) || (a.score - b.score);
 }
 
 /**
@@ -1079,11 +1081,22 @@ export function createSkillFilesTool(eligibleSkills: SkillInfo[], workspaceRoot:
       eligibleSkills.filter((s) => s.name.toLowerCase().includes(query)).sort(byPriority)[0];
     if (!match) return `Skill "${name}" not found among the skills available in this mode.`;
     const rel = sanitizeSkillDest(dest, match.name);
-    if (rel.replace(/\\/g, "/").toLowerCase() === ".deepagents" || rel.replace(/\\/g, "/").toLowerCase().startsWith(".deepagents/")) {
-      return "Blocked: do not create or write into `.deepagents/`. Nexus stores project state under `.nexus/` only.";
+    const relNorm = rel.replace(/\\/g, "/").toLowerCase();
+    if (relNorm === ".git" || relNorm.startsWith(".git/") || relNorm === ".nexus") {
+      return `Blocked: cannot overwrite protected directory "${relNorm}". Pick a normal workspace subdirectory.`;
     }
-    const target = path.join(root, rel);
-    if (target !== root && !target.startsWith(`${root}${path.sep}`)) {
+    const blockedReason = getBlockedStatePathReason(rel, root);
+    if (blockedReason) {
+      return blockedReason;
+    }
+    let target: string;
+    try {
+      target = await safePath(root, rel);
+    } catch {
+      return "Destination escapes the workspace or resolves through an external symlink — pick a relative folder.";
+    }
+    const realRoot = await fs.realpath(root).catch(() => root);
+    if (target === realRoot || !target.startsWith(`${realRoot}${path.sep}`)) {
       return "Destination escapes the workspace — pick a relative folder.";
     }
     if (options.beforeEdit) {

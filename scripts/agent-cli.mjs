@@ -35,6 +35,7 @@ const { values } = parseArgs({
     session: { type: "string" },
     continue: { type: "boolean", default: false },
     "list-sessions": { type: "boolean", default: false },
+    worktree: { type: "boolean", default: false },
     json: { type: "boolean", default: false },
   },
 });
@@ -55,11 +56,13 @@ if (!["code", "general"].includes(taskKind)) {
   process.exit(3);
 }
 
-const projectRoot = path.resolve(String(values.project));
+const baseProjectRoot = path.resolve(String(values.project));
+let projectRoot = baseProjectRoot;
 
 const { listProviders, listProjects, appendSessionMessages } = await import("../dist-electron/store.js");
 const { getAgentBackend, endCommandRun } = await import("../dist-electron/command-service.js");
 const { runProjectAgent } = await import("../dist-electron/agent-service.js");
+const { isGitRepo, createSessionWorktree } = await import("../dist-electron/worktree-service.js");
 
 if (values["list-sessions"]) {
   const projects = await listProjects().catch(() => []);
@@ -157,9 +160,21 @@ if (activeSession?.messages?.length) {
     }));
 }
 
+let activeWorktreeBranch = null;
+if (values.worktree && (await isGitRepo(baseProjectRoot).catch(() => false))) {
+  try {
+    const wtSid = activeSession?.id || `cli-${Date.now().toString(36)}`;
+    const wt = await createSessionWorktree(baseProjectRoot, wtSid);
+    projectRoot = wt.worktreePath;
+    activeWorktreeBranch = wt.branch;
+  } catch (err) {
+    process.stderr.write(`Worktree setup skipped: ${err?.message || err}\n`);
+  }
+}
+
 let backend;
 async function refreshBackend() {
-  ({ backend } = await getAgentBackend(matchedProject, {
+  ({ backend } = await getAgentBackend({ ...matchedProject, root: projectRoot }, {
     runId: activeSession?.id || "headless",
     readOnly: activeMode === "plan",
     fullAccess: activeMode === "full",
@@ -172,18 +187,26 @@ try {
   process.exit(3);
 }
 
+let cancelled = false;
+process.on("SIGINT", () => {
+  if (cancelled) process.exit(130);
+  cancelled = true;
+  process.stderr.write("\nCancelling current run...\n");
+  endCommandRun(activeSession?.id || "headless");
+});
 process.on("exit", () => endCommandRun(activeSession?.id || "headless"));
 
 async function executeTurn(userPrompt) {
   const userCreatedAt = new Date().toISOString();
   conversationHistory.push({ role: "user", text: userPrompt });
+  cancelled = false;
 
-  const isJsonOutput = values.json || !values.interactive;
+  const isJsonOutput = Boolean(values.json);
   let streamedTokens = false;
 
   const result = await runProjectAgent({
     projectRoot,
-    telemetryRoot: projectRoot,
+    telemetryRoot: baseProjectRoot,
     sessionId: activeSession?.id || "headless",
     request: userPrompt,
     settings: { provider, model: activeModel, baseUrl: provider.baseUrl },
@@ -207,7 +230,7 @@ async function executeTurn(userPrompt) {
         }
       }
     },
-    isCancelled: () => false,
+    isCancelled: () => cancelled,
     taskKind,
     skillsMode: taskKind === "general" ? "home" : "code",
     disabledPromptAssets,
@@ -231,12 +254,12 @@ async function executeTurn(userPrompt) {
 
 if (values.interactive) {
   process.stderr.write(`\x1b[1m\x1b[34m=== Nexus Agent REPL ===\x1b[0m\n`);
-  process.stderr.write(`Project: ${projectRoot}\n`);
+  process.stderr.write(`Project: ${projectRoot}${activeWorktreeBranch ? ` (worktree: ${activeWorktreeBranch})` : ""}\n`);
   process.stderr.write(`Mode: ${activeMode} | Model: ${activeModel}\n`);
   if (activeSession) {
     process.stderr.write(`Resumed Session: ${activeSession.id} (${activeSession.title})\n`);
   }
-  process.stderr.write(`Commands: /help, /mode <mode>, /model <name>, /diff, /quit\n\n`);
+  process.stderr.write(`Commands: /help, /status, /worktree, /mode <mode>, /model <name>, /diff, /clear, /quit\n\n`);
 
   const rl = readline.createInterface({
     input: process.stdin,
@@ -258,11 +281,36 @@ if (values.interactive) {
       process.exit(0);
     } else if (trimmed === "/help") {
       process.stderr.write("Available commands:\n");
+      process.stderr.write("  /status         Show project root, worktree, mode, model & turn count\n");
+      process.stderr.write("  /worktree       Create/switch into an isolated session git worktree\n");
       process.stderr.write("  /diff           Show current Git diff\n");
       process.stderr.write("  /mode <mode>    Switch mode (plan | ask | auto | full)\n");
       process.stderr.write("  /model <name>   Switch active model\n");
       process.stderr.write("  /session        Print current session ID\n");
+      process.stderr.write("  /clear          Clear in-memory CLI conversation history\n");
       process.stderr.write("  /quit, /exit    Exit REPL\n");
+      rl.prompt();
+      return;
+    } else if (trimmed === "/status") {
+      process.stderr.write(`Root: ${projectRoot}\nMode: ${activeMode} | Model: ${activeModel} | Turns: ${conversationHistory.length / 2}${activeWorktreeBranch ? ` | Worktree: ${activeWorktreeBranch}` : ""}\n`);
+      rl.prompt();
+      return;
+    } else if (trimmed === "/worktree") {
+      try {
+        const wtSid = activeSession?.id || `cli-${Date.now().toString(36)}`;
+        const wt = await createSessionWorktree(baseProjectRoot, wtSid);
+        projectRoot = wt.worktreePath;
+        activeWorktreeBranch = wt.branch;
+        await refreshBackend();
+        process.stderr.write(`Switched to isolated worktree: ${wt.branch} (${wt.worktreePath})\n`);
+      } catch (err) {
+        process.stderr.write(`Worktree failed: ${err?.message || err}\n`);
+      }
+      rl.prompt();
+      return;
+    } else if (trimmed === "/clear") {
+      conversationHistory = [];
+      process.stderr.write("Cleared REPL conversation context.\n");
       rl.prompt();
       return;
     } else if (trimmed === "/diff") {

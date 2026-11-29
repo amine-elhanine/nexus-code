@@ -203,11 +203,13 @@ export function formatOutline(arg1: any, arg2: any, arg3?: number): string {
 // filesystem walk remains as the fallback for non-git projects.
 export type GrepHit = { path: string; line: number; text: string };
 
-async function gitGrep(projectRoot: string, pattern: string, extraArgs: string[] = []): Promise<GrepHit[] | null> {
+async function gitGrep(projectRoot: string, pattern: string, extraArgs: string[] = [], pathSpec?: string): Promise<GrepHit[] | null> {
   try {
+    const cleanPathSpec = pathSpec ? pathSpec.replace(/\\/g, "/").replace(/^\/+/, "") : "";
+    const args = ["grep", "-n", "-I", "--no-color", "-E", "-e", pattern, ...extraArgs, ...(cleanPathSpec ? ["--", cleanPathSpec] : [])];
     const { stdout } = await execFileAsync(
       "git",
-      ["grep", "-n", "-I", "--no-color", "-E", "-e", pattern, ...extraArgs],
+      args,
       { cwd: path.resolve(projectRoot), maxBuffer: 4_000_000 }
     );
     const hits: GrepHit[] = [];
@@ -548,10 +550,14 @@ export function createCodeIntelligenceTools(
         // Keep the agent loop alive and let it retry with a workspace-relative path.
         return `Search path rejected: ${error instanceof Error ? error.message : String(error)} Use a path relative to the selected project root, or omit pathPrefix to search the workspace.`;
       }
-      const fixedString = isRegex ? cleanQuery : cleanQuery.replace(/[.*+?^$+( )|[\]\\]/g, (c) => (c === "\n" ? "\\n" : `\\${c}`));
-      let hits: GrepHit[] | null = pathPrefix
-        ? null // git grep is root-wide; a scoped prefix goes straight to the walk
-        : await gitGrep(projectRoot, fixedString, caseSensitive ? [] : ["-i"]);
+      const fixedString = isRegex ? cleanQuery : cleanQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const relPathPrefix = pathPrefix ? path.relative(path.resolve(projectRoot), searchRoot).replace(/\\/g, "/") : "";
+      let hits: GrepHit[] | null = await gitGrep(
+        projectRoot,
+        fixedString,
+        caseSensitive ? [] : ["-i"],
+        relPathPrefix && relPathPrefix !== "." ? relPathPrefix : undefined
+      );
 
       if (hits === null) {
         hits = await walkSearch(searchRoot, (name) => {
@@ -640,21 +646,81 @@ export function createCodeIntelligenceTools(
     }
   );
 
+  const gitStatusDiffTool = tool(
+    async ({
+      action = "status",
+      filePath,
+      maxEntries = 10,
+      staged = false,
+    }: {
+      action?: "status" | "diff" | "log";
+      filePath?: string;
+      maxEntries?: number;
+      staged?: boolean;
+    }) => {
+      try {
+        const realRoot = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
+        let relFile: string | null = null;
+        if (filePath && filePath.trim()) {
+          const target = await safePath(projectRoot, filePath.trim());
+          relFile = path.relative(realRoot, target).replace(/\\/g, "/");
+        }
+        const args: string[] = [];
+        if (action === "status") {
+          args.push("status", "--short", "--branch");
+          if (relFile) args.push("--", relFile);
+        } else if (action === "diff") {
+          args.push("diff");
+          if (staged) args.push("--staged");
+          if (relFile) args.push("--", relFile);
+        } else {
+          const limit = Math.min(Math.max(Number(maxEntries) || 10, 1), 30);
+          args.push("log", `-n${limit}`, "--oneline", "--decorate");
+          if (relFile) args.push("--", relFile);
+        }
+        const { stdout, stderr } = await execFileAsync("git", args, {
+          cwd: realRoot,
+          timeout: 10_000,
+          maxBuffer: 2 * 1024 * 1024,
+        });
+        const out = [stdout, stderr].filter(Boolean).join("\n").trim();
+        if (!out) {
+          return action === "diff"
+            ? `No ${staged ? "staged " : ""}git diff${relFile ? ` for ${relFile}` : ""}.`
+            : `No git ${action} output.`;
+        }
+        return out.length > 12_000 ? `${out.slice(0, 12_000)}\n\n[Truncated at 12,000 characters]` : out;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        return `git_status_diff unavailable (${action}): ${msg}`;
+      }
+    },
+    {
+      name: "git_status_diff",
+      description:
+        "Read-only git inspection without running a shell command: check working-tree status ('status'), unstaged or staged diffs ('diff'), or recent commit history ('log'). Works in Plan mode and never triggers shell approval.",
+      schema: z.object({
+        action: z.enum(["status", "diff", "log"]).optional().default("status").describe("Git query type: status, diff, or log"),
+        filePath: z.string().optional().describe("Optional relative file or directory path to scope the query"),
+        staged: z.boolean().optional().default(false).describe("When action='diff', inspect staged index changes"),
+        maxEntries: z.number().int().min(1).max(30).optional().default(10).describe("When action='log', number of commits to show (1-30)"),
+      }),
+    }
+  );
+
   if (options?.readOnly) {
-    return [findSymbolReferencesTool, readFileRangeTool, grepSearchTool, getDiagnosticsTool];
+    return [getSymbolOutlineTool, findSymbolDefinitionTool, findSymbolReferencesTool, readFileRangeTool, grepSearchTool, getDiagnosticsTool, gitStatusDiffTool];
   }
-  return [findSymbolReferencesTool, readFileRangeTool, grepSearchTool, getDiagnosticsTool, lspRenameTool];
+  return [getSymbolOutlineTool, findSymbolDefinitionTool, findSymbolReferencesTool, readFileRangeTool, grepSearchTool, getDiagnosticsTool, lspRenameTool, gitStatusDiffTool];
 }
 
-// Opencode parity: the backend already exposes read/grep/glob, so the LLM
-// only needs a small core.
-export const CORE_CODE_TOOL_NAMES = ["read_file_range", "grep_search", "get_diagnostics", "lsp_rename"];
+// Opencode parity: expose AST symbol outline, definition lookup, and read-only git inspection alongside
+// diagnostics, LSP rename, and search.
+export const CORE_CODE_TOOL_NAMES = ["get_symbol_outline", "find_symbol_definition", "read_file_range", "grep_search", "get_diagnostics", "lsp_rename", "git_status_diff"];
 
 export function pickRuntimeCodeTools(allTools: any[], complexity: "simple" | "complex"): any[] {
   if (complexity === "simple") {
     return allTools.filter((t) => CORE_CODE_TOOL_NAMES.includes(t.name));
   }
-  // Complex tasks keep the reference lookup alongside the core; definition
-  // queries go through grep_search instead of a dedicated tool.
   return allTools.filter((t) => [...CORE_CODE_TOOL_NAMES, "find_symbol_references"].includes(t.name));
 }

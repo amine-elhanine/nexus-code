@@ -1,32 +1,42 @@
-# MCP & plugins (read this before conflating them)
+# MCP & plugins
 
-Nexus has an existing MCP client (`electron/mcp-service.ts`,
-`MultiServerMCPClient` pooling, per-server isolation on failure). This
-release keeps it and clarifies boundaries:
+Nexus supports **plugin-bundled MCP servers** as one of the 6 core plugin types alongside manual servers in **Settings → MCP**.
 
-- **Nexus plugin**: runs inside the approved extension environment
-  (declarative data, or sandboxed `entry` via this SDK).
-- **MCP client**: connects to an EXTERNAL server (local stdio process or
-  remote HTTP). Configured in Settings → MCP; validated on save/test.
-- **MCP server exposed by Nexus**: only explicitly authorized capabilities;
-  not implemented in this increment (see limitations).
-- **Adapter**: a skill (`SKILL.md`) + optional tool wrapper that packages a
-  capability for either interface. `REQUIRED_MCP_SKILLS` /
-  `filterSkillsByMcp` already gate skill recommendations on configured
-  servers — plugins reuse this instead of duplicating it.
+## Bundling MCP servers in a plugin
 
-## External server safety
+A plugin can declare MCP servers either via `mcp.json` / `.mcp.json` in the plugin root or inline in `manifest.json` (`"mcp": [...]`), together with `"mcp"` in `manifest.capabilities` and `"mcp.connect"` in `manifest.permissions`:
 
-- `stdio.command/args/env` and remote `url/headers` come from user-saved
-  config: saving such config IS the trust decision (same as installing a
-  plugin). `mcp:test` spawns without persisting — still arbitrary exec, so
-  it requires the same trust.
-- Argument/result validation, per-call timeouts, disconnect/reconnect, and
-  cancellation follow the existing client; MCP tools never bypass the
-  permission model (a plugin still needs `mcp.connect` to reach them, and
-  tool args still pass the execution boundary).
-- Credentials (`env`, headers) stay in main-process memory, masked in the UI
-  (`********` round-trip), never logged to plugins.
-- Do NOT claim MCP tools are safe because the protocol is standard: a
-  malicious server is arbitrary code execution + exfiltration. Review
-  server sources like plugin sources.
+```json
+{
+  "mcpServers": {
+    "github": {
+      "transport": "stdio",
+      "name": "Sample Server",
+      "description": "Runs a local MCP server script shipped with the plugin",
+      "command": "node",
+      "args": ["${PLUGIN_DIR}/server.mjs"],
+      "env": {
+        "API_KEY": "${MY_API_KEY}"
+      },
+      "requiredSecrets": [
+        {
+          "key": "MY_API_KEY",
+          "label": "API Key",
+          "description": "Encrypted by Nexus OS credential store"
+        }
+      ]
+    }
+  }
+}
+```
+
+## Placeholders & security rules
+
+- `${PLUGIN_DIR}` resolves to the installed plugin directory, with strict path containment checking (`..` traversal is rejected at install and enable time).
+- `${VAR_NAME}` secret placeholders are extracted automatically into `requiredSecrets`.
+- Secrets are entered in the approval or **Keys** modal inside **Settings → Plugins → Managed Extensions**, encrypted at rest via Electron `safeStorage` (`store.ts`), never returned to the renderer in plaintext, and never auto-enabled without user approval.
+- Disabling or uninstalling the plugin immediately unregisters its MCP capability and calls `invalidateMcpCache()`, shutting down its stdio child process cleanly.
+
+## Manual MCP servers
+
+Users can still configure arbitrary standalone MCP servers in **Settings → MCP** (`electron/mcp-service.ts`, `agentcore/mcp.ts`). Active plugin-provided MCP servers also appear read-only under **Plugin-Provided MCP Servers** in **Settings → MCP**.

@@ -5,6 +5,7 @@ import { tool } from "./agentcore/tools.js";
 import { z } from "zod";
 import { stripProjectRoot } from "./path-utils.js";
 import { safePath as sharedSafePath } from "./path-guard.js";
+import { getBlockedStatePathReason } from "./state-guard.js";
 import { collectPostEditDiagnostics } from "./lsp-service.js";
 
 // Containment/symlink guard shared with code-tools (path-guard.ts); the
@@ -149,10 +150,25 @@ const indentOf = (line: string): string => (line.match(/^[ \t]*/) || [""])[0];
  */
 function spliceFuzzy(resultLines: string[], matchIdx: number, searchLines: string[], replace: string): string[] {
   const replaceLines = replace.split("\n");
-  const fileIndent = indentOf(resultLines[matchIdx] ?? "");
-  const searchIndent = indentOf(searchLines[0] ?? "");
-  if (searchIndent !== fileIndent && replaceLines.length && replaceLines[0].trim()) {
-    replaceLines[0] = fileIndent + replaceLines[0].trimStart();
+  const firstNonEmptyOffset = Math.max(0, searchLines.findIndex((l) => l.trim().length > 0));
+  const fileIndent = indentOf(resultLines[matchIdx + firstNonEmptyOffset] ?? resultLines[matchIdx] ?? "");
+  const searchIndent = indentOf(searchLines[firstNonEmptyOffset] ?? searchLines[0] ?? "");
+  if (searchIndent !== fileIndent) {
+    const deltaAdd = fileIndent.startsWith(searchIndent) ? fileIndent.slice(searchIndent.length) : null;
+    const deltaRemove = searchIndent.startsWith(fileIndent) ? searchIndent.length - fileIndent.length : 0;
+    for (let k = 0; k < replaceLines.length; k++) {
+      const line = replaceLines[k];
+      if (!line.trim()) continue;
+      if (searchIndent && line.startsWith(searchIndent)) {
+        replaceLines[k] = fileIndent + line.slice(searchIndent.length);
+      } else if (deltaAdd !== null && !searchIndent) {
+        replaceLines[k] = deltaAdd + line;
+      } else if (deltaRemove > 0 && indentOf(line).length >= deltaRemove) {
+        replaceLines[k] = line.slice(deltaRemove);
+      } else if (k === 0) {
+        replaceLines[k] = fileIndent + line.trimStart();
+      }
+    }
   }
   resultLines.splice(matchIdx, searchLines.length, replaceLines.join("\n"));
   return resultLines;
@@ -163,13 +179,18 @@ export function applySearchReplaceBlocks(original: string, updateBody: string): 
   const matches = [...updateBody.matchAll(blockRegex)];
   if (matches.length === 0) return null;
 
+  const hadCrlf = original.includes("\r\n");
   let result = original.replace(/\r\n/g, "\n");
   for (const match of matches) {
     const search = match[1].replace(/\r\n/g, "\n");
     const replace = match[2].replace(/\r\n/g, "\n");
 
-    // 1. Exact match
-    if (result.includes(search)) {
+    // 1. Exact match (reject ambiguous multi-matches instead of mutating the first)
+    if (search.length > 0 && result.includes(search)) {
+      const occurrences = result.split(search).length - 1;
+      if (occurrences > 1) {
+        throw new Error(`Ambiguous SEARCH block matched ${occurrences} locations in target file. Include more surrounding context in SEARCH to uniquely identify the target.`);
+      }
       result = result.replace(search, () => replace);
       continue;
     }
@@ -177,23 +198,31 @@ export function applySearchReplaceBlocks(original: string, updateBody: string): 
     const resultLines = result.split("\n");
     const searchLines = search.split("\n");
 
+    const findUniqueLineMatch = (
+      haystackLines: string[],
+      needleLines: string[],
+      lineMatch: (a: string, b: string) => boolean
+    ): number => {
+      const found: number[] = [];
+      for (let i = 0; i <= haystackLines.length - needleLines.length; i++) {
+        let matched = true;
+        for (let j = 0; j < needleLines.length; j++) {
+          if (!lineMatch(haystackLines[i + j], needleLines[j])) {
+            matched = false;
+            break;
+          }
+        }
+        if (matched) found.push(i);
+      }
+      if (found.length > 1) {
+        throw new Error(`Ambiguous SEARCH block matched ${found.length} locations (lines ${found.map((idx) => idx + 1).join(", ")}). Include more surrounding context in SEARCH to uniquely identify the target.`);
+      }
+      return found.length === 1 ? found[0] : -1;
+    };
+
     // 2. Trailing whitespace & line-ending normalized match
     const cleanSearchLines = searchLines.map((l) => l.trimEnd());
-
-    let matchIdx = -1;
-    for (let i = 0; i <= resultLines.length - searchLines.length; i++) {
-      let matched = true;
-      for (let j = 0; j < searchLines.length; j++) {
-        if (resultLines[i + j].trimEnd() !== cleanSearchLines[j]) {
-          matched = false;
-          break;
-        }
-      }
-      if (matched) {
-        matchIdx = i;
-        break;
-      }
-    }
+    let matchIdx = findUniqueLineMatch(resultLines, cleanSearchLines, (a, b) => a.trimEnd() === b);
 
     if (matchIdx !== -1) {
       result = spliceFuzzy(resultLines, matchIdx, searchLines, replace).join("\n");
@@ -202,19 +231,7 @@ export function applySearchReplaceBlocks(original: string, updateBody: string): 
 
     // 3. Trimmed line matching (indentation-tolerant)
     const trimmedSearchLines = searchLines.map((l) => l.trim());
-    for (let i = 0; i <= resultLines.length - searchLines.length; i++) {
-      let matched = true;
-      for (let j = 0; j < searchLines.length; j++) {
-        if (resultLines[i + j].trim() !== trimmedSearchLines[j]) {
-          matched = false;
-          break;
-        }
-      }
-      if (matched) {
-        matchIdx = i;
-        break;
-      }
-    }
+    matchIdx = findUniqueLineMatch(resultLines, trimmedSearchLines, (a, b) => a.trim() === b);
 
     if (matchIdx !== -1) {
       result = spliceFuzzy(resultLines, matchIdx, searchLines, replace).join("\n");
@@ -225,19 +242,7 @@ export function applySearchReplaceBlocks(original: string, updateBody: string): 
     // lines, splice the ORIGINAL lines (replacement is used verbatim).
     const normResultLines = resultLines.map(normalizeTypographic);
     const normSearchLines = searchLines.map(normalizeTypographic);
-    for (let i = 0; i <= resultLines.length - searchLines.length; i++) {
-      let matched = true;
-      for (let j = 0; j < searchLines.length; j++) {
-        if (normResultLines[i + j].trim() !== normSearchLines[j].trim()) {
-          matched = false;
-          break;
-        }
-      }
-      if (matched) {
-        matchIdx = i;
-        break;
-      }
-    }
+    matchIdx = findUniqueLineMatch(normResultLines, normSearchLines, (a, b) => a.trim() === b.trim());
 
     if (matchIdx !== -1) {
       result = spliceFuzzy(resultLines, matchIdx, searchLines, replace).join("\n");
@@ -275,7 +280,8 @@ export function applySearchReplaceBlocks(original: string, updateBody: string): 
     throw new Error(`Search block not found in target file:\n${search.slice(0, 200)}${hintBlock}`);
   }
 
-  return result.replace(/\s+$/, "") + "\n";
+  const out = result.replace(/\s+$/, "") + "\n";
+  return hadCrlf ? out.replace(/\n/g, "\r\n") : out;
 }
 
 export function applyUnifiedDiffHunks(original: string, updateBody: string): string | null {
@@ -285,6 +291,7 @@ export function applyUnifiedDiffHunks(original: string, updateBody: string): str
   const hunks = [...updateBody.matchAll(hunkRegex)];
   if (hunks.length === 0) return null;
 
+  const hadCrlf = original.includes("\r\n");
   const lines = original.replace(/\r\n/g, "\n").split("\n");
 
   for (const hunk of hunks) {
@@ -355,7 +362,8 @@ export function applyUnifiedDiffHunks(original: string, updateBody: string): str
     lines.splice(matchIdx, expectedOldLines.length, ...newLines);
   }
 
-  return lines.join("\n").replace(/\s+$/, "") + "\n";
+  const out = lines.join("\n").replace(/\s+$/, "") + "\n";
+  return hadCrlf ? out.replace(/\n/g, "\r\n") : out;
 }
 
 // A body carrying patch markers that failed structured parsing is a malformed
@@ -376,7 +384,9 @@ export function applyUpdatedFileContent(original: string, updateBody: string): s
     throw new Error("Update body contains patch markers but could not be parsed as SEARCH/REPLACE blocks or a unified diff (check for a missing ======= or >>>>>>> line). Rewrite the patch with exact markers instead of raw content.");
   }
 
-  return updateBody.replace(/\s+$/, "") + "\n";
+  const hadCrlf = original.includes("\r\n");
+  const out = updateBody.replace(/\r\n/g, "\n").replace(/\s+$/, "") + "\n";
+  return hadCrlf ? out.replace(/\n/g, "\r\n") : out;
 }
 
 // Writes from delegated workers share one workspace. Serialize patch
@@ -445,9 +455,17 @@ export function createEditTools(projectRoot: string, options: { attachedImages?:
           if (op.kind === "move") {
             const cleanFrom = stripProjectRoot(op.from, projectRoot);
             const cleanTo = stripProjectRoot(op.to, projectRoot);
+            const blockedFrom = getBlockedStatePathReason(cleanFrom, projectRoot);
+            const blockedTo = getBlockedStatePathReason(cleanTo, projectRoot);
+            if (blockedFrom) throw new Error(blockedFrom);
+            if (blockedTo) throw new Error(blockedTo);
             return { ...op, from: cleanFrom, to: cleanTo, fromPath: await safePath(projectRoot, op.from), toPath: await safePath(projectRoot, op.to) };
           }
           const cleanFile = stripProjectRoot(op.file, projectRoot);
+          const blocked = getBlockedStatePathReason(cleanFile, projectRoot);
+          if (blocked && !(op.kind === "delete" && blocked.includes("`.deepagents/`"))) {
+            throw new Error(blocked);
+          }
           return { ...op, file: cleanFile, targetPath: await safePath(projectRoot, op.file) };
         }));
         for (const op of resolvedOps) {
@@ -467,6 +485,7 @@ export function createEditTools(projectRoot: string, options: { attachedImages?:
           }
         }
         const applied: string[] = [];
+        const updatedBuffers = new Map<string, string>();
         for (const op of resolvedOps) {
           if (op.kind === "delete") {
             await fs.rm(op.targetPath, { force: true });
@@ -481,8 +500,10 @@ export function createEditTools(projectRoot: string, options: { attachedImages?:
             applied.push(`added ${op.file}`);
           } else {
             await fs.mkdir(path.dirname(op.targetPath), { recursive: true });
-            const currentContent = snapshots.get(op.targetPath)?.content?.toString("utf8") ?? "";
-            const finalContent = applyUpdatedFileContent(currentContent, op.body);
+            const existing = updatedBuffers.get(op.targetPath)
+              ?? (snapshots.get(op.targetPath)?.content?.toString("utf8") ?? "");
+            const finalContent = applyUpdatedFileContent(existing, op.body);
+            updatedBuffers.set(op.targetPath, finalContent);
             await fs.writeFile(op.targetPath, finalContent, "utf8");
             applied.push(`updated ${op.file}`);
           }
@@ -528,9 +549,14 @@ export function createEditTools(projectRoot: string, options: { attachedImages?:
         const ext = match[1].toLowerCase().replace("jpeg", "jpg");
         if (!/^[a-z0-9]+$/.test(ext)) return "Attachment import failed: unsupported image type.";
         const finalPath = destination.includes(".") ? destination : `${destination}.${ext}`;
+        const relDest = path.relative(path.resolve(projectRoot), finalPath).replace(/\\/g, "/");
+        if (options.beforeEdit) {
+          const denial = await options.beforeEdit({ tool: "import_attached_image", files: [relDest] });
+          if (denial) return denial;
+        }
         await fs.mkdir(path.dirname(finalPath), { recursive: true });
         await fs.writeFile(finalPath, data, { flag: "wx" });
-        return `Imported attached image ${index} to ${path.relative(path.resolve(projectRoot), finalPath).replace(/\\/g, "/")}.`;
+        return `Imported attached image ${index} to ${relDest}.`;
       },
       {
         name: "import_attached_image",
@@ -560,9 +586,14 @@ export function createEditTools(projectRoot: string, options: { attachedImages?:
           const ext = /^[a-z0-9]{1,10}$/.test(fromName) ? fromName : fromMime || "bin";
           finalPath = `${destination}.${ext}`;
         }
+        const relDest = path.relative(path.resolve(projectRoot), finalPath).replace(/\\/g, "/");
+        if (options.beforeEdit) {
+          const denial = await options.beforeEdit({ tool: "import_attachment", files: [relDest] });
+          if (denial) return denial;
+        }
         await fs.mkdir(path.dirname(finalPath), { recursive: true });
         await fs.writeFile(finalPath, parsed.data, { flag: "wx" });
-        return `Imported attachment ${index} (${parsed.suggestedName}) to ${path.relative(path.resolve(projectRoot), finalPath).replace(/\\/g, "/")}.`;
+        return `Imported attachment ${index} (${parsed.suggestedName}) to ${relDest}.`;
       },
       {
         name: "import_attachment",
@@ -640,4 +671,61 @@ export function createQuestionTool(onAsk?: (questions: Array<{ header: string; q
     }
   );
   return askTool;
+}
+
+const VIEW_IMAGE_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+
+const MAX_VIEW_IMAGE_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Lets vision-capable agents inspect workspace PNG/JPG/WebP/GIF images
+ * (screenshots from browser_act, generated charts, rendered slides) by loading
+ * them into the next multimodal user turn while keeping tool outputs string-only.
+ */
+export function createViewImageTool(
+  projectRoot: string,
+  onImageLoaded?: (img: { path: string; dataUrl: string; mimeType: string; bytes: number }) => void
+) {
+  return tool(
+    async ({ file_path }: { file_path: string }) => {
+      try {
+        const clean = String(file_path || "").trim();
+        if (!clean) return "file_path is required.";
+        const abs = await safePath(projectRoot, clean);
+        const realRoot = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
+        const rel = path.relative(realRoot, abs).replace(/\\/g, "/");
+        const ext = path.extname(abs).toLowerCase();
+        const mimeType = VIEW_IMAGE_MIME[ext];
+        if (!mimeType) {
+          return `Unsupported image extension "${ext}". Supported formats: ${Object.keys(VIEW_IMAGE_MIME).join(", ")}.`;
+        }
+        const stat = await fs.stat(abs);
+        if (!stat.isFile()) return `Not a regular file: ${rel}`;
+        if (stat.size <= 0) return `Image file is empty: ${rel}`;
+        if (stat.size > MAX_VIEW_IMAGE_BYTES) {
+          return `Image too large to inspect inline (${(stat.size / (1024 * 1024)).toFixed(1)} MB > 5 MB): ${rel}`;
+        }
+        const data = await fs.readFile(abs);
+        const dataUrl = `data:${mimeType};base64,${data.toString("base64")}`;
+        onImageLoaded?.({ path: rel, dataUrl, mimeType, bytes: data.length });
+        return `Loaded image ${rel} (${(data.length / 1024).toFixed(0)} KB, ${mimeType}) into your visual context. Inspect it carefully in the attached image turn.`;
+      } catch (error) {
+        return `view_image failed: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    },
+    {
+      name: "view_image",
+      description:
+        "Inspect a workspace image file visually (e.g. a screenshot from browser_act under .nexus/browser/, a chart PNG, or a generated image). Loads PNG/JPG/WebP/GIF into visual context so you can check layout, text overlap, and rendering quality.",
+      schema: z.object({
+        file_path: z.string().min(1).describe("Workspace-relative path to the image file (e.g. '.nexus/browser/shot.png' or 'chart.png')"),
+      }),
+    }
+  );
 }

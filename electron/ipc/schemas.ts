@@ -226,6 +226,14 @@ export const AgentRunSchema = z.looseObject({
   mode: z.enum(["plan", "ask", "auto", "full"]).optional(),
   sessionId: IdString.optional(),
   projectId: IdString.optional(),
+  useWorktree: z.boolean().optional(),
+});
+
+export const AgentSteerSchema = z.looseObject({
+  sessionId: IdString,
+  projectId: OptionalId,
+  scope: z.enum(["code", "home"]).optional(),
+  message: z.string().min(1).max(40_000),
 });
 
 export const HomeRunSchema = z.looseObject({
@@ -236,8 +244,28 @@ export const HomeRunSchema = z.looseObject({
   providerId: OptionalId,
   model: OptionalModel,
   effort: OptionalEffort,
+  toolMode: z.enum(["auto", "search", "research", "canvas", "image", "data"]).optional(),
   contextWindow: z.number().int().min(1_000).max(100_000_000).optional(),
   maxOutput: z.number().int().min(16).max(1_000_000).optional(),
+});
+
+export const HomeWriteFileSchema = z.looseObject({
+  relPath: NonEmptyString,
+  content: z.string().max(5_000_000),
+  sessionId: OptionalId,
+});
+
+export const VoiceTranscribeSchema = z.looseObject({
+  audioBase64: z.string().min(1).max(34_000_000),
+  mimeType: z.string().max(100).optional(),
+  providerId: OptionalId,
+  language: z.string().max(24).optional(),
+});
+
+export const VoiceSpeakSchema = z.looseObject({
+  text: z.string().min(1).max(20_000),
+  providerId: OptionalId,
+  voice: z.string().max(40).optional(),
 });
 
 // --------------------------------------------------------------- settings
@@ -254,9 +282,10 @@ export const AgentSettingsSaveSchema = z.looseObject({
   maxOutput: z.number().int().min(0).max(1_000_000).optional(),
 }).loose();
 
-export const AppSettingsSaveSchema = z.looseObject({
+export const AppSettingsSaveSchema = z.object({
   browserHeadless: z.boolean().optional(),
   editPolicy: z.enum(["auto", "ask"]).optional(),
+  homeLayoutVisuals: z.enum(["auto", "rich", "simple"]).optional(),
   notebookRerankEnabled: z.boolean().optional(),
   notebookRerankProviderId: IdString.optional(),
   notebookRerankModel: NonEmptyString.optional(),
@@ -264,7 +293,11 @@ export const AppSettingsSaveSchema = z.looseObject({
   notebookVisionProviderId: IdString.optional(),
   notebookVisionModel: NonEmptyString.optional(),
   theme: z.string().max(40).optional(),
-}).loose();
+}).strict();
+
+export const SandboxConfigSaveSchema = z.object({
+  commandSandbox: z.enum(["off", "auto", "strict"]),
+}).strict();
 
 export const EmbeddingProviderUpsertSchema = NotebookEmbeddingProviderSchema;
 
@@ -282,6 +315,15 @@ export const WorkspaceReadSchema = z.tuple([WorkspacePath]);
 export const WorkspaceWriteSchema = z.tuple([WorkspacePath, z.string().max(20_000_000)]);
 export const WorkspaceCommandSchema = z.tuple([z.string().min(1).max(16_000)]);
 export const WorkspaceRevertHunkSchema = z.tuple([WorkspacePath, z.string().min(1).max(1_000)]);
+export const WorkspaceGitStageSchema = z.tuple([WorkspacePath]);
+export const WorkspaceGitCommitSchema = z.looseObject({
+  message: z.string().min(1).max(4_000),
+  stageAllIfEmpty: z.boolean().optional(),
+});
+export const WorkspaceGitCheckoutSchema = z.looseObject({
+  branch: z.string().min(1).max(200).regex(/^[a-zA-Z0-9._/-]+$/),
+  createNew: z.boolean().optional(),
+});
 export const WorktreeMergeSchema = z.tuple([IdString, z.string().max(2_000).optional()]);
 export const ArtifactUpdateStatusSchema = z.tuple([
   IdString,
@@ -372,3 +414,11 @@ export const DaemonStartSchema = z.looseObject({
 });
 
 export const DaemonIdSchema = z.tuple([IdString]);
+
+export const SelfImproveLessonDeleteSchema = z.object({
+  lessonId: IdString,
+}).strict();
+
+export const SelfImproveSkillPromoteSchema = z.object({
+  skillPath: z.string().min(1).max(2_048),
+}).strict();

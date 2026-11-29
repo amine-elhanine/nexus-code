@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { redactSecrets } from "./agent/run-telemetry.js";
 
 export type TrajectoryStep = {
   step_index: number;
@@ -49,10 +50,20 @@ export class TrajectoryLogger {
 
   log(step: Omit<TrajectoryStep, "step_index" | "timestamp">): Promise<void> {
     this.stepCount++;
+    const safeToolCalls = step.tool_calls?.map((tc) => {
+      try {
+        return { ...tc, args: JSON.parse(redactSecrets(JSON.stringify(tc.args ?? {}))) };
+      } catch {
+        return { ...tc, args: redactSecrets(String(tc.args ?? "")) };
+      }
+    });
     const entry: TrajectoryStep = {
       step_index: this.stepCount,
       timestamp: new Date().toISOString(),
       ...step,
+      content: redactSecrets(String(step.content ?? "")),
+      ...(step.thinking !== undefined ? { thinking: redactSecrets(String(step.thinking)) } : {}),
+      ...(safeToolCalls ? { tool_calls: safeToolCalls } : {}),
     };
     const logPath = this.logPath;
     this.tail = this.tail
@@ -74,10 +85,16 @@ export async function readSessionTrajectory(projectRoot: string, sessionId: stri
   for (const logPath of [primaryPath]) {
     try {
       const content = await fs.readFile(logPath, "utf8");
-      return content
-        .split(/\r?\n/)
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
+      const steps: TrajectoryStep[] = [];
+      for (const line of content.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        try {
+          steps.push(JSON.parse(line) as TrajectoryStep);
+        } catch {
+          // Skip malformed/truncated lines safely
+        }
+      }
+      return steps;
     } catch {
       // try next
     }

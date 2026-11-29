@@ -22,7 +22,14 @@ export type OpenAiCompatOptions = {
   /** Use the /responses wire protocol instead of /chat/completions. */
   protocol?: "chat" | "responses";
   temperature?: number;
+  defaultReasoningEffort?: string;
 };
+
+/** OpenAI o-series and GPT-5 reasoning models reject `temperature` and expect `max_completion_tokens` on Chat Completions. */
+export function isReasoningModel(model: string): boolean {
+  const base = (model || "").trim().toLowerCase().split("/").pop() || "";
+  return /^(?:o[134](?:-|$)|gpt-5(?:\.\d+)?(?:-|$))/.test(base);
+}
 
 interface WireMessage {
   role: string;
@@ -257,13 +264,18 @@ export function createLeadingThinkSplitter() {
   return { push, flush };
 }
 
-function azureUrl(options: OpenAiCompatOptions, path: string): string {
+function azureUrl(options: OpenAiCompatOptions, endpointPath: string): string {
   const az = options.azure!;
   if (az.isFullUrl) {
-    const base = options.baseUrl.replace(/\/+$/, "");
-    return `${base}${path.includes("?") ? path.replace("/chat/completions", `/openai/deployments/${encodeURIComponent(options.model)}/chat/completions`) : path}`;
+    const base = options.baseUrl.trim();
+    if (endpointPath !== "/chat/completions" && base.includes("/chat/completions")) {
+      return base.replace("/chat/completions", endpointPath);
+    }
+    if (base.includes("/chat/completions") || base.includes("/responses")) return base;
+    const clean = base.replace(/\/+$/, "");
+    return `${clean}/openai/deployments/${encodeURIComponent(options.model)}${endpointPath}?api-version=${az.apiVersion}`;
   }
-  return `https://${az.endpointOrInstance}.openai.azure.com/openai/deployments/${encodeURIComponent(options.model)}/chat/completions?api-version=${az.apiVersion}`;
+  return `https://${az.endpointOrInstance}.openai.azure.com/openai/deployments/${encodeURIComponent(options.model)}${endpointPath}?api-version=${az.apiVersion}`;
 }
 
 export function createOpenAICompatClient(options: OpenAiCompatOptions): ChatClient {
@@ -287,12 +299,15 @@ export function createOpenAICompatClient(options: OpenAiCompatOptions): ChatClie
       yield* streamResponses(request);
       return;
     }
+    const effort = request.reasoningEffort ?? options.defaultReasoningEffort;
+    const reasoningModel = isReasoningModel(options.model);
+    const omitTemp = reasoningModel || Boolean(effort && effort !== "none");
     const body: Record<string, unknown> = {
       model: options.model,
       messages: toWireMessages(request.messages),
       stream: true,
       stream_options: { include_usage: true },
-      temperature: request.temperature ?? options.temperature ?? 0.1,
+      ...(omitTemp ? {} : { temperature: request.temperature ?? options.temperature ?? 0.1 }),
       ...(request.tools?.length ? { tools: toolsToWire(request.tools), tool_choice: "auto" } : {}),
     };
     if (request.system !== undefined) {
@@ -300,10 +315,13 @@ export function createOpenAICompatClient(options: OpenAiCompatOptions): ChatClie
       // in messages as role:"system" — handle both.
       (body.messages as WireMessage[]) = [{ role: "system", content: request.system }, ...toWireMessages(request.messages.filter((m) => m.role !== "system"))];
     }
-    if (request.maxOutputTokens) body.max_tokens = request.maxOutputTokens;
-    if (request.reasoningEffort && request.reasoningEffort !== "none") {
-      if (options.reasoningStyle === "openrouter") body.reasoning = { effort: request.reasoningEffort };
-      else body.reasoning_effort = request.reasoningEffort;
+    if (request.maxOutputTokens) {
+      if (reasoningModel) body.max_completion_tokens = request.maxOutputTokens;
+      else body.max_tokens = request.maxOutputTokens;
+    }
+    if (effort && effort !== "none") {
+      if (options.reasoningStyle === "openrouter") body.reasoning = { effort };
+      else body.reasoning_effort = effort;
     }
 
     const response = await postJSON(chatEndpoint, body, headers, options.providerId, request.signal);
@@ -319,6 +337,10 @@ export function createOpenAICompatClient(options: OpenAiCompatOptions): ChatClie
       if (payload === "[DONE]") break;
       let data: any;
       try { data = JSON.parse(payload); } catch { continue; }
+      if (data?.error) {
+        const msg = typeof data.error?.message === "string" ? data.error.message : JSON.stringify(data.error);
+        throw new Error(msg || "stream error");
+      }
       sawAnyChunk = true;
       const choice = data?.choices?.[0];
       if (choice) {
@@ -404,10 +426,26 @@ export function createOpenAICompatClient(options: OpenAiCompatOptions): ChatClie
       if (message.role === "system") {
         items.push({ role: "system", content: [{ type: "input_text", text: typeof message.content === "string" ? message.content : "" }] });
       } else if (message.role === "user") {
-        const content = typeof message.content === "string" ? [{ type: "input_text", text: message.content }] : imageBlocks(message.content).map((b) => (b.type === "text" ? { type: "input_text", text: (b as any).text } : { type: "input_image", image_url: (b as any).image_url }));
+        const content = typeof message.content === "string"
+          ? [{ type: "input_text", text: message.content }]
+          : imageBlocks(message.content).map((b: any) => (
+              b.type === "text"
+                ? { type: "input_text", text: b.text }
+                : { type: "input_image", image_url: typeof b.image_url === "string" ? b.image_url : String(b.image_url?.url ?? "") }
+            ));
         items.push({ role: "user", content });
       } else if (message.role === "assistant") {
-        const text = typeof message.content === "string" ? message.content : "";
+        const reasoningItems = Array.isArray(message.providerMeta?.openaiReasoningItems)
+          ? (message.providerMeta.openaiReasoningItems as Array<Record<string, unknown>>)
+          : [];
+        for (const ri of reasoningItems) {
+          if (ri && typeof ri === "object") items.push(ri);
+        }
+        const text = typeof message.content === "string"
+          ? message.content
+          : Array.isArray(message.content)
+            ? message.content.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("")
+            : "";
         if (text) items.push({ role: "assistant", content: [{ type: "output_text", text }] });
         for (const call of message.toolCalls ?? []) {
           items.push({ type: "function_call", call_id: call.id, name: call.name, arguments: JSON.stringify(call.args ?? {}) });
@@ -416,11 +454,16 @@ export function createOpenAICompatClient(options: OpenAiCompatOptions): ChatClie
         items.push({ type: "function_call_output", call_id: message.toolCallId, output: message.content });
       }
     }
+    const effort = request.reasoningEffort ?? options.defaultReasoningEffort;
+    const reasoningModel = isReasoningModel(options.model);
+    const omitTemp = reasoningModel || Boolean(effort && effort !== "none");
+    const isOpenAiHost = /api\.openai\.com/i.test(responsesEndpoint);
     const body: Record<string, unknown> = {
       model: options.model,
       input: items,
       stream: true,
-      temperature: request.temperature ?? options.temperature ?? 0.1,
+      ...(omitTemp ? {} : { temperature: request.temperature ?? options.temperature ?? 0.1 }),
+      ...(isOpenAiHost ? { prompt_cache_key: `nexus:${options.model}:${request.runId || "default"}` } : {}),
       ...(request.tools?.length ? {
         tools: request.tools.map((tool) => ({
           type: "function",
@@ -432,12 +475,14 @@ export function createOpenAICompatClient(options: OpenAiCompatOptions): ChatClie
       } : {}),
     };
     if (request.maxOutputTokens) body.max_output_tokens = request.maxOutputTokens;
-    if (request.reasoningEffort && request.reasoningEffort !== "none") body.reasoning = { effort: request.reasoningEffort };
+    if (effort && effort !== "none") body.reasoning = { effort };
 
     const response = await postJSON(responsesEndpoint, body, headers, options.providerId, request.signal);
     const sse = sseFrom(response);
     let text = "";
     const calls = new Map<string, { id: string; name: string; json: string }>();
+    const itemIdToCallId = new Map<string, string>();
+    const openaiReasoningItems: Array<Record<string, unknown>> = [];
     let usage: Usage | undefined;
     let stopReason: "stop" | "tool" | "length" = "stop";
     let sawAnyChunk = false;
@@ -445,25 +490,48 @@ export function createOpenAICompatClient(options: OpenAiCompatOptions): ChatClie
     for await (const payload of sse.events()) {
       let data: any;
       try { data = JSON.parse(payload); } catch { continue; }
-      sawAnyChunk = true;
       const type = data?.type ?? "";
+      if (data?.error || type === "error" || type === "response.failed") {
+        const msg = data?.error?.message || data?.response?.error?.message || "stream error";
+        throw new Error(msg);
+      }
+      sawAnyChunk = true;
       if (type === "response.output_text.delta" && typeof data.delta === "string") {
         text += data.delta;
         yield { type: "text", delta: data.delta };
       } else if (type === "response.reasoning_summary_text.delta" || type === "response.reasoning_text.delta") {
         if (typeof data.delta === "string") yield { type: "thinking", delta: data.delta };
+      } else if (type === "response.output_item.done" && data.item?.type === "reasoning") {
+        openaiReasoningItems.push(data.item as Record<string, unknown>);
       } else if (type === "response.output_item.added" && data.item?.type === "function_call") {
-        const id = String(data.item.call_id ?? data.item.id ?? "");
-        calls.set(id, { id, name: String(data.item.name ?? ""), json: String(data.item.arguments ?? "") });
+        const callId = String(data.item.call_id ?? data.item.id ?? "");
+        const itemId = String(data.item.id ?? "");
+        if (itemId && callId) itemIdToCallId.set(itemId, callId);
+        calls.set(callId, { id: callId, name: String(data.item.name ?? ""), json: String(data.item.arguments ?? "") });
       } else if (type === "response.function_call_arguments.delta") {
-        const entry = calls.get(String(data.call_id ?? data.item_id ?? ""));
+        const rawKey = data.call_id ? String(data.call_id) : (data.item_id ? String(data.item_id) : "");
+        const mappedKey = itemIdToCallId.get(rawKey) ?? rawKey;
+        const entry = calls.get(mappedKey) ?? calls.get(rawKey);
         if (entry && typeof data.delta === "string") entry.json += data.delta;
+      } else if (type === "response.function_call_arguments.done") {
+        const rawKey = data.call_id ? String(data.call_id) : (data.item_id ? String(data.item_id) : "");
+        const mappedKey = itemIdToCallId.get(rawKey) ?? rawKey;
+        const entry = calls.get(mappedKey) ?? calls.get(rawKey);
+        if (entry && !entry.json && typeof data.arguments === "string") entry.json = data.arguments;
       } else if (type === "response.completed" || type === "response.done") {
         const resp = data.response ?? {};
-        const status = resp.status === "failed" ? "stop" : "stop";
-        void status;
+        if (resp.status === "incomplete" && resp.incomplete_details?.reason === "max_output_tokens") {
+          stopReason = "length";
+        }
         const u = resp.usage;
-        if (u) usage = { inputTokens: Number(u.input_tokens ?? 0), outputTokens: Number(u.output_tokens ?? 0) };
+        if (u) {
+          const cached = Number(u.input_tokens_details?.cached_tokens ?? 0);
+          usage = {
+            inputTokens: Number(u.input_tokens ?? 0),
+            outputTokens: Number(u.output_tokens ?? 0),
+            ...(cached > 0 ? { cacheReadTokens: cached } : {}),
+          };
+        }
         const last = resp.output?.filter((o: any) => o.type === "function_call").length;
         if (last) stopReason = "tool";
       }
@@ -490,7 +558,8 @@ export function createOpenAICompatClient(options: OpenAiCompatOptions): ChatClie
         stopReason = "tool";
       }
     }
-    yield { type: "done", text, toolCalls, usage, stopReason };
+    const providerMeta = openaiReasoningItems.length ? { openaiReasoningItems } : undefined;
+    yield { type: "done", text, toolCalls, usage, stopReason, ...(providerMeta ? { providerMeta } : {}) };
   }
 
   return {
@@ -504,17 +573,19 @@ export function createOpenAICompatClient(options: OpenAiCompatOptions): ChatClie
       let toolCalls: ToolCall[] = [];
       let usage: Usage | undefined;
       let stopReason: ChatResult["stopReason"] = "stop";
+      let providerMeta: Record<string, unknown> | undefined;
       for await (const event of stream(request)) {
         if (event.type === "text") text += event.delta;
         else if (event.type === "done") {
           toolCalls = event.toolCalls;
           usage = event.usage;
           stopReason = event.stopReason;
+          providerMeta = event.providerMeta;
           if (event.toolCalls?.length && typeof event.text === "string") text = event.text;
           else if (event.text && !text) text = event.text;
         }
       }
-      result = { text, toolCalls, usage, stopReason };
+      result = { text, toolCalls, usage, stopReason, ...(providerMeta ? { providerMeta } : {}) };
       return result;
     },
   };

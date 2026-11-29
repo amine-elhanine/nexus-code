@@ -10,6 +10,7 @@ import path from "node:path";
 import { z } from "zod";
 import { tool, type AgentTool } from "./agentcore/tools.js";
 import type { ProviderConfig } from "./store.js";
+import { safePath } from "./path-guard.js";
 
 export type ImageGenBackend = "openai" | "google";
 
@@ -103,17 +104,18 @@ export function createImageGenTool(options: {
         if (denial) return denial;
       }
       const fileName = sanitizeImageFileName(file_name);
+      const abs = await safePath(options.projectRoot, fileName);
       const { bytes, mimeType } = await generateImageBytes(backend.backend, {
         ...backend,
         prompt,
         size,
       });
-      const abs = path.join(options.projectRoot, fileName);
       await fsPromises.writeFile(abs, bytes);
       const ext = mimeType.includes("jpeg") ? ".jpg" : ".png";
       const finalPath = ext === ".jpg" && !/\.jpe?g$/i.test(fileName) ? fileName.replace(/\.(png)?$/i, ".jpg") : fileName;
       if (finalPath !== fileName) {
-        await fsPromises.rename(abs, path.join(options.projectRoot, finalPath)).catch(() => undefined);
+        const absFinal = await safePath(options.projectRoot, finalPath);
+        await fsPromises.rename(abs, absFinal).catch(() => undefined);
       }
       return `Image generated and saved: ${finalPath} (${(bytes.length / 1024).toFixed(0)} KB, ${mimeType}). Embed it in chat with ![image](${finalPath}) or reference the path in deliverable content — create_deliverable pptx/pdf content can inline it via ![alt](${finalPath}) when the renderer supports local files, otherwise mention the path.`;
     },

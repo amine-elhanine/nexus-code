@@ -5,7 +5,7 @@ import {
   getAppSettings, getSearchConfig, saveSearchConfig, getNotebookParserConfig, isMaskedSecret, saveAppSettings, saveNotebookParserConfig,
 } from "../store.js";
 import type { AgentSettings } from "../agent-types.js";
-import { assertPayload, AgentSettingsSaveSchema, AppSettingsSaveSchema, NotebookParserSaveSchema } from "./schemas.js";
+import { assertPayload, AgentSettingsSaveSchema, AppSettingsSaveSchema, NotebookParserSaveSchema, SandboxConfigSaveSchema } from "./schemas.js";
 import type { MainIpcContext } from "./context.js";
 
 export function registerSettingsRoutes(ctx: MainIpcContext): void {
@@ -23,7 +23,10 @@ export function registerSettingsRoutes(ctx: MainIpcContext): void {
     const saved = ctx.settings.get();
     return { ...saved, apiKey: saved.apiKey ? "********" : "" };
   });
-  ipcMain.handle("app-settings:get", () => getAppSettings());
+  ipcMain.handle("app-settings:get", async () => {
+    const { searchApiKeys: _omit, ...safe } = await getAppSettings();
+    return safe;
+  });
   // Search backend config: keys return MASKED (never the plaintext), saves
   // skip masked values so a re-save of untouched fields keeps the sealed key.
   ipcMain.handle("search-config:get", async () => {
@@ -51,6 +54,16 @@ export function registerSettingsRoutes(ctx: MainIpcContext): void {
   ipcMain.handle("app-settings:save", (_event, input: Parameters<typeof saveAppSettings>[0]) => {
     assertPayload(AppSettingsSaveSchema, input, "app-settings:save");
     return saveAppSettings(input);
+  });
+  ipcMain.handle("sandbox-config:get", async () => {
+    const appSettings = await getAppSettings();
+    const raw = appSettings.commandSandbox;
+    const commandSandbox = raw === "strict" ? "strict" : raw === "auto" ? "auto" : "off";
+    return { commandSandbox, platform: process.platform };
+  });
+  ipcMain.handle("sandbox-config:save", (_event, input: { commandSandbox: "off" | "auto" | "strict" }) => {
+    assertPayload(SandboxConfigSaveSchema, input, "sandbox-config:save");
+    return saveAppSettings({ commandSandbox: input.commandSandbox });
   });
   ipcMain.handle("notebook:parser:get", async () => {
     const config = await getNotebookParserConfig();

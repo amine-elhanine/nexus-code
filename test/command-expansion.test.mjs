@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   substituteCommandPlaceholders,
   expandSlashCommand,
+  discoverCustomCommands,
 } from "../dist-electron/custom-commands-service.js";
 
 test("placeholders: {{input}} and $ARGUMENTS both expand", () => {
@@ -91,4 +92,38 @@ test("evaluation project-command cases expand in their declared assistant scope"
     const wrongScope = scope === "home" ? "code" : "home";
     assert.equal(await expandSlashCommand(benchmark.request, projectRoot, wrongScope), benchmark.request, "project command must stay scoped to its declared mode");
   }
+});
+
+test("command scoping keeps Code-only commands out of Home & Notebook", async () => {
+  const codeOnly = [
+    "/plan", "/auto", "/ask", "/full", "/review", "/test", "/refactor",
+    "/docs", "/security", "/checkpoint", "/tdd", "/quality-gate",
+    "/build-fix", "/test-coverage", "/architect",
+  ];
+  const homeOnly = ["/research", "/report", "/slides", "/visual", "/quiz"];
+
+  const homeCommands = (await discoverCustomCommands(undefined, "home")).map((c) => c.command);
+  const codeCommands = (await discoverCustomCommands(undefined, "code")).map((c) => c.command);
+  const notebookCommands = (await discoverCustomCommands(undefined, "notebook")).map((c) => c.command);
+
+  for (const cmd of codeOnly) {
+    assert.ok(!homeCommands.includes(cmd), `Home must not expose Code-only command ${cmd}`);
+    assert.ok(!notebookCommands.includes(cmd), `Notebook must not expose Code-only command ${cmd}`);
+    assert.ok(codeCommands.includes(cmd), `Code must expose ${cmd}`);
+  }
+  for (const cmd of homeOnly) {
+    assert.ok(homeCommands.includes(cmd), `Home must expose ${cmd}`);
+    assert.ok(!codeCommands.includes(cmd), `Code must not expose Home-only command ${cmd}`);
+    assert.ok(!notebookCommands.includes(cmd), `Notebook must not expose Home-only command ${cmd}`);
+  }
+  assert.ok(homeCommands.includes("/goal") && homeCommands.includes("/learn"));
+  assert.ok(codeCommands.includes("/goal") && codeCommands.includes("/learn"));
+  assert.ok(notebookCommands.includes("/goal") && notebookCommands.includes("/learn"));
+
+  assert.equal(await expandSlashCommand("/tdd stack", undefined, "home"), "/tdd stack");
+  assert.equal(await expandSlashCommand("/review auth.ts", undefined, "home"), "/review auth.ts");
+
+  const homeResearch = await expandSlashCommand("/research AI trends", undefined, "home");
+  assert.ok(homeResearch.includes("AI trends") && !homeResearch.startsWith("/research"));
+  assert.equal(await expandSlashCommand("/research AI trends", undefined, "code"), "/research AI trends");
 });

@@ -39,14 +39,14 @@ export const ArtifactViewer: React.FC<ArtifactViewerProps> = ({
     <div className="modal-layer" onClick={onClose}>
       <div className="modal-card artifact-modal-card" onClick={(e) => e.stopPropagation()}>
         {/* Header */}
-        <div className="modal-card-head" style={{ padding: "14px 20px", marginBottom: 0, borderBottom: "1px solid #1c2635", background: "#131922" }}>
+        <div className="modal-card-head" style={{ padding: "14px 20px", marginBottom: 0, borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-elevated)" }}>
           <div className="daemons-title-row">
             {isPlan ? (
               <FileText size={18} className="text-amber-400" />
             ) : (
               <Sparkles size={18} className="text-purple-400" />
             )}
-            <h2 style={{ margin: 0, fontSize: "16px", color: "#f1f5f9" }}>{artifact.name}</h2>
+            <h2 style={{ margin: 0, fontSize: "16px", color: "var(--text-primary)" }}>{artifact.name}</h2>
             <span className={`badge-status status-${artifact.status}`}>
               {artifact.status.replace("_", " ")}
             </span>

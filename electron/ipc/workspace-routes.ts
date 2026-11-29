@@ -7,7 +7,12 @@ import { ipcMain, dialog, app } from "electron";
 import crypto from "node:crypto";
 import path from "node:path";
 import { promises as fs } from "node:fs";
-import { getWorkspaceDiffFiles, getWorkspaceGitStatus, restoreWorkspaceCheckpoint, revertAllWorkspaceChanges, revertWorkspaceFile, revertWorkspaceHunk } from "../diff-service.js";
+import {
+  getWorkspaceDiffFiles, getWorkspaceGitStatus, restoreWorkspaceCheckpoint, revertAllWorkspaceChanges,
+  revertWorkspaceFile, revertWorkspaceHunk, stageWorkspaceFile, unstageWorkspaceFile,
+  stageAllWorkspaceChanges, unstageAllWorkspaceChanges, stageWorkspaceHunk, commitWorkspaceChanges,
+  listGitBranches, checkoutGitBranch,
+} from "../diff-service.js";
 import { getWorkspaceGit, listWorkspaceFiles, readWorkspaceFile, readWorkspaceFileBase64, safePath, writeWorkspaceFile } from "../project-tools.js";
 import { ensureGitRepo } from "../repo-service.js";
 import { createSessionWorktree, getSessionWorktree, mergeWorktreeToMain, discardSessionWorktree, getSessionWorktreeDiff, isGitRepo } from "../worktree-service.js";
@@ -18,30 +23,41 @@ import { runProjectCommand } from "../command-service.js";
 import { ATTACHMENT_EXT_BY_MIME, resolveAttachmentBytes } from "../attachment-utils.js";
 import { clearCheckpoint, popCheckpoint } from "../checkpoint-stack.js";
 import { getSession } from "../store.js";
+import { recordUserFeedback } from "../agent/run-telemetry.js";
+import { recordLessonOutcome } from "../agent/self-improvement.js";
 import type { MainIpcContext } from "./context.js";
 import {
   assertPayload, WorkspaceReadSchema, WorkspaceWriteSchema, WorkspaceCommandSchema, WorkspaceRevertHunkSchema,
+  WorkspaceGitStageSchema, WorkspaceGitCommitSchema, WorkspaceGitCheckoutSchema,
   WorktreeMergeSchema, ArtifactUpdateStatusSchema, AttachmentSaveSchema, AttachmentReadSchema,
 } from "./schemas.js";
 
 const execFileAsync = boundedExecFile;
 
+async function resolveEffectiveRoot(ctx: MainIpcContext): Promise<string> {
+  const root = ctx.requireRoot();
+  const activeSessionId = ctx.active().sessionId;
+  if (!activeSessionId) return root;
+  const wt = await getSessionWorktree(root, activeSessionId).catch(() => null);
+  return wt?.worktreePath || root;
+}
+
 export function registerWorkspaceRoutes(ctx: MainIpcContext): void {
-  ipcMain.handle("workspace:list", () => listWorkspaceFiles(ctx.requireRoot()));
-  ipcMain.handle("workspace:read", (_event, file: string) => {
+  ipcMain.handle("workspace:list", async () => listWorkspaceFiles(await resolveEffectiveRoot(ctx)));
+  ipcMain.handle("workspace:read", async (_event, file: string) => {
     assertPayload(WorkspaceReadSchema, [file], "workspace:read");
-    return readWorkspaceFile(ctx.requireRoot(), file);
+    return readWorkspaceFile(await resolveEffectiveRoot(ctx), file);
   });
   // Base64 read for the file previewer (pptx/docx/xlsx/pdf/images) — the code
   // editor path above refuses binary content, this one serves it.
-  ipcMain.handle("workspace:readBase64", (_event, file: string) => {
+  ipcMain.handle("workspace:readBase64", async (_event, file: string) => {
     assertPayload(WorkspaceReadSchema, [file], "workspace:readBase64");
-    return readWorkspaceFileBase64(ctx.requireRoot(), file);
+    return readWorkspaceFileBase64(await resolveEffectiveRoot(ctx), file);
   });
-  ipcMain.handle("workspace:gitStatus", () => getWorkspaceGitStatus(ctx.requireRoot()));
+  ipcMain.handle("workspace:gitStatus", async () => getWorkspaceGitStatus(await resolveEffectiveRoot(ctx)));
   ipcMain.handle("workspace:downloadFile", async (_event, file: string) => {
     assertPayload(WorkspaceReadSchema, [file], "workspace:downloadFile");
-    const root = ctx.requireRoot();
+    const root = await resolveEffectiveRoot(ctx);
     const source = safePath(root, file);
     const { canceled, filePath } = await dialog.showSaveDialog({
       defaultPath: path.basename(source),
@@ -52,10 +68,7 @@ export function registerWorkspaceRoutes(ctx: MainIpcContext): void {
     return filePath;
   });
   ipcMain.handle("workspace:readHead", async (_event, file: string) => {
-    const root = ctx.requireRoot();
-    const activeSessionId = ctx.active().sessionId;
-    const wt = activeSessionId ? await getSessionWorktree(root, activeSessionId) : null;
-    const targetRoot = wt?.worktreePath || root;
+    const targetRoot = await resolveEffectiveRoot(ctx);
     const normalized = file.replace(/\\/g, "/").replace(/^\.\//, "");
     try {
       const { stdout } = await execFileAsync("git", ["show", `HEAD:${normalized}`], { cwd: targetRoot, maxBuffer: 4_000_000 });
@@ -127,7 +140,7 @@ export function registerWorkspaceRoutes(ctx: MainIpcContext): void {
     const activeProjectId = ctx.active().projectId;
     const project = activeProjectId ? await getProject(activeProjectId) : null;
     if (!project) throw new Error("Active project not found.");
-    const result = await runProjectCommand(project, command);
+    const result = await runProjectCommand(project, command, undefined, { requireApproval: true });
     return result.output || "Command completed successfully.";
   });
 
@@ -151,11 +164,73 @@ export function registerWorkspaceRoutes(ctx: MainIpcContext): void {
     const wt = activeSessionId ? await getSessionWorktree(root, activeSessionId) : null;
     return revertAllWorkspaceChanges(wt?.worktreePath || root);
   });
+  ipcMain.handle("workspace:stage-file", async (_event, file: string) => {
+    assertPayload(WorkspaceGitStageSchema, [file], "workspace:stage-file");
+    const root = ctx.requireRoot();
+    const activeSessionId = ctx.active().sessionId;
+    const wt = activeSessionId ? await getSessionWorktree(root, activeSessionId) : null;
+    return stageWorkspaceFile(wt?.worktreePath || root, file);
+  });
+  ipcMain.handle("workspace:unstage-file", async (_event, file: string) => {
+    assertPayload(WorkspaceGitStageSchema, [file], "workspace:unstage-file");
+    const root = ctx.requireRoot();
+    const activeSessionId = ctx.active().sessionId;
+    const wt = activeSessionId ? await getSessionWorktree(root, activeSessionId) : null;
+    return unstageWorkspaceFile(wt?.worktreePath || root, file);
+  });
+  ipcMain.handle("workspace:stage-all", async () => {
+    const root = ctx.requireRoot();
+    const activeSessionId = ctx.active().sessionId;
+    const wt = activeSessionId ? await getSessionWorktree(root, activeSessionId) : null;
+    return stageAllWorkspaceChanges(wt?.worktreePath || root);
+  });
+  ipcMain.handle("workspace:unstage-all", async () => {
+    const root = ctx.requireRoot();
+    const activeSessionId = ctx.active().sessionId;
+    const wt = activeSessionId ? await getSessionWorktree(root, activeSessionId) : null;
+    return unstageAllWorkspaceChanges(wt?.worktreePath || root);
+  });
+  ipcMain.handle("workspace:stage-hunk", async (_event, file: string, hunkHeader: string) => {
+    assertPayload(WorkspaceRevertHunkSchema, [file, hunkHeader], "workspace:stage-hunk");
+    const root = ctx.requireRoot();
+    const activeSessionId = ctx.active().sessionId;
+    const wt = activeSessionId ? await getSessionWorktree(root, activeSessionId) : null;
+    return stageWorkspaceHunk(wt?.worktreePath || root, file, hunkHeader);
+  });
+  ipcMain.handle("workspace:commit", async (_event, payload: { message: string; stageAllIfEmpty?: boolean }) => {
+    assertPayload(WorkspaceGitCommitSchema, payload, "workspace:commit");
+    const root = ctx.requireRoot();
+    const activeSessionId = ctx.active().sessionId;
+    const wt = activeSessionId ? await getSessionWorktree(root, activeSessionId) : null;
+    return commitWorkspaceChanges(wt?.worktreePath || root, payload.message, { stageAllIfEmpty: payload.stageAllIfEmpty });
+  });
+  ipcMain.handle("workspace:branches", async () => {
+    const root = ctx.requireRoot();
+    const activeSessionId = ctx.active().sessionId;
+    const wt = activeSessionId ? await getSessionWorktree(root, activeSessionId) : null;
+    return listGitBranches(wt?.worktreePath || root);
+  });
+  ipcMain.handle("workspace:checkout", async (_event, payload: { branch: string; createNew?: boolean }) => {
+    assertPayload(WorkspaceGitCheckoutSchema, payload, "workspace:checkout");
+    const root = ctx.requireRoot();
+    const activeSessionId = ctx.active().sessionId;
+    const wt = activeSessionId ? await getSessionWorktree(root, activeSessionId) : null;
+    return checkoutGitBranch(wt?.worktreePath || root, payload.branch, Boolean(payload.createNew));
+  });
   ipcMain.handle("checkpoint:restore", async (_event, checkpointId: string) => {
     const root = ctx.requireRoot();
     const active = ctx.active();
     const wt = active.sessionId ? await getSessionWorktree(root, active.sessionId) : null;
     const ok = await restoreWorkspaceCheckpoint(wt?.worktreePath || root, checkpointId);
+    if (ok && active.sessionId) {
+      const telemetryRoot = wt?.worktreePath || root;
+      try {
+        const { appliedLessonIds } = await recordUserFeedback(telemetryRoot, active.sessionId, "undone");
+        if (appliedLessonIds.length > 0) {
+          await recordLessonOutcome(telemetryRoot, appliedLessonIds, "undone");
+        }
+      } catch { /* feedback telemetry is best-effort */ }
+    }
     // Multi-level Undo: popping here keeps checkpointId/checkpointIds in sync
     // so each click steps one run further back without renderer bookkeeping.
     try {

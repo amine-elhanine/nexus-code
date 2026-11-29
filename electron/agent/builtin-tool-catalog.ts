@@ -35,13 +35,16 @@ const CATALOG: BuiltinToolEntry[] = [
   { name: "find_symbol_definition", description: "LSP go-to-definition lookup", modes: ALL },
   { name: "find_symbol_references", description: "LSP references lookup", modes: ALL },
   { name: "get_diagnostics", description: "Typechecker/diagnostics for a file or project", modes: ALL },
+  { name: "git_status_diff", description: "Read-only git status, diff, and commit log inspection", modes: ["code", "home"] },
   // edit-tools.ts — atomic multi-file patching (planned/ask-gated at assembly)
   { name: "apply_patch", description: "Atomic multi-file apply_patch-style edits", modes: ["code", "home"] },
   { name: "import_attached_image", description: "Import an attached image file into the workspace", modes: ["code", "home"] },
   { name: "import_attachment", description: "Import an attached document into the workspace", modes: ["code", "home"] },
+  { name: "view_image", description: "Load a workspace PNG/JPG/WebP/GIF image into visual context for inspection", modes: ["code", "home"] },
   { name: "ask_user", description: "Blocking clarifying-question round-trip to the user", modes: ALL },
   { name: "materialize_skill_files", description: "Copy read-only skill helper files into the workspace", modes: ALL },
-  // browser-tool.ts — hidden-webview inspection/automation
+  // browser-tool.ts & web-fetch-tool.ts — web reading & hidden-webview automation
+  { name: "fetch_url", description: "Fetch a URL and extract clean Markdown without browser overhead", modes: ALL },
   { name: "browser_inspect", description: "Inspect and snapshot a page in the managed browser", modes: ALL },
   { name: "browser_act", description: "Act on a page (click/fill/navigate) in the managed browser", modes: ["home", "code"] },
   { name: "browser_fetch_api", description: "Fetch a JSON API in the managed browser partition", modes: ["home", "code"] },
@@ -53,10 +56,12 @@ const CATALOG: BuiltinToolEntry[] = [
   // agent/background-jobs.ts
   { name: "run_background", description: "Start a background job (dev server etc.)", modes: ["code"] },
   { name: "job_status", description: "Inspect a background job's status/logs", modes: ["code"] },
+  { name: "stop_background_job", description: "Terminate a running background job", modes: ["code"] },
   // agent-service.ts project memory helper & self-improvement / artifact inspection
   { name: "project_memory", description: "Manage durable project memory facts", modes: ["code"] },
   { name: "learn_skill", description: "Create or update a reusable SKILL.md workflow from learned patterns", modes: ["home", "code"] },
   { name: "inspect_artifact", description: "Inspect a generated artifact's structure and content for problems", modes: ["home", "code"] },
+  { name: "run_data_analysis", description: "Execute Python or zero-config JavaScript data analysis, statistics, and chart generation in an isolated sandbox", modes: ["home", "code"] },
   // notebook-rag.ts grounded retrieval
   { name: "search_notebook_sources", description: "Hybrid vector/BM25 retrieval over notebook sources", modes: ["notebook"] },
   { name: "inspect_notebook_outline", description: "Outline of ingested notebook sources", modes: ["notebook"] },

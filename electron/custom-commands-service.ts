@@ -193,6 +193,51 @@ export const BUILTIN_COMMANDS: CustomSlashCommand[] = [
     source: "builtin",
     scope: "all",
   },
+  {
+    command: "/research",
+    name: "Deep Research",
+    description: "Run multi-source web research with inline citations and visuals",
+    mode: "auto",
+    promptTemplate: "Run thorough web research on: {{input}}. Gather current facts from multiple authoritative sources using web_search and browser_inspect, synthesize clear findings with inline [Source](https://...) citations, and add an appropriate native chart or comparison table where helpful.",
+    source: "builtin",
+    scope: "home",
+  },
+  {
+    command: "/report",
+    name: "Generate Report",
+    description: "Create a structured report or guide with executive summary and tables",
+    mode: "auto",
+    promptTemplate: "Create a thorough, publication-grade report or guide on: {{input}}. Start with an executive summary, include structured sections, comparison tables, concrete examples, and key takeaways. If the user named a file format (.pdf, .docx, .md), produce it via create_deliverable and verify the output.",
+    source: "builtin",
+    scope: "home",
+  },
+  {
+    command: "/slides",
+    name: "Create Presentation",
+    description: "Build a varied-layout PowerPoint slide deck",
+    mode: "auto",
+    promptTemplate: "Create a polished PowerPoint presentation (.pptx) on: {{input}} using create_deliverable. Include a clear narrative arc, section divider slides, KPI highlight strips, comparison tables, process steps, verified web images where helpful, and presenter notes.",
+    source: "builtin",
+    scope: "home",
+  },
+  {
+    command: "/visual",
+    name: "Interactive Visual",
+    description: "Explain a concept using a live widget, plot, or interactive visual",
+    mode: "auto",
+    promptTemplate: "Explain and illustrate: {{input}} using a clear native interactive ```widget (sliders, live formula stats, function plot, or comparison matrix) or a self-contained interactive ```visual explainer alongside a concise explanation.",
+    source: "builtin",
+    scope: "home",
+  },
+  {
+    command: "/quiz",
+    name: "Practice Quiz",
+    description: "Build a self-grading interactive practice quiz and flashcards",
+    mode: "auto",
+    promptTemplate: "Create an interactive study check on: {{input}} inside a native ```widget block with quiz questions (`quiz` / `choice [correct \"Explanation\"]`) and flashcards (`flashcard \"Front\" \"Back\"`) tailored to the topic.",
+    source: "builtin",
+    scope: "home",
+  },
 ];
 
 // Hardcoded mode-switch and code-action commands only make sense in the Code
@@ -340,24 +385,33 @@ export async function discoverCustomCommands(projectRoot?: string, scope?: Exclu
 
   // Merge dynamically registered plugin commands from capability registry
   try {
-    const regCommands = listCapabilities({ kind: "command" });
+    const modeFilter =
+      scope === "home" || scope === "code" || scope === "notebook"
+        ? scope
+        : undefined;
+    const regCommands = listCapabilities({ kind: "command", mode: modeFilter });
     for (const record of regCommands) {
       const slash = record.name.startsWith("/") ? record.name : `/${record.name}`;
       const existingIdx = commands.findIndex((c) => c.command === slash);
-      const cmdScope: CommandScope = record.modes && record.modes.length === 1 ? (record.modes[0] as CommandScope) : "all";
-      const customCmd: CustomSlashCommand = {
+      if (existingIdx >= 0) continue; // Never overwrite built-in or workspace/plugin .md commands
+      const regData = record.data as { promptTemplate?: string } | undefined;
+      const promptTemplate =
+        typeof regData?.promptTemplate === "string" && regData.promptTemplate.trim()
+          ? regData.promptTemplate
+          : `${record.description || record.name}\n\n{{input}}`;
+      const cmdScope: CommandScope = modeFilter
+        ? modeFilter
+        : record.modes && record.modes.length === 1
+          ? (record.modes[0] as CommandScope)
+          : "all";
+      commands.push({
         command: slash,
         name: record.name,
         description: `[Plugin: ${record.owner}] ${record.description || record.name}`,
-        promptTemplate: `{{input}}`,
+        promptTemplate,
         source: "project",
         scope: cmdScope,
-      };
-      if (existingIdx >= 0) {
-        commands[existingIdx] = customCmd;
-      } else {
-        commands.push(customCmd);
-      }
+      });
     }
   } catch {
     // Ignore error in capability registry lookup

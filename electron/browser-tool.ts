@@ -170,18 +170,30 @@ export function createBrowserTools(_projectRoot?: string, opts?: { renderedInspe
     async ({ url }: { url: string }) => {
       const guard = opts?.beforeRead?.("browser_inspect");
       if (guard) return guard;
+      // Validate URL target before touching Chromium or Node fetch so rendered
+      // browser inspection cannot bypass SSRF checks toward link-local/LAN IPs.
+      let safeUrl: string;
+      try {
+        safeUrl = normalizeUrl(url);
+        const parsed = new URL(safeUrl);
+        if (!isLoopbackHostname(parsed.hostname)) {
+          await assertPublicHttpUrl(safeUrl);
+        }
+      } catch (err: any) {
+        return `URL blocked: ${err instanceof Error ? err.message : String(err)}`;
+      }
       // Prefer the rendered agent window (real Chromium with JS) when one is
       // wired in; fall back to plain fetch if it fails or isn't available
       // (e.g. tests, which never pass a renderer).
       if (renderedInspect) {
         try {
-          return await renderedInspect(url);
+          return await renderedInspect(safeUrl);
         } catch {
           // fall through to fetch below
         }
       }
       try {
-        const targetUrl = normalizeUrl(url);
+        const targetUrl = safeUrl;
 
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 10000);
@@ -302,6 +314,28 @@ export function createBrowserTools(_projectRoot?: string, opts?: { renderedInspe
           // Only research actions (opening pages / reading rendered text)
           // consume the Home research budget — clicks/fills are interaction.
           const action = String((input as BrowserActInput)?.action || "").trim().toLowerCase();
+          if (action === "navigate") {
+            const rawUrl = String((input as BrowserActInput)?.url || "").trim();
+            if (!rawUrl) return "Browser action failed: navigate requires a URL.";
+            const targetUrl = normalizeUrl(rawUrl);
+            let parsed: URL;
+            try {
+              parsed = new URL(targetUrl);
+            } catch {
+              return `Browser action failed: invalid URL "${rawUrl}".`;
+            }
+            if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+              return `Browser action failed: unsupported protocol "${parsed.protocol}". Only http(s) URLs are allowed.`;
+            }
+            if (!isLoopbackHostname(parsed.hostname)) {
+              try {
+                await assertPublicHttpUrl(targetUrl);
+              } catch (err) {
+                return `Browser action failed: ${err instanceof Error ? err.message : String(err)}`;
+              }
+            }
+            input = { ...input, url: targetUrl };
+          }
           if (action === "navigate" || action === "text") {
             const guard = opts?.beforeRead?.("browser_act");
             if (guard) return guard;

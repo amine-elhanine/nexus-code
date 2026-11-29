@@ -17,6 +17,8 @@ import { daemonService } from "./daemon-service.js";
 import { agentBrowserService } from "./browser-service.js";
 import { updaterService } from "./updater-service.js";
 import { stopAllPluginProcesses } from "./plugin-process-host.js";
+import { setActiveWorkspaceRootProvider } from "./plugin-host-bridge.js";
+import { hydratePersistedPlugins } from "./plugin-lifecycle.js";
 import { shutdownMcp } from "./agentcore/mcp.js";
 import { ensureHomeDir } from "./home-service.js";
 import { attachmentFileName } from "./attachment-utils.js";
@@ -47,8 +49,10 @@ app.commandLine.appendSwitch("disable-http2");
 
 // Single instance: two app instances would concurrently rewrite
 // nexus-state.json and double-bind daemons/terminals/pty hosts.
-if (!app.requestSingleInstanceLock()) {
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
   app.quit();
+  process.exit(0);
 } else {
   app.on("second-instance", () => {
     if (mainWindow) {
@@ -88,6 +92,7 @@ function getAppIcon(): string | undefined {
 
 /** True only when running from source (`npm run dev`) — never in a packaged build. */
 function isDevMode(): boolean {
+  if (app.isPackaged) return false;
   return process.argv.includes("--dev") || Boolean(process.env.VITE_DEV_SERVER_URL);
 }
 
@@ -95,7 +100,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1540,
     height: 960,
-    minWidth: 1180,
+    minWidth: 860,
     minHeight: 720,
     backgroundColor: "#080a0f",
     title: "Nexus",
@@ -141,9 +146,7 @@ function createWindow() {
     const allowed =
       url === appShellUrl ||
       url.startsWith(appShellUrl + "#") ||
-      url.startsWith("devtools://") ||
-      url.startsWith("nexus-attachment://") ||
-      /^https?:\/\/127\.0\.0\.1:5173/.test(url);
+      (devMode && (url.startsWith("devtools://") || /^https?:\/\/127\.0\.0\.1:5173(?:\/|$)/.test(url)));
     if (!allowed) event.preventDefault();
   });
   // Any <webview> that attaches must be a plain content surface: strip the
@@ -151,11 +154,18 @@ function createWindow() {
   // guest (or itself through the guest) Electron/node capabilities. The
   // browser views are declared without preload, so this changes nothing for
   // them — it closes the door on renderer-injected webview attributes.
-  mainWindow.webContents.on("will-attach-webview", (_event, webPreferences) => {
+  mainWindow.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     delete webPreferences.preload;
     webPreferences.nodeIntegration = false;
+    webPreferences.nodeIntegrationInSubFrames = false;
     webPreferences.contextIsolation = true;
     webPreferences.sandbox = true;
+    webPreferences.webSecurity = true;
+    webPreferences.allowRunningInsecureContent = false;
+    const src = String(params?.src || "").trim();
+    if (src && !/^(?:https?:|about:blank)/i.test(src)) {
+      event.preventDefault();
+    }
   });
   setApprovalNotifier((request) => mainWindow?.webContents.send("command:approval-request", request));
   onNotebookJobProgress((progress) => mainWindow?.webContents.send("notebook:progress", progress));
@@ -262,7 +272,7 @@ app.whenReady().then(async () => {
       if (!fileName) return new Response("Invalid attachment URL.", { status: 400 });
       const filePath = path.join(app.getPath("userData"), "attachments", fileName);
       await fs.access(filePath);
-      return net.fetch(`file://${filePath}`);
+      return net.fetch(pathToFileURL(filePath).href);
     } catch {
       // Missing file (stale transcript reference, cleaned folder, …) must
       // render as a broken image — never as an uncaught main-process error.
@@ -298,6 +308,8 @@ app.whenReady().then(async () => {
   registerProviderRoutes(ipcContext);
   registerSkillsRoutes(ipcContext);
   registerPluginRoutes(ipcContext);
+  setActiveWorkspaceRootProvider(() => ipcContext.active().projectRoot || undefined);
+  void hydratePersistedPlugins(app.getVersion()).catch(() => undefined);
   registerSettingsRoutes(ipcContext);
   registerWorkspaceRoutes(ipcContext);
   registerTerminalRoutes(ipcContext);

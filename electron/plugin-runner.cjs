@@ -1,7 +1,7 @@
-// Out-of-process plugin runner (plain Node, no Electron).
+// Out-of-process plugin runner (plain Node with --permission, no Electron).
 //
 // Launched by the host as:
-//   <node> plugin-runner.cjs
+//   <node> --permission --allow-fs-read=<runnerDir> --allow-fs-read=<pluginDir> plugin-runner.cjs
 // with ELECTRON_RUN_AS_NODE=1 when spawned from Electron (process.execPath
 // is the Electron binary there; the env flag makes it behave as plain Node).
 //
@@ -9,41 +9,86 @@
 //   Host -> Runner (requests, one per line):
 //     { "id": 1, "method": "activate", "params": { "entry": "/abs/file.js", "timeoutMs": 5000 } }
 //     { "id": 2, "method": "call-tool", "params": { "tool": "greet", "args": {...}, "mode": "home", "timeoutMs": 30000 } }
-//     { "id": 3, "method": "shutdown" }
-//   Runner -> Host (responses, one per line):
+//     { "id": 3, "method": "call-event", "params": { "event": "tool:before", "payload": {...}, "timeoutMs": 5000 } }
+//     { "id": 4, "method": "call-context-provider", "params": { "name": "ctx", "mode": "code", "timeoutMs": 5000 } }
+//     { "id": 5, "method": "shutdown" }
+//   Runner -> Host (responses AND host capability requests):
 //     { "id": 1, "ok": true, "result": { "tools": [...], "commands": [...], "subscriptions": [...], "logs": [...] } }
-//     { "id": 2, "ok": true, "result": { "output": ... } }
-//     { "id": 1, "ok": false, "error": "..." }
+//     { "hostCallId": 1, "op": "storage.get", "params": { "key": "k" } }
+//   Host -> Runner (host capability replies):
+//     { "hostReplyId": 1, "ok": true, "result": ... }
 //
-// Security (honest model — see also plugin-sandbox.ts):
-// - node:vm is NOT a hard sandbox. It hides globals and removes require/
-//   process/fetch/Electron, but `vm` cannot stop a determined script from
-//   reaching the host realm via prototype chains (e.g. through the `nexus`
-//   object's constructor chain). The real boundary is: plugins only run
-//   after explicit user install approval, run out-of-process (crash + env
-//   isolation — the host spawns this runner with secret-shaped env vars
-//   scrubbed), and every capability passes permission checks at call time.
-// - Entry source runs in node:vm with ONLY a frozen `nexus` object as its
-//   intended surface.
-// - Entry capped at 256KB; activation timeout enforced by the host killing
-//   this process (the vm timeout is a second net, not the only one).
-// - Tool handlers run inside the same vm context on call-tool; each call has
-//   its own timeout. A hanging handler never blocks other calls: calls run
-//   sequentially per process but a timeout rejects the pending call while the
-//   vm keeps working — the host may then restart the process (see host).
+// Security (honest model):
+// - node:vm hides Node globals (require/process/fetch/Electron) and exposes
+//   only a frozen `nexus` SDK surface.
+// - Node 24 `--permission` restricts the child process OS-wide so even a
+//   vm prototype-chain escape cannot read outside the runner/plugin dirs,
+//   write files anywhere, or spawn child processes (`ERR_ACCESS_DENIED`).
+// - Secret-shaped env vars are scrubbed before spawn (child-env.ts).
+// - Host capability calls (`storage`, `fetch`, `workspace`, `config`) cross the
+//   NDJSON bridge into the host where `requirePermission`, `safePath`,
+//   secret-dotfile blocking, and `safePublicFetch` SSRF guards run.
 "use strict";
 
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
+// Harden the out-of-process runner against vm prototype escapes reaching raw
+// network APIs: Node 24 --permission restricts fs/child_process, not sockets,
+// so all plugin network traffic must go through the host capability bridge.
+for (const netGlobal of ["fetch", "WebSocket", "XMLHttpRequest", "EventSource"]) {
+  try {
+    Object.defineProperty(globalThis, netGlobal, {
+      value: undefined,
+      writable: false,
+      configurable: false,
+    });
+  } catch {
+    try { delete globalThis[netGlobal]; } catch { /* read-only global */ }
+  }
+}
+
 const MAX_ENTRY_BYTES = 256 * 1024;
+const MAX_SCHEMA_BYTES = 16 * 1024;
+const HOST_CALL_TIMEOUT_MS = 30 * 1000;
 
 let context = null;
+let moduleBox = null;
 let sdkState = null;
+let nextHostCallId = 1;
+const hostPending = new Map();
 
 function resetSdkState() {
   sdkState = { tools: [], commands: [], subscriptions: [], contextProviders: [], logs: [] };
+}
+
+function send(message) {
+  process.stdout.write(`${JSON.stringify(message)}\n`);
+}
+
+function callHost(op, params) {
+  const hostCallId = nextHostCallId++;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      hostPending.delete(hostCallId);
+      reject(new Error(`host call "${op}" timed out after ${HOST_CALL_TIMEOUT_MS}ms`));
+    }, HOST_CALL_TIMEOUT_MS);
+    hostPending.set(hostCallId, { resolve, reject, timer });
+    send({ hostCallId, op, params: params || {} });
+  });
+}
+
+function sanitizeParameters(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  try {
+    const serialized = JSON.stringify(raw);
+    if (!serialized || serialized.length > MAX_SCHEMA_BYTES) return undefined;
+    const parsed = JSON.parse(serialized);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function makeNexus() {
@@ -54,10 +99,12 @@ function makeNexus() {
       }
       const name = String(def.name || "").trim();
       if (!name) throw new Error("registerTool requires a name");
+      const parameters = sanitizeParameters(def.parameters);
       sdkState.tools.push({
         def: {
           name,
           description: String(def.description || "").slice(0, 500),
+          ...(parameters ? { parameters } : {}),
           modes: Array.isArray(def.modes) ? def.modes.slice(0, 3) : undefined,
           permissions: Array.isArray(def.permissions) ? def.permissions.slice(0, 12) : undefined,
           requiresApproval: def.requiresApproval,
@@ -74,9 +121,13 @@ function makeNexus() {
       }
       const name = String(def.name || "").trim();
       if (!name) throw new Error("registerCommand requires a name");
+      const promptTemplate = typeof def.promptTemplate === "string" && def.promptTemplate.trim()
+        ? def.promptTemplate.slice(0, 4000)
+        : undefined;
       sdkState.commands.push({
         name,
         description: String(def.description || "").slice(0, 500),
+        ...(promptTemplate ? { promptTemplate } : {}),
         modes: Array.isArray(def.modes) ? def.modes.slice(0, 3) : undefined,
       });
     },
@@ -106,10 +157,49 @@ function makeNexus() {
       sdkState.logs.push(String(message).slice(0, 2000));
       if (sdkState.logs.length > 50) sdkState.logs.shift();
     },
+    storage: Object.freeze({
+      get(key) {
+        return callHost("storage.get", { key: String(key || "") });
+      },
+      set(key, value) {
+        return callHost("storage.set", { key: String(key || ""), value });
+      },
+      delete(key) {
+        return callHost("storage.delete", { key: String(key || "") });
+      },
+      list() {
+        return callHost("storage.list", {});
+      },
+    }),
+    fetch(url, init) {
+      return callHost("network.fetch", {
+        url: String(url || ""),
+        ...(init && typeof init === "object" ? {
+          method: typeof init.method === "string" ? init.method : undefined,
+          headers: init.headers && typeof init.headers === "object" ? init.headers : undefined,
+          body: typeof init.body === "string" ? init.body : undefined,
+          timeoutMs: typeof init.timeoutMs === "number" ? init.timeoutMs : undefined,
+        } : {}),
+      });
+    },
+    workspace: Object.freeze({
+      readFile(relPath) {
+        return callHost("workspace.readFile", { path: String(relPath || "") });
+      },
+      listFiles(relDir) {
+        return callHost("workspace.listFiles", { dir: relDir ? String(relDir) : "." });
+      },
+    }),
+    config: Object.freeze({
+      get(key) {
+        return callHost("config.get", { key: String(key || "") });
+      },
+    }),
   });
 }
 
 function createVmContext() {
+  moduleBox = { exports: {} };
   const sandbox = {
     nexus: makeNexus(),
     console: Object.freeze({
@@ -118,8 +208,8 @@ function createVmContext() {
         if (sdkState.logs.length > 50) sdkState.logs.shift();
       },
     }),
-    module: { exports: {} },
-    exports: {},
+    module: moduleBox,
+    exports: moduleBox.exports,
     setTimeout,
     clearTimeout,
   };
@@ -132,11 +222,10 @@ async function handleActivate(params) {
   if (!entry || !path.isAbsolute(entry)) {
     throw new Error("activate requires an absolute entry path");
   }
-  let source;
   const stat = await fs.promises.stat(entry).catch(() => null);
   if (!stat || !stat.isFile()) throw new Error("entry is not a file");
   if (stat.size > MAX_ENTRY_BYTES) throw new Error(`entry exceeds ${MAX_ENTRY_BYTES} bytes`);
-  source = await fs.promises.readFile(entry, "utf8");
+  const source = await fs.promises.readFile(entry, "utf8");
 
   resetSdkState();
   createVmContext();
@@ -145,6 +234,13 @@ async function handleActivate(params) {
   });
   // vm timeout is a backstop; the host enforces the real deadline by killing us.
   script.runInContext(context, { timeout: timeoutMs, displayErrors: true });
+
+  // Support CommonJS factory exports (`module.exports = (nexus) => ...` or `exports.default = (nexus) => ...`)
+  const invokeExport = new vm.Script(
+    '"use strict"; if (typeof module.exports === "function") { module.exports(nexus); } else if (module.exports && typeof module.exports.default === "function") { module.exports.default(nexus); }',
+    { filename: "nexus-plugin-export-bootstrap.js" }
+  );
+  invokeExport.runInContext(context, { timeout: timeoutMs, displayErrors: true });
 
   return {
     tools: sdkState.tools.map((t) => ({ ...t.def, hasHandler: t.handler !== null })),
@@ -235,11 +331,17 @@ async function handleCallContextProvider(params) {
   }
 }
 
-function send(message) {
-  process.stdout.write(`${JSON.stringify(message)}\n`);
-}
-
 async function dispatch(message) {
+  if (message && typeof message.hostReplyId === "number") {
+    const pending = hostPending.get(message.hostReplyId);
+    if (pending) {
+      hostPending.delete(message.hostReplyId);
+      clearTimeout(pending.timer);
+      if (message.ok === true) pending.resolve(message.result);
+      else pending.reject(new Error(typeof message.error === "string" ? message.error : "host capability call failed"));
+    }
+    return;
+  }
   const { id, method, params } = message || {};
   if (typeof id !== "number" || typeof method !== "string") {
     send({ id: typeof id === "number" ? id : 0, ok: false, error: "malformed request" });

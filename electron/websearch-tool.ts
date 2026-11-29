@@ -432,14 +432,20 @@ export type SearchConfig = {
  *  A failing API backend falls back to DDG rather than failing the run. */
 export async function webSearchWithFallback(query: string, maxResults: number, dateFilter: string | null, config?: SearchConfig): Promise<{ results: WebSearchResult[]; backend: string }> {
   const cfg = config || {};
+  // Normalize to long form ("day"|"week"|"month"|"year") and DDG short form
+  // ("d"|"w"|"m"|"y") per backend so structured APIs receive what they expect.
+  const LONG_MAP: Record<string, string> = { d: "day", w: "week", m: "month", y: "year" };
+  const SHORT_MAP: Record<string, string> = { day: "d", week: "w", month: "m", year: "y" };
+  const longFilter = dateFilter ? (LONG_MAP[dateFilter.toLowerCase()] ?? dateFilter.toLowerCase()) : null;
+  const ddgFilter = dateFilter ? (SHORT_MAP[dateFilter.toLowerCase()] ?? dateFilter.toLowerCase()) : null;
   const order: Array<{ name: string; run: () => Promise<WebSearchResult[]> }> = [];
   const chosen = cfg.backend || "auto";
   const wants = (name: string) => chosen === "auto" || chosen === name;
   if (chosen !== "ddg") {
-    if (wants("tavily") && cfg.tavilyKey) order.push({ name: "tavily", run: () => tavilySearch(query, cfg.tavilyKey!, maxResults, dateFilter) });
-    if (wants("brave") && cfg.braveKey) order.push({ name: "brave", run: () => braveSearch(query, cfg.braveKey!, maxResults, dateFilter) });
-    if (wants("exa") && cfg.exaKey) order.push({ name: "exa", run: () => exaSearch(query, cfg.exaKey!, maxResults, dateFilter) });
-    if (wants("searxng") && cfg.searxngBaseUrl) order.push({ name: "searxng", run: () => searxngSearch(query, cfg.searxngBaseUrl!, maxResults, dateFilter) });
+    if (wants("tavily") && cfg.tavilyKey) order.push({ name: "tavily", run: () => tavilySearch(query, cfg.tavilyKey!, maxResults, longFilter) });
+    if (wants("brave") && cfg.braveKey) order.push({ name: "brave", run: () => braveSearch(query, cfg.braveKey!, maxResults, longFilter) });
+    if (wants("exa") && cfg.exaKey) order.push({ name: "exa", run: () => exaSearch(query, cfg.exaKey!, maxResults, longFilter) });
+    if (wants("searxng") && cfg.searxngBaseUrl) order.push({ name: "searxng", run: () => searxngSearch(query, cfg.searxngBaseUrl!, maxResults, longFilter) });
   }
   for (const candidate of order) {
     try {
@@ -447,7 +453,7 @@ export async function webSearchWithFallback(query: string, maxResults: number, d
       if (results.length) return { results, backend: candidate.name };
     } catch { /* next backend, then DDG */ }
   }
-  return { results: await duckDuckGoSearch(query, maxResults, dateFilter), backend: "ddg" };
+  return { results: await duckDuckGoSearch(query, maxResults, ddgFilter), backend: "ddg" };
 }
 
 export async function duckDuckGoSearch(query: string, maxResults = MAX_RESULTS, dateFilter?: string | null): Promise<WebSearchResult[]> {
@@ -465,6 +471,7 @@ export async function duckDuckGoSearch(query: string, maxResults = MAX_RESULTS, 
       body: params.toString(),
       signal: controller.signal,
     });
+    if (response.status === 202) throw new Error("DuckDuckGo rate-limited or presented a bot challenge (HTTP 202)");
     if (!response.ok) throw new Error(`DuckDuckGo returned HTTP ${response.status}`);
     const html = await response.text();
     const results: WebSearchResult[] = [];
@@ -495,14 +502,15 @@ export function createWebSearchTools(opts?: { onSearch?: (query: string, url: st
       if (guard) return guard;
       const cleanQuery = query.trim();
       if (!cleanQuery) return "A search query is required.";
-      // Visibility mirror: show the query in the built-in browser (Watching
-      // users see the search happen; everyone else gets the follow banner).
-      // Fire-and-forget — results come from the API below either way.
       try {
-        opts?.onSearch?.(cleanQuery, `https://duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}`);
-      } catch { /* mirror is best-effort */ }
-      try {
-        const searchConfig = await import("./store.js").then((m) => m.getSearchConfig().catch(() => ({})));
+        const searchConfig = await import("./store.js").then((m) => m.getSearchConfig().catch(() => ({} as SearchConfig)));
+        const hasConfiguredAlt = Boolean(searchConfig.tavilyKey || searchConfig.braveKey || searchConfig.exaKey || searchConfig.searxngBaseUrl);
+        const willMirrorDdg = searchConfig.backend === "ddg" || (!hasConfiguredAlt && (!searchConfig.backend || searchConfig.backend === "auto"));
+        if (willMirrorDdg) {
+          try {
+            opts?.onSearch?.(cleanQuery, `https://duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}`);
+          } catch { /* mirror is best-effort */ }
+        }
         const { results, backend } = await webSearchWithFallback(cleanQuery, Math.min(Math.max(maxResults, 1), 10), freshnessToDateFilter(freshness), searchConfig);
         if (!results.length) return `No web results found for "${cleanQuery}". Try different keywords.`;
         const lines = results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ""}`);

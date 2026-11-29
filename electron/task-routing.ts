@@ -2,6 +2,13 @@
 // the request string and project files). Extracted from agent-service.ts.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
+import { isTrustedWorkspaceConfigSync } from "./workspace-trust.js";
+
+/** Reject relative paths containing shell metacharacters before command interpolation. */
+const SHELL_META_RE = /[`$;&|><\r\n\0"']/;
+function isSafeShellArgPath(value: string): boolean {
+  return Boolean(value) && !SHELL_META_RE.test(value);
+}
 
 export type PackageManagerName = "npm" | "pnpm" | "yarn" | "bun";
 export type PackageManager = { name: PackageManagerName; run: string; exec: string; install: string; testFile: (rel: string) => string };
@@ -65,7 +72,10 @@ function detectPackageManagerUncached(root: string): PackageManager {
     let override: string | null = null;
     if (existsSync(overridePath)) {
       try {
-        override = String(JSON.parse(readFileSync(overridePath, "utf8"))?.name || "").toLowerCase();
+        const rawOverride = readFileSync(overridePath, "utf8");
+        if (isTrustedWorkspaceConfigSync(root, "verification", rawOverride, "package-manager")) {
+          override = String(JSON.parse(rawOverride)?.name || "").toLowerCase();
+        }
       } catch { /* ignore malformed override */ }
     }
     const pick = (name: string): PackageManager | null => {
@@ -172,7 +182,13 @@ export function pickVerificationCommands(projectRoot: string): string[] {
     if (pkg) {
       if (pkg?.nexus?.verification) candidates.push("package.json:nexus.verification");
       for (const candidate of candidates) {
-        const raw = candidate === "package.json:nexus.verification" ? pkg.nexus.verification : JSON.parse(readFileSync(candidate, "utf8"));
+        const rawText = candidate === "package.json:nexus.verification"
+          ? JSON.stringify(pkg.nexus.verification)
+          : readFileSync(candidate, "utf8");
+        // Repo-local verification overrides execute arbitrary commands — only
+        // honor them once the user has SHA-256 trusted this config for the repo.
+        if (!isTrustedWorkspaceConfigSync(root, "verification", rawText)) continue;
+        const raw = candidate === "package.json:nexus.verification" ? pkg.nexus.verification : JSON.parse(rawText);
         const commands = Array.isArray(raw) ? raw : raw?.commands;
         if (Array.isArray(commands)) {
           const valid = commands.filter((command: unknown): command is string => typeof command === "string" && Boolean(command.trim())).map((command) => command.trim()).slice(0, 8);
@@ -180,9 +196,12 @@ export function pickVerificationCommands(projectRoot: string): string[] {
         }
       }
     } else if (existsSync(candidates[0])) {
-      const raw = JSON.parse(readFileSync(candidates[0], "utf8"));
-      const commands = Array.isArray(raw) ? raw : raw?.commands;
-      if (Array.isArray(commands)) return commands.filter((command: unknown): command is string => typeof command === "string" && Boolean(command.trim())).map((command) => command.trim()).slice(0, 8);
+      const rawText = readFileSync(candidates[0], "utf8");
+      if (isTrustedWorkspaceConfigSync(root, "verification", rawText)) {
+        const raw = JSON.parse(rawText);
+        const commands = Array.isArray(raw) ? raw : raw?.commands;
+        if (Array.isArray(commands)) return commands.filter((command: unknown): command is string => typeof command === "string" && Boolean(command.trim())).map((command) => command.trim()).slice(0, 8);
+      }
     }
   } catch { /* invalid configuration falls back to detection */ }
   const fallback = pickVerificationCommand(projectRoot);
@@ -214,6 +233,7 @@ export function pickAffectedPackageCommands(projectRoot: string, modifiedFiles: 
         if (existsSync(packagePath)) {
           const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
           const relative = path.relative(root, directory).replace(/\\/g, "/") || ".";
+          if (relative !== "." && !isSafeShellArgPath(relative)) break;
           const scripts = pkg?.scripts || {};
           for (const name of ["check", "typecheck", "build", "test"]) {
             if (typeof scripts[name] !== "string") continue;
@@ -251,7 +271,9 @@ export function pickFileScopedVerification(projectRoot: string, modifiedFiles: s
     if (!modifiedFiles.length || modifiedFiles.length > 5) return null;
     const root = path.resolve(projectRoot);
     const pm = detectPackageManager(root);
-    const quoted = modifiedFiles.map((f) => `"${f.replace(/"/g, "")}"`).join(" ");
+    const safeFiles = modifiedFiles.filter(isSafeShellArgPath);
+    if (!safeFiles.length) return null;
+    const quoted = safeFiles.map((f) => `"${f}"`).join(" ");
     const pkgPath = path.join(root, "package.json");
     if (existsSync(pkgPath)) {
       const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
@@ -280,9 +302,12 @@ export function findTargetedTests(projectRoot: string, modifiedFiles: string[]):
     const pm = detectPackageManager(root);
     const hasPackageJson = existsSync(path.join(root, "package.json"));
     let hasTestScript = false;
+    let isNodeBuiltinRunner = false;
     if (hasPackageJson) {
       const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
       hasTestScript = typeof pkg.scripts?.test === "string";
+      const testCmd = String(pkg.scripts?.test || "");
+      isNodeBuiltinRunner = /\bnode\s+--test\b|run-unit-tests\.mjs/.test(testCmd);
     }
 
     const hasPom = existsSync(path.join(root, "pom.xml"));
@@ -305,6 +330,13 @@ export function findTargetedTests(projectRoot: string, modifiedFiles: string[]):
         path.join(root, "test", `${parsed.name}.test${parsed.ext}`),
         path.join(root, "tests", `test_${parsed.name}${parsed.ext}`),
       ];
+      if ([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"].includes(parsed.ext)) {
+        candidates.push(
+          path.join(root, "test", `${parsed.name}.test.mjs`),
+          path.join(root, "test", `${parsed.name}.test.ts`),
+          path.join(root, parsed.dir, `${parsed.name}.test.mjs`),
+        );
+      }
       // Java: Foo.java <-> FooTest.java in the same package or under src/test.
       if (parsed.ext === ".java") {
         candidates.push(
@@ -315,6 +347,10 @@ export function findTargetedTests(projectRoot: string, modifiedFiles: string[]):
       for (const cand of candidates) {
         if (existsSync(cand)) {
           const rel = path.relative(root, cand).replace(/\\/g, "/");
+          if (!isSafeShellArgPath(rel) || !isSafeShellArgPath(parsed.name)) continue;
+          if (cand.endsWith(".mjs") && (!hasTestScript || isNodeBuiltinRunner)) {
+            return `node --test ${rel}`;
+          }
           if (hasTestScript) return pm.testFile(rel);
           if (parsed.ext === ".py") return `pytest ${rel}`;
           if (parsed.ext === ".rs") return `cargo test ${parsed.name}`;

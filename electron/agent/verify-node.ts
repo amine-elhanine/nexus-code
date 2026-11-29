@@ -59,6 +59,8 @@ export type VerifyNodeDeps = {
   diffFingerprint: (d: { path: string; additions: number; deletions: number }) => string;
   provider: Parameters<typeof executeSubagentTask>[0]["provider"];
   modelName: string;
+  getProvider?: () => Parameters<typeof executeSubagentTask>[0]["provider"];
+  getModelName?: () => string;
   skillDirs: Parameters<typeof executeSubagentTask>[0]["skills"];
   skillListings: SkillListing[];
   agentsEnabled: boolean;
@@ -83,17 +85,19 @@ export type VerifyNodeDeps = {
 };
 
 export function createVerifyNode(deps: VerifyNodeDeps) {
-  const {
-    isCancelled, signal, emit, runCommand, usage,
-    isGeneral, mode, request, projectRoot, sessionId, runStartMs,
-    homeTaskContract, codeTaskContract, homeArtifactCache, initialDiff,
-    diffFingerprint, provider, modelName, skillDirs, skillListings, agentsEnabled,
-    queueCodeJournalWrite,
-    getIsSimple, getCodeJournal, getHomeJournal, getInitialHomeFiles,
-    getRunMessages, getLastPlanItems, getHomeReadOnlyStreak,
-    getCompositeBackend, getCodeReviewsDone, bumpCodeReviewsDone, assignDiffFiles,
-    getContinuationsUsed, getMaxContinuations, getToolCallCount, getLastStopReason,
-  } = deps;
+    const {
+      isCancelled, signal, emit, runCommand, usage,
+      isGeneral, mode, request, projectRoot, sessionId, runStartMs,
+      homeTaskContract, codeTaskContract, homeArtifactCache, initialDiff,
+      diffFingerprint, provider, modelName, getProvider, getModelName, skillDirs, skillListings, agentsEnabled,
+      queueCodeJournalWrite,
+      getIsSimple, getCodeJournal, getHomeJournal, getInitialHomeFiles,
+      getRunMessages, getLastPlanItems, getHomeReadOnlyStreak,
+      getCompositeBackend, getCodeReviewsDone, bumpCodeReviewsDone, assignDiffFiles,
+      getContinuationsUsed, getMaxContinuations, getToolCallCount, getLastStopReason,
+    } = deps;
+    const currentProvider = () => (getProvider ? getProvider() : provider);
+    const currentModelName = () => (getModelName ? getModelName() : modelName);
   const continuationsUsed = () => getContinuationsUsed?.() ?? 0;
   const maxContinuations = () => getMaxContinuations?.() ?? Infinity;
   let consecutiveNoProgressContinuations = 0;
@@ -588,7 +592,7 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
   // Auto mode gets one bounded, read-only review after verification and
   // before completion. Blocking findings return the task to implementation.
   const changedFilesCount = changedPaths.length;
-  const changedLinesApprox = (diffFiles || []).reduce((acc: number, f: any) => acc + (Number(f?.insertions || 0) + Number(f?.deletions || 0)), 0);
+  const changedLinesApprox = (diffFiles || []).reduce((acc: number, f: any) => acc + (Number(f?.additions ?? f?.insertions ?? 0) + Number(f?.deletions || 0)), 0);
   const isHighImpact = changedPaths.some((p: string) => /auth|security|payment|migration|schema|secret|token|gateway/i.test(p));
   if (shouldRunCodeReview({
     agentsEnabled,
@@ -614,8 +618,8 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
       role: "code-reviewer",
       task: `Review only this run's changes. Changed paths:\n${changedPaths.slice(0, 40).join("\n")}\n\nCheck correctness, regressions, error handling, security, and incomplete acceptance criteria. Report each finding on its own line in exactly this format:\nSEVERITY | path | issue\nwhere SEVERITY is CRITICAL, HIGH, MEDIUM, or LOW. If there are no blocking issues, reply with exactly "No blocking findings." Do not edit files.`,
       projectRoot,
-      provider,
-      modelName,
+      provider: currentProvider(),
+      modelName: currentModelName(),
       projectRecord: { id: "current", name: "current", root: projectRoot },
       mcpTools: [],
       skills: skillDirs,
@@ -623,7 +627,8 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
       skillsBackend: getCompositeBackend(),
       onEvent: (subEvent) => {
         usage.addSubagent(subEvent.subagent.usage);
-        emit("subagent", subEvent.type === "subagent_start" ? "Delegated read-only code review" : subEvent.type === "subagent_finish" ? "Read-only code review completed" : "Code reviewer working…", undefined, undefined, subEvent.subagent);
+        const statusLabel = subEvent.subagent.status === "failed" ? "failed" : "completed";
+        emit("subagent", subEvent.type === "subagent_start" ? "Delegated read-only code review" : subEvent.type === "subagent_finish" ? `Read-only code review ${statusLabel}` : "Code reviewer working…", undefined, undefined, subEvent.subagent);
       },
       isCancelled,
       runId: sessionId,

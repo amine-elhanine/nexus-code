@@ -54,6 +54,8 @@ export type WidgetInput = {
   step?: number;
   value: number;
   options?: number[];
+  /** Optional display labels parallel to `options` for labeled segmented controls. */
+  optionLabels?: string[];
 };
 
 /** KPI thresholds: bad wins over warn; `above`/`below` compare the raw value. */
@@ -109,8 +111,27 @@ export type WidgetAction =
   | { kind: "link"; label: string; url: string }
   | { kind: "ask"; label: string; prompt: string };
 
-export type WidgetCard = { title: string; badge?: string; body: string };
+export type WidgetCard = { title: string; badge?: string; body: string; ask?: string };
 export type WidgetStep = { badge: string; title: string; detail?: string };
+export type WidgetPlotCurve = { name: string; expr: string };
+export type WidgetPlot = {
+  title: string;
+  variable: string;
+  from: number;
+  to: number;
+  samples: number;
+  xLabel: string;
+  yLabel: string;
+  curves: WidgetPlotCurve[];
+};
+export type WidgetChecklistItem = { text: string; done: boolean; detail?: string };
+export type WidgetChecklist = { title: string; items: WidgetChecklistItem[] };
+export type WidgetCompareItem = { label: string; cells: string[]; winner?: boolean };
+export type WidgetComparison = { title: string; columns: string[]; items: WidgetCompareItem[] };
+export type WidgetTab = { label: string; body: string };
+export type WidgetQuizChoice = { label: string; correct: boolean; explanation?: string };
+export type WidgetQuizQuestion = { question: string; choices: WidgetQuizChoice[] };
+export type WidgetFlashcard = { front: string; back: string };
 
 export type WidgetSpec = {
   title: string;
@@ -118,12 +139,23 @@ export type WidgetSpec = {
   stats: WidgetStat[];
   gauges: WidgetGauge[];
   charts: WidgetChart[];
+  plots: WidgetPlot[];
   tables: WidgetTable[];
   actions: WidgetAction[];
   /** Structured comparison / pros-cons / feature cards (grid layout). */
   cards: WidgetCard[];
   /** Ordered process stepper (phase badge, title, description). */
   steps: WidgetStep[];
+  /** Interactive checkable task/study checklists. */
+  checklists: WidgetChecklist[];
+  /** Sortable/filterable option comparison tables. */
+  comparisons: WidgetComparison[];
+  /** Tabbed explanation panels. */
+  tabs: WidgetTab[];
+  /** Self-grading interactive multiple-choice questions. */
+  quiz: WidgetQuizQuestion[];
+  /** Flip-to-reveal flashcard study decks. */
+  flashcards: WidgetFlashcard[];
   note: string;
 };
 
@@ -131,6 +163,10 @@ const MAX_INPUTS = 8;
 const MAX_STATS = 8;
 const MAX_GAUGES = 4;
 const MAX_CHARTS = 3;
+const MAX_PLOTS = 2;
+const MAX_CURVES = 3;
+const MAX_PLOT_SAMPLES = 80;
+const MIN_PLOT_SAMPLES = 10;
 const MAX_TABLES = 2;
 const MAX_ACTIONS = 4;
 const MAX_POINTS = 24;
@@ -142,16 +178,38 @@ const NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 const MAX_CARDS = 6;
 const MAX_STEPS = 8;
-const CARD_RE = /^card\s+"([^"]*)"(?:\s+"([^"]*)")?\s+"([^"]*)"$/i;
+const MAX_CHECKLISTS = 2;
+const MAX_CHECKLIST_ITEMS = 16;
+const MAX_COMPARISONS = 2;
+const MAX_COMPARE_COLS = 6;
+const MAX_COMPARE_ITEMS = 12;
+const MAX_TABS = 6;
+const MAX_QUIZ = 6;
+const MAX_QUIZ_CHOICES = 5;
+const MAX_FLASHCARDS = 12;
+
+const CARD_RE = /^card\s+"([^"]*)"(?:\s+"([^"]*)")?\s+"([^"]*)"(?:\s+ask\s+"([^"]*)")?$/i;
 const UI_STEP_RE = /^step\s+"([^"]*)"\s+"([^"]*)"(?:\s+"([^"]*)")?$/i;
+const PLOT_RE = /^plot\s+"([^"]*)"\s+var\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+from\s+([+-]?[\d.]+)\s+to\s+([+-]?[\d.]+)(.*)$/i;
+const CURVE_RE = /^curve\s+"([^"]*)"\s+formula\s+"([\s\S]*)"$/i;
+const SAMPLES_RE = /\bsamples\s+(\d+)/i;
+const CHECKLIST_RE = /^checklist\s+"([^"]*)"$/i;
+const CHECK_ITEM_RE = /^check\s+"([^"]*)"(?:\s+(done|todo))?(?:\s+"([^"]*)")?$/i;
+const COMPARE_RE = /^compare\s+"([^"]*)"$/i;
+const COL_RE = /^col\s+(.+)$/i;
+const COMPARE_ITEM_RE = /^item\s+"([^"]*)"((?:\s+"[^"]*")+)(?:\s+(winner))?$/i;
+const TAB_RE = /^tab\s+"([^"]*)"\s+"([\s\S]*)"$/i;
+const QUIZ_RE = /^quiz\s+"([^"]*)"$/i;
+const CHOICE_RE = /^choice\s+"([^"]*)"(?:\s+(correct))?(?:\s+"([^"]*)")?$/i;
+const FLASHCARD_RE = /^flashcard\s+"([^"]*)"\s+"([\s\S]*)"$/i;
 const TITLE_RE = /^title\s+"([\s\S]*)"$/i;
 const INPUT_RE = /^input\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+"([\s\S]*)"\s+(slider|number|select|toggle)\s+(.+)$/i;
 const STAT_RE = /^stat\s+"([\s\S]*?)"\s+formula\s+"([\s\S]*?)"(.*)$/i;
 const GAUGE_RE = /^gauge\s+"([\s\S]*?)"\s+formula\s+"([\s\S]*?)"\s+max\s+"?([^"\s]+)"?(.*)$/i;
 const CHART_RE = /^chart\s+(bar|line|area|pie|donut)\s+"([^"]*)"\s*(.*)$/i;
 const SERIES_RE = /^series\s+"([^"]*)"$/i;
-const X_AXIS_INLINE_RE = /^x-axis\s+"([^"]*)"/i;
-const Y_AXIS_INLINE_RE = /y-axis\s+"([^"]*)"/i;
+const X_AXIS_INLINE_RE = /\bx-axis\s+"([^"]*)"/i;
+const Y_AXIS_INLINE_RE = /\by-axis\s+"([^"]*)"/i;
 const POINT_RE = /^point\s+"([\s\S]*)"\s+formula\s+"([\s\S]*)"$/i;
 const TABLE_RE = /^table\s+"([^"]*)"$/i;
 const COLUMNS_RE = /^columns\s+(.+)$/i;
@@ -203,11 +261,32 @@ function quotedAll(line: string): string[] {
  * no usable content (RichMarkdown then falls back to a plain code block).
  */
 export function parseWidget(source: string): WidgetSpec | null {
-  const spec: WidgetSpec = { title: "", inputs: [], stats: [], gauges: [], charts: [], tables: [], actions: [], cards: [], steps: [], note: "" };
+  const spec: WidgetSpec = {
+    title: "",
+    inputs: [],
+    stats: [],
+    gauges: [],
+    charts: [],
+    plots: [],
+    tables: [],
+    actions: [],
+    cards: [],
+    steps: [],
+    checklists: [],
+    comparisons: [],
+    tabs: [],
+    quiz: [],
+    flashcards: [],
+    note: "",
+  };
   const seen = new Set<string>();
   let chartPending: WidgetChart | null = null;
   let seriesPending: WidgetChartSeries | null = null;
+  let plotPending: WidgetPlot | null = null;
   let tablePending: WidgetTable | null = null;
+  let checklistPending: WidgetChecklist | null = null;
+  let comparePending: WidgetComparison | null = null;
+  let quizPending: WidgetQuizQuestion | null = null;
 
   for (const rawLine of (source || "").split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -224,7 +303,12 @@ export function parseWidget(source: string): WidgetSpec | null {
     }
     if ((match = line.match(CARD_RE))) {
       if (spec.cards.length >= MAX_CARDS) continue;
-      spec.cards.push({ title: match[1].slice(0, 80), badge: match[2]?.slice(0, 40) || undefined, body: match[3].slice(0, 400) });
+      spec.cards.push({
+        title: match[1].slice(0, 80),
+        badge: match[2]?.slice(0, 40) || undefined,
+        body: match[3].slice(0, 400),
+        ask: match[4]?.trim().slice(0, 400) || undefined,
+      });
       continue;
     }
     if ((match = line.match(UI_STEP_RE))) {
@@ -232,9 +316,120 @@ export function parseWidget(source: string): WidgetSpec | null {
       spec.steps.push({ badge: match[1].slice(0, 40), title: match[2].slice(0, 100), detail: match[3]?.slice(0, 400) || undefined });
       continue;
     }
+    if ((match = line.match(TAB_RE))) {
+      if (spec.tabs.length >= MAX_TABS) continue;
+      const label = match[1].trim().slice(0, 60);
+      const body = match[2].trim().slice(0, 1200);
+      if (label && body) spec.tabs.push({ label, body });
+      continue;
+    }
+    if ((match = line.match(FLASHCARD_RE))) {
+      if (spec.flashcards.length >= MAX_FLASHCARDS) continue;
+      const front = match[1].trim().slice(0, 260);
+      const back = match[2].trim().slice(0, 600);
+      if (front && back) spec.flashcards.push({ front, back });
+      continue;
+    }
+    if ((match = line.match(CHECKLIST_RE))) {
+      if (spec.checklists.length >= MAX_CHECKLISTS) continue;
+      checklistPending = { title: match[1].slice(0, 80), items: [] };
+      spec.checklists.push(checklistPending);
+      continue;
+    }
+    if ((match = line.match(CHECK_ITEM_RE))) {
+      if (!checklistPending) {
+        if (spec.checklists.length >= MAX_CHECKLISTS) continue;
+        checklistPending = { title: "", items: [] };
+        spec.checklists.push(checklistPending);
+      }
+      if (checklistPending.items.length < MAX_CHECKLIST_ITEMS && match[1].trim()) {
+        checklistPending.items.push({
+          text: match[1].trim().slice(0, 220),
+          done: match[2]?.toLowerCase() === "done",
+          detail: match[3]?.trim().slice(0, 300) || undefined,
+        });
+      }
+      continue;
+    }
+    if ((match = line.match(COMPARE_RE))) {
+      if (spec.comparisons.length >= MAX_COMPARISONS) continue;
+      comparePending = { title: match[1].slice(0, 80), columns: [], items: [] };
+      spec.comparisons.push(comparePending);
+      chartPending = null;
+      plotPending = null;
+      tablePending = null;
+      continue;
+    }
+    if ((match = line.match(COL_RE)) && comparePending) {
+      comparePending.columns = quotedAll(match[1]).slice(0, MAX_COMPARE_COLS);
+      continue;
+    }
+    if ((match = line.match(COMPARE_ITEM_RE)) && comparePending) {
+      if (comparePending.items.length >= MAX_COMPARE_ITEMS) continue;
+      const cells = quotedAll(match[2]).slice(0, MAX_COMPARE_COLS);
+      if (match[1].trim() && cells.length) {
+        comparePending.items.push({
+          label: match[1].trim().slice(0, 80),
+          cells: cells.map((c) => c.slice(0, 240)),
+          winner: Boolean(match[3]),
+        });
+      }
+      continue;
+    }
+    if ((match = line.match(QUIZ_RE))) {
+      if (spec.quiz.length >= MAX_QUIZ) continue;
+      quizPending = { question: match[1].trim().slice(0, 280), choices: [] };
+      spec.quiz.push(quizPending);
+      continue;
+    }
+    if ((match = line.match(CHOICE_RE)) && quizPending) {
+      if (quizPending.choices.length < MAX_QUIZ_CHOICES && match[1].trim()) {
+        quizPending.choices.push({
+          label: match[1].trim().slice(0, 220),
+          correct: Boolean(match[2]),
+          explanation: match[3]?.trim().slice(0, 360) || undefined,
+        });
+      }
+      continue;
+    }
+    if ((match = line.match(PLOT_RE))) {
+      if (spec.plots.length >= MAX_PLOTS) continue;
+      const from = num(match[3]);
+      const to = num(match[4]);
+      if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) continue;
+      const rest = match[5] || "";
+      const samplesMatch = rest.match(SAMPLES_RE);
+      const rawSamples = samplesMatch ? Number(samplesMatch[1]) : 36;
+      const samples = Number.isFinite(rawSamples)
+        ? Math.max(MIN_PLOT_SAMPLES, Math.min(MAX_PLOT_SAMPLES, Math.round(rawSamples)))
+        : 36;
+      const xAxis = rest.match(X_AXIS_INLINE_RE);
+      const yAxis = rest.match(Y_AXIS_INLINE_RE);
+      plotPending = {
+        title: match[1].slice(0, 80),
+        variable: match[2].toLowerCase(),
+        from,
+        to,
+        samples,
+        xLabel: xAxis?.[1] || match[2],
+        yLabel: yAxis?.[1] || "",
+        curves: [],
+      };
+      spec.plots.push(plotPending);
+      chartPending = null;
+      seriesPending = null;
+      tablePending = null;
+      continue;
+    }
+    if ((match = line.match(CURVE_RE)) && plotPending) {
+      if (plotPending.curves.length < MAX_CURVES && match[2].length <= MAX_FORMULA_CHARS) {
+        plotPending.curves.push({ name: match[1].slice(0, 60), expr: match[2] });
+      }
+      continue;
+    }
     if ((match = line.match(INPUT_RE))) {
       if (spec.inputs.length >= MAX_INPUTS) continue;
-      const name = match[1];
+      const name = match[1].toLowerCase();
       if (!NAME_RE.test(name) || seen.has(name)) continue;
       const kind = match[3].toLowerCase() as WidgetInput["kind"];
       const rest = match[4].trim();
@@ -245,6 +440,29 @@ export function parseWidget(source: string): WidgetSpec | null {
         continue;
       }
       if (kind === "select") {
+        if (/"[^"=]+=\s*[+-]?[\d.]+"/.test(rest)) {
+          const pairs: Array<{ label: string; value: number }> = [];
+          const usedLabels = new Set<string>();
+          for (const pairMatch of rest.matchAll(/"([^"=]+)=\s*([+-]?[\d.]+)"/g)) {
+            const optLabel = pairMatch[1].trim().slice(0, 40);
+            const optVal = num(pairMatch[2]);
+            if (!optLabel || !Number.isFinite(optVal) || usedLabels.has(optLabel)) continue;
+            usedLabels.add(optLabel);
+            pairs.push({ label: optLabel, value: optVal });
+            if (pairs.length >= 8) break;
+          }
+          if (pairs.length < 2) continue;
+          seen.add(name);
+          spec.inputs.push({
+            name,
+            label: match[2],
+            kind,
+            value: pairs[0].value,
+            options: pairs.map((p) => p.value),
+            optionLabels: pairs.map((p) => p.label),
+          });
+          continue;
+        }
         const options = rest.split(/\s+/).map(num).filter((v) => Number.isFinite(v));
         // `select <default> <option…>` — the default leads the deduped option
         // list so it is always selectable back.
@@ -317,6 +535,7 @@ export function parseWidget(source: string): WidgetSpec | null {
       if (yAxis) chart.yLabel = yAxis[1];
       spec.charts.push(chartPending = chart);
       seriesPending = chart.series[0];
+      plotPending = null;
       tablePending = null;
       continue;
     }
@@ -337,6 +556,7 @@ export function parseWidget(source: string): WidgetSpec | null {
       spec.tables.push(tablePending = { title: match[1], columns: [], rows: [] });
       chartPending = null;
       seriesPending = null;
+      plotPending = null;
       continue;
     }
     if ((match = line.match(COLUMNS_RE)) && tablePending) {
@@ -367,24 +587,74 @@ export function parseWidget(source: string): WidgetSpec | null {
       }
       continue;
     }
-    // Standalone axis lines after a chart header
+    // Standalone axis lines after a chart or plot header
     if (chartPending && (match = line.match(AXIS_RE))) {
       if (match[1] !== undefined) chartPending.xLabel = match[1];
       else chartPending.yLabel = match[2];
       continue;
     }
+    if (plotPending && (match = line.match(AXIS_RE))) {
+      if (match[1] !== undefined) plotPending.xLabel = match[1];
+      else plotPending.yLabel = match[2];
+      continue;
+    }
   }
 
   spec.charts = spec.charts.filter((chart) => chart.series.some((series) => series.points.length > 0));
+  spec.plots = spec.plots.filter((plot) => plot.curves.length > 0);
   spec.tables = spec.tables.filter((table) => table.rows.length > 0);
+  spec.checklists = spec.checklists.filter((list) => list.items.length > 0);
+  spec.comparisons = spec.comparisons.filter((cmp) => cmp.items.length > 0);
+  spec.quiz = spec.quiz.filter((q) => q.choices.length > 0);
   if (
     !spec.inputs.length && !spec.stats.length && !spec.gauges.length &&
-    !spec.charts.length && !spec.tables.length && !spec.actions.length &&
-    !spec.cards.length && !spec.steps.length
+    !spec.charts.length && !spec.plots.length && !spec.tables.length && !spec.actions.length &&
+    !spec.cards.length && !spec.steps.length && !spec.checklists.length &&
+    !spec.comparisons.length && !spec.tabs.length && !spec.quiz.length && !spec.flashcards.length
   ) {
     return null;
   }
   return spec;
+}
+
+/** Evaluates a continuous mathematical function plot over `from..to`. */
+export function computePlotSeries(
+  plot: WidgetPlot,
+  values: Record<string, number>
+): Array<{ name: string; points: Array<{ x: number; y: number }> }> {
+  const steps = Math.max(2, plot.samples);
+  const span = plot.to - plot.from;
+  if (!Number.isFinite(span) || span <= 0) return [];
+  return plot.curves
+    .map((curve) => {
+      const points: Array<{ x: number; y: number }> = [];
+      for (let i = 0; i < steps; i++) {
+        const x = plot.from + (span * i) / (steps - 1);
+        const y = evalFormula(curve.expr, { ...values, [plot.variable]: x });
+        if (Number.isFinite(y)) points.push({ x, y });
+      }
+      return { name: curve.name, points };
+    })
+    .filter((curve) => curve.points.length >= 2);
+}
+
+/** CSV export of a sampled continuous function plot. */
+export function plotToCsv(plot: WidgetPlot, values: Record<string, number>): string {
+  const curves = computePlotSeries(plot, values);
+  if (!curves.length) return "";
+  const header = [plot.variable || "x", ...curves.map((c, i) => JSON.stringify(c.name || `curve${i + 1}`))];
+  const steps = Math.max(2, plot.samples);
+  const span = plot.to - plot.from;
+  const lines = [header.join(",")];
+  for (let i = 0; i < steps; i++) {
+    const x = Number((plot.from + (span * i) / (steps - 1)).toFixed(6));
+    const ys = curves.map((curve) => {
+      const pt = curve.points.find((p) => Math.abs(p.x - x) < 1e-6);
+      return pt ? String(Number(pt.y.toFixed(6))) : "";
+    });
+    lines.push([String(x), ...ys].join(","));
+  }
+  return lines.join("\n");
 }
 
 // ---------------------------------------------------------------------------

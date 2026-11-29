@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { pluginRuleDirsWithModes } from "./plugins-service.js";
+import { pluginRuleDirsWithModes, type PluginMode } from "./plugins-service.js";
 
 export interface ProjectRuleFile {
   filename: string;
@@ -217,7 +217,7 @@ async function loadRuleDir(dir: string, prefix: string, rules: ProjectRuleFile[]
   }
 }
 
-export async function discoverPluginRules(projectRoot?: string): Promise<ProjectRuleFile[]> {
+export async function discoverPluginRules(projectRoot?: string, mode?: PluginMode): Promise<ProjectRuleFile[]> {
   const rules: ProjectRuleFile[] = [];
 
   try {
@@ -225,7 +225,8 @@ export async function discoverPluginRules(projectRoot?: string): Promise<Project
     const root = projectRoot ? path.resolve(projectRoot) : null;
     const deps = root ? await readPackageDeps(root) : {};
 
-    for (const { dir } of pluginDirs) {
+    for (const { dir, modes } of pluginDirs) {
+      if (mode && modes.length > 0 && !modes.includes(mode)) continue;
       const pluginName = path.basename(path.dirname(dir));
       const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
       for (const entry of entries) {
@@ -267,9 +268,9 @@ export async function discoverPluginRules(projectRoot?: string): Promise<Project
   return rules;
 }
 
-export async function discoverAllRules(projectRoot: string): Promise<ProjectRulesResult> {
+export async function discoverAllRules(projectRoot: string, mode?: PluginMode): Promise<ProjectRulesResult> {
   const projectResult = await discoverProjectRules(projectRoot);
-  const pluginRules = await discoverPluginRules(projectRoot);
+  const pluginRules = await discoverPluginRules(projectRoot, mode);
   const sysRules = await discoverSystemRules(projectRoot);
 
   const combinedFiles = [...projectResult.ruleFiles, ...pluginRules, ...sysRules];

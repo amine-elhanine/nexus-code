@@ -1,33 +1,39 @@
-// Predictable plugin lifecycle for executable (SDK) plugins.
+// Predictable plugin lifecycle for managed (executable tool & MCP) plugins.
 //
-//   Discover → Validate → Resolve deps → Verify compat → Permissions →
-//   Approval → Initialize (sandboxed) → Register → Enable → Execute →
-//   Disable → Unregister → Dispose
+//   Discover → Validate → Resolve deps → Verify compat → Permissions & Secrets →
+//   Approval → Initialize (sandboxed runner / MCP resolve) → Register →
+//   Enable (persisted) → Execute → Disable → Unregister → Dispose
 //
-// Declarative bundles (skills/agents/commands/rules/hooks.json) keep their
-// existing filesystem-discovery path in plugins-service.ts — this manager
-// handles the NEW executable surface (manifest v2 + entry) and tracks state
-// so disable/uninstall ALWAYS cleans up (tools, commands, providers,
-// listeners, permissions, UI contributions).
-//
-// State is in-memory + persisted enable/disable flags via the caller (store).
-// Registration is reversible and deterministic; failures never leave stale
-// capabilities behind.
+// Purely declarative bundles (skills/agents/commands/rules/hooks.json) keep
+// their existing filesystem-discovery path in plugins-service.ts — this
+// manager handles managed plugins (manifest v2 / entry / mcp) and tracks state
+// so disable/uninstall ALWAYS cleans up (tools, commands, mcp servers,
+// listeners, permissions, UI contributions) and startup re-hydrates persisted
+// enabled plugins safely.
 
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { z } from "zod";
 import {
+  MANAGED_CAPABILITIES,
   validatePluginManifest,
   isAppVersionCompatible,
   manifestAppliesToMode,
   type ValidatedPluginManifest,
   type PluginMode,
   type PluginPermission,
+  type PluginMcpSecretSpec,
+  type PluginMcpServerSpec,
 } from "./plugin-manifest.js";
+import { loadPluginMcpSpecs, resolvePluginMcpServer } from "./plugin-mcp.js";
 import { registerCapability, unregisterOwnerCapabilities, listCapabilities } from "./capability-registry.js";
-import { setGrantedPermissions, clearGrantedPermissions, getGrantedPermissions } from "./plugin-permissions.js";
+import { setGrantedPermissions, clearGrantedPermissions } from "./plugin-permissions.js";
 import { onPluginEvent, removePluginListeners, emitPluginEvent } from "./plugin-events.js";
-import { registerProvider, unregisterOwnerProviders } from "./provider-registry.js";
 import { startPluginProcess, stopPluginProcess, stopAllPluginProcesses, getPluginProcess } from "./plugin-process-host.js";
+import { createPluginHostBridge } from "./plugin-host-bridge.js";
+import { invalidateMcpCache } from "./mcp-service.js";
+import { discoverPlugins, globalPluginsDir, pluginsDir } from "./plugins-service.js";
+import { getPersistedPluginStates } from "./store.js";
 import type { PluginToolDefinition } from "./tool-executor.js";
 
 export type PluginStatus =
@@ -45,14 +51,17 @@ export type ManagedPlugin = {
   error?: string;
   capabilities: string[];
   enabledAt?: string;
+  mcpServers?: PluginMcpServerSpec[];
+  requiredSecrets?: PluginMcpSecretSpec[];
 };
 
 const managed = new Map<string, ManagedPlugin>();
-const enabledFlags = new Map<string, boolean>(); // persisted by caller when available
+const enabledFlags = new Map<string, boolean>(); // synced with persisted store on live app
 
 const toolDefSchema = z.object({
   name: z.string().trim().min(1).max(64).regex(/^[a-z0-9][a-z0-9._-]*$/i),
   description: z.string().trim().min(1).max(500),
+  parameters: z.record(z.string(), z.unknown()).optional(),
   modes: z.array(z.enum(["home", "code", "notebook"])).max(3).optional(),
   permissions: z.array(z.string().trim().min(1).max(64)).max(12).optional(),
   requiresApproval: z.boolean().optional(),
@@ -62,6 +71,7 @@ const toolDefSchema = z.object({
 const commandDefSchema = z.object({
   name: z.string().trim().min(1).max(64).regex(/^[a-z0-9][a-z0-9._-]*$/i),
   description: z.string().trim().min(1).max(500),
+  promptTemplate: z.string().max(4000).optional(),
   modes: z.array(z.enum(["home", "code", "notebook"])).max(3).optional(),
 });
 
@@ -71,6 +81,12 @@ const contextProviderDefSchema = z.object({
   modes: z.array(z.enum(["home", "code", "notebook"])).max(3).optional(),
   hasHandler: z.boolean().optional(),
 });
+
+function sameDir(a: string, b: string): boolean {
+  const ra = path.resolve(a);
+  const rb = path.resolve(b);
+  return process.platform === "win32" ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
 
 function pluginIdFrom(manifest: ValidatedPluginManifest): string {
   return manifest.id.toLowerCase();
@@ -98,9 +114,9 @@ export function validateManifestOnly(raw: unknown): ReturnType<typeof validatePl
 }
 
 /**
- * Discover step: read + strictly validate manifest.json in `dir`.
- * Returns the managed record in `discovered` state (or `failed`).
- * Does NOT execute code or register capabilities.
+ * Discover step: read + strictly validate manifest.json (and mcp.json if
+ * applicable) in `dir`. Returns the managed record in `discovered` state
+ * (or `failed`). Does NOT execute code or register capabilities.
  */
 export async function discoverExecutablePlugin(
   dir: string,
@@ -140,7 +156,7 @@ export async function discoverExecutablePlugin(
   const id = pluginIdFrom(validated.manifest);
   // Duplicate detection: same id from a different dir is a conflict.
   const existing = managed.get(id);
-  if (existing && existing.dir !== dir) {
+  if (existing && !sameDir(existing.dir, dir)) {
     const failed: ManagedPlugin = {
       id,
       dir,
@@ -151,21 +167,64 @@ export async function discoverExecutablePlugin(
     };
     return failed;
   }
-  const record: ManagedPlugin = { id, dir, manifest: validated.manifest, status: "discovered", capabilities: [] };
+
+  let mcpServers: PluginMcpServerSpec[] | undefined;
+  let requiredSecrets: PluginMcpSecretSpec[] | undefined;
+  const hasMcpFile = existsSync(path.join(dir, "mcp.json")) || existsSync(path.join(dir, ".mcp.json"));
+  if (validated.manifest.capabilities.includes("mcp") || validated.manifest.mcp.length > 0 || hasMcpFile) {
+    const loadedMcp = await loadPluginMcpSpecs(dir, validated.manifest);
+    if (loadedMcp.error) {
+      const failed: ManagedPlugin = {
+        id,
+        dir,
+        manifest: validated.manifest,
+        status: "failed",
+        error: loadedMcp.error,
+        capabilities: [],
+      };
+      managed.set(id, failed);
+      return failed;
+    }
+    if (validated.manifest.capabilities.includes("mcp") && loadedMcp.servers.length === 0) {
+      const failed: ManagedPlugin = {
+        id,
+        dir,
+        manifest: validated.manifest,
+        status: "failed",
+        error: 'Plugin declares "mcp" capability but defines no MCP servers in manifest.json or mcp.json.',
+        capabilities: [],
+      };
+      managed.set(id, failed);
+      return failed;
+    }
+    mcpServers = loadedMcp.servers;
+    requiredSecrets = loadedMcp.requiredSecrets;
+  }
+
+  const record: ManagedPlugin = {
+    id,
+    dir,
+    manifest: validated.manifest,
+    status: "discovered",
+    capabilities: [],
+    ...(mcpServers?.length ? { mcpServers } : {}),
+    ...(requiredSecrets?.length ? { requiredSecrets } : {}),
+  };
   managed.set(id, record);
   return record;
 }
 
 /**
- * Enable step (requires prior user approval of permissions — the caller shows
- * the prompt and passes `approvedPermissions`, which must COVER the manifest
- * request; fewer is allowed only as an explicit downgrade the plugin accepts).
+ * Enable step (requires prior user approval of permissions & any required
+ * MCP secrets — the caller shows the prompt and passes `approvedPermissions`,
+ * which must COVER the manifest request).
  *
  * - verifies app/API compat + dependencies present,
- * - sandboxes the entry (when present) and registers declared tools/commands,
- * - registers providers/services/ui as metadata (execution stays gated),
+ * - starts the out-of-process runner (when `entry` present) and registers declared tools/commands,
+ * - resolves & registers plugin-bundled MCP servers (when `mcp` present),
+ * - registers UI contribution metadata,
  * - sets grants + enabled flag.
- * On ANY failure, all partial registrations are rolled back.
+ * On ANY failure, all partial registrations are rolled back cleanly.
  */
 export async function enablePlugin(options: {
   id: string;
@@ -173,6 +232,8 @@ export async function enablePlugin(options: {
   approvedPermissions: PluginPermission[];
   availablePluginIds?: string[];
   approvalForSensitiveTools?: boolean;
+  secrets?: Record<string, string>;
+  projectRoot?: string;
 }): Promise<{ ok: true; plugin: ManagedPlugin } | { ok: false; error: string }> {
   const { id, appVersion, approvedPermissions } = options;
   const record = managed.get(id.toLowerCase());
@@ -181,6 +242,7 @@ export async function enablePlugin(options: {
   }
   const manifest = record.manifest;
   const rollback: Array<() => void> = [];
+  let registeredMcp = false;
   try {
     // Compat.
     if (!isAppVersionCompatible(manifest.minAppVersion, appVersion)) {
@@ -202,9 +264,10 @@ export async function enablePlugin(options: {
 
     // Initialize the entry out-of-process (when present). The main process
     // NEVER require()s plugin code: activation + tool calls run in
-    // plugin-runner.cjs, reached only through narrow NDJSON-RPC.
+    // plugin-runner.cjs under Node 24 --permission, reached only through narrow NDJSON-RPC.
     if (manifest.entry) {
-      const { process: proc, activation } = await startPluginProcess(record.id, record.dir, manifest.entry).catch(
+      const hostBridge = createPluginHostBridge(record.id, { projectRoot: options.projectRoot });
+      const { process: proc, activation } = await startPluginProcess(record.id, record.dir, manifest.entry, { hostBridge }).catch(
         (error: unknown) => {
           throw new Error(`entry failed: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -217,6 +280,7 @@ export async function enablePlugin(options: {
         const parsed = toolDefSchema.safeParse({
           name: tool.name,
           description: tool.description,
+          parameters: tool.parameters,
           modes: tool.modes,
           permissions: tool.permissions,
           requiresApproval: tool.requiresApproval,
@@ -232,21 +296,27 @@ export async function enablePlugin(options: {
         if (unknownPerm) throw new Error(`tool "${def.name}" requests unapproved permission "${unknownPerm}"`);
         const hasHandler = tool.hasHandler === true;
         const toolTimeout = def.timeoutMs;
+        const manifestModes = (manifest.modes ?? []) as PluginMode[];
+        const clampModes = (requested?: string[]): PluginMode[] => {
+          const req = (requested ?? manifestModes) as PluginMode[];
+          if (!manifestModes.length) return req;
+          const allowed = req.filter((m) => manifestModes.includes(m));
+          return allowed.length ? allowed : manifestModes;
+        };
+        const effectiveToolModes = clampModes(def.modes);
         const registered = registerCapability<Partial<PluginToolDefinition>>({
           owner: record.id,
           name: def.name,
           kind: "tool",
           description: def.description,
-          modes: (def.modes ?? manifest.modes ?? []) as PluginMode[],
+          modes: effectiveToolModes,
           permissions: toolPerms,
           data: {
             name: def.name,
             description: def.description,
-            // Runner entries declare no arg schema in v1: accept any plain
-            // object; the handler validates its own inputs. The executor
-            // still rejects non-object args (see tool-executor fallback).
+            parameters: def.parameters,
             schema: z.object({}).passthrough() as never,
-            modes: (def.modes ?? manifest.modes ?? []) as PluginMode[],
+            modes: effectiveToolModes,
             permissions: toolPerms,
             requiresApproval: def.requiresApproval ?? true,
             timeoutMs: toolTimeout,
@@ -323,18 +393,29 @@ export async function enablePlugin(options: {
       }
     }
 
-    // Declarative executable metadata (providers/services/ui) — always gated.
-    if (manifest.capabilities.includes("providers" as never)) {
-      registerCapability({
-        owner: record.id,
-        name: "providers",
-        kind: "provider",
-        description: `Provider contributions from ${record.id}`,
-        modes: (manifest.modes ?? []) as PluginMode[],
-        permissions: ["providers.register" as PluginPermission],
-        data: { note: "use provider-registry.registerProvider with approved permission" },
-      });
+    // Plugin-bundled MCP servers (require explicit enable approval and resolved secrets).
+    if (record.mcpServers && record.mcpServers.length > 0) {
+      if (manifest.permissions.includes("mcp.connect") && !approvedPermissions.includes("mcp.connect")) {
+        throw new Error('Plugin MCP servers require "mcp.connect" permission approval.');
+      }
+      const secrets = options.secrets ?? {};
+      for (const server of record.mcpServers) {
+        const resolvedConfig = resolvePluginMcpServer(record.id, record.dir, server, secrets);
+        const registered = registerCapability({
+          owner: record.id,
+          name: `mcp-${server.id}`,
+          kind: "mcp",
+          description: server.description || server.name || `MCP server: ${server.id}`,
+          modes: (manifest.modes ?? []) as PluginMode[],
+          permissions: ["mcp.connect"],
+          data: resolvedConfig,
+        });
+        if (!registered.ok) throw new Error(registered.error.message);
+      }
+      registeredMcp = true;
+      await invalidateMcpCache().catch(() => undefined);
     }
+
     for (const ui of manifest.ui) {
       const registered = registerCapability({
         owner: record.id,
@@ -360,7 +441,6 @@ export async function enablePlugin(options: {
     // this enable added. No orphaned processes, no stale registrations.
     await stopPluginProcess(record.id).catch(() => undefined);
     unregisterOwnerCapabilities(record.id);
-    unregisterOwnerProviders(record.id);
     removePluginListeners(record.id);
     clearGrantedPermissions(record.id);
     for (const undo of rollback.reverse()) {
@@ -369,6 +449,9 @@ export async function enablePlugin(options: {
       } catch { /* best effort */ }
     }
     unregisterOwnerCapabilities(record.id);
+    if (registeredMcp) {
+      await invalidateMcpCache().catch(() => undefined);
+    }
     record.status = "failed";
     record.error = error instanceof Error ? error.message : String(error);
     record.capabilities = [];
@@ -377,26 +460,28 @@ export async function enablePlugin(options: {
   }
 }
 
-/** Disable: stop the runner process, unregister contributions, listeners,
- *  providers; grant record cleared; flag off. Deterministic cleanup — no
+/** Disable: stop the runner process, unregister contributions, MCP servers,
+ *  listeners; grant record cleared; flag off. Deterministic cleanup — no
  *  stale registrations and no orphaned child processes. */
 export async function disablePlugin(id: string): Promise<{ ok: boolean; removed: string[] }> {
-  const record = managed.get(id.toLowerCase());
+  const cleanId = id.toLowerCase();
+  const record = managed.get(cleanId);
+  const hadMcp = listCapabilities({ owner: cleanId, kind: "mcp" }).length > 0;
   const removed: string[] = [];
-  await stopPluginProcess(id.toLowerCase()).catch(() => undefined);
-  removed.push(...unregisterOwnerCapabilities(id.toLowerCase()));
-  removed.push(...unregisterOwnerProviders(id.toLowerCase()));
-  const listeners = removePluginListeners(id.toLowerCase());
-  void listeners;
-  clearGrantedPermissions(id.toLowerCase());
-  setPluginEnabledFlag(id.toLowerCase(), false);
+  await stopPluginProcess(cleanId).catch(() => undefined);
+  removed.push(...unregisterOwnerCapabilities(cleanId));
+  removePluginListeners(cleanId);
+  clearGrantedPermissions(cleanId);
+  setPluginEnabledFlag(cleanId, false);
+  if (hadMcp) {
+    await invalidateMcpCache().catch(() => undefined);
+  }
   if (record) {
     record.status = "disabled";
     record.capabilities = [];
     record.error = undefined;
     await emitPluginEvent("plugin:deactivated", { pluginId: record.id }).catch(() => undefined);
   }
-  // Remove the no-op provider-metadata capability too if present.
   return { ok: true, removed };
 }
 
@@ -404,6 +489,94 @@ export async function disablePlugin(id: string): Promise<{ ok: boolean; removed:
 export async function disposePlugin(id: string): Promise<void> {
   await disablePlugin(id);
   managed.delete(id.toLowerCase());
+}
+
+/**
+ * Discovers installed managed plugins (those carrying an `entry`, `apiVersion`,
+ * `mcp`, or any managed capability) across global and project plugin folders
+ * so UI and runtime stay in sync after install, uninstall, or app launch.
+ */
+export async function syncInstalledManagedPlugins(projectRoot?: string): Promise<ManagedPlugin[]> {
+  const installed = await discoverPlugins(projectRoot);
+  const seenManagedIds = new Set<string>();
+
+  for (const plugin of installed) {
+    const rawManifest = plugin.manifest as Record<string, unknown>;
+    const caps = Array.isArray(rawManifest.capabilities) ? (rawManifest.capabilities as string[]) : [];
+    const hasMcpFile = existsSync(path.join(plugin.dir, "mcp.json")) || existsSync(path.join(plugin.dir, ".mcp.json"));
+    const isManaged =
+      typeof rawManifest.entry === "string" ||
+      typeof rawManifest.apiVersion === "string" ||
+      (Array.isArray(rawManifest.mcp) && rawManifest.mcp.length > 0) ||
+      hasMcpFile ||
+      caps.some((c) => (MANAGED_CAPABILITIES as readonly string[]).includes(c));
+    if (!isManaged) continue;
+
+    const rawId =
+      typeof rawManifest.id === "string" && rawManifest.id.trim()
+        ? rawManifest.id.trim().toLowerCase()
+        : typeof rawManifest.name === "string" && rawManifest.name.trim()
+          ? rawManifest.name.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")
+          : path.basename(plugin.dir).toLowerCase();
+    seenManagedIds.add(rawId);
+
+    const existing = managed.get(rawId);
+    if (existing && sameDir(existing.dir, plugin.dir) && existing.status === "enabled") {
+      continue;
+    }
+    const prevStatus = existing && sameDir(existing.dir, plugin.dir) ? existing.status : undefined;
+    const prevError = existing && sameDir(existing.dir, plugin.dir) ? existing.error : undefined;
+    const rec = await discoverExecutablePlugin(plugin.dir);
+    seenManagedIds.add(rec.id);
+    if (rec.status === "discovered") {
+      if (prevStatus === "disabled") rec.status = "disabled";
+      else if (prevStatus === "failed" && prevError) {
+        rec.status = "failed";
+        rec.error = prevError;
+      }
+    }
+  }
+
+  // Prune stale non-enabled managed entries whose install dirs under global/project roots disappeared.
+  const gRoot = path.resolve(globalPluginsDir());
+  const pRoot = projectRoot ? path.resolve(pluginsDir(projectRoot)) : null;
+  const cmp = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+  const underPluginRoots = (dir: string) => {
+    const d = cmp(path.resolve(dir));
+    const inGlobal = d.startsWith(cmp(gRoot) + path.sep);
+    const inProject = pRoot ? d.startsWith(cmp(pRoot) + path.sep) : false;
+    return inGlobal || inProject;
+  };
+  for (const [id, rec] of [...managed.entries()]) {
+    if (rec.status !== "enabled" && !seenManagedIds.has(id) && underPluginRoots(rec.dir) && !existsSync(rec.dir)) {
+      managed.delete(id);
+    }
+  }
+
+  return listManagedPlugins();
+}
+
+/**
+ * Restores persisted enabled state, approved permissions, and encrypted
+ * secrets on startup. If an updated plugin added unapproved permissions or a
+ * required secret is missing, enable fails safely without auto-escalating.
+ */
+export async function hydratePersistedPlugins(appVersion: string, projectRoot?: string): Promise<void> {
+  await syncInstalledManagedPlugins(projectRoot);
+  const persisted = await getPersistedPluginStates().catch(() => ({}));
+  for (const [id, state] of Object.entries(persisted)) {
+    if (!state?.enabled) continue;
+    const record = getManagedPlugin(id);
+    if (!record || !record.manifest) continue;
+    if (record.status === "enabled") continue;
+    await enablePlugin({
+      id: record.id,
+      appVersion,
+      approvedPermissions: (state.approvedPermissions || []) as PluginPermission[],
+      secrets: state.secrets,
+      projectRoot,
+    }).catch(() => undefined);
+  }
 }
 
 /** Mode-scoped query helper for the agent runtime. */
@@ -425,8 +598,8 @@ async function defaultReadFile(file: string): Promise<string> {
   // `dir/manifest.json` joined by caller with forward slash; normalize here.
   return fs.readFile(file.replace(/[/\\]+/g, "/").replace(/^\.\//, ""), "utf8").catch(async () => {
     // Fall back to path resolution for absolute dirs.
-    const path = await import("node:path");
-    return fs.readFile(path.resolve(file), "utf8");
+    const pathMod = await import("node:path");
+    return fs.readFile(pathMod.resolve(file), "utf8");
   });
 }
 

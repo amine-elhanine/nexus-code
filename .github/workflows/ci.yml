@@ -27,6 +27,9 @@ jobs:
       - name: Typecheck (both tsconfigs)
         run: npm run check
 
+      - name: Production build (renderer + electron)
+        run: npm run build
+
       - name: Unit tests
         run: npm run test:unit
 

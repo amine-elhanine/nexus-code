@@ -127,10 +127,10 @@ export async function listSessionWorktrees(projectRoot: string): Promise<Worktre
     });
 
     const worktrees: WorktreeInfo[] = [];
-    const entries = stdout.split("\n\n").filter(Boolean);
+    const entries = stdout.split(/\r?\n\r?\n/).filter(Boolean);
 
     for (const entry of entries) {
-      const lines = entry.split("\n");
+      const lines = entry.split(/\r?\n/);
       let wtPath = "";
       let headCommit = "";
       let branch = "";
@@ -187,14 +187,20 @@ export async function mergeWorktreeToMain(
   try {
     // 1. Commit any uncommitted changes in the worktree
     if (existsSync(worktreePath)) {
-      try {
-        await execFileAsync("git", ["add", "-A"], { cwd: worktreePath, maxBuffer: 1_000_000 });
-        const status = (await execFileAsync("git", ["status", "--porcelain"], { cwd: worktreePath, maxBuffer: 500_000 })).stdout.trim();
-        if (status) {
-          const msg = commitMessage || `Nexus session ${sessionId} changes`;
-          await execFileAsync("git", ["commit", "-m", msg], { cwd: worktreePath, maxBuffer: 1_000_000 });
+      await execFileAsync("git", ["add", "-A"], { cwd: worktreePath, maxBuffer: 1_000_000 });
+      const status = (await execFileAsync("git", ["status", "--porcelain"], { cwd: worktreePath, maxBuffer: 500_000 })).stdout.trim();
+      if (status) {
+        const nameCheck = await execFileAsync("git", ["config", "--get", "user.name"], { cwd: worktreePath, maxBuffer: 50_000 }).catch(() => ({ stdout: "" }));
+        if (!nameCheck.stdout.trim()) {
+          await execFileAsync("git", ["config", "user.name", "nexus"], { cwd: worktreePath, maxBuffer: 50_000 }).catch(() => {});
         }
-      } catch { /* proceed if nothing to commit */ }
+        const emailCheck = await execFileAsync("git", ["config", "--get", "user.email"], { cwd: worktreePath, maxBuffer: 50_000 }).catch(() => ({ stdout: "" }));
+        if (!emailCheck.stdout.trim()) {
+          await execFileAsync("git", ["config", "user.email", "nexus@local"], { cwd: worktreePath, maxBuffer: 50_000 }).catch(() => {});
+        }
+        const msg = commitMessage || `Nexus session ${sessionId} changes`;
+        await execFileAsync("git", ["commit", "-m", msg], { cwd: worktreePath, maxBuffer: 1_000_000 });
+      }
     }
 
     // 2. Merge into active project root branch

@@ -4,6 +4,7 @@ import { safeMarkdown } from "../../markdown.js";
 import { sanitizeHtml } from "../../utils/sanitizeHtml.js";
 import type { ArtifactVersionManifest } from "../../types.js";
 import { fixPptxRenderedSlide } from "../../utils/pptx-preview.js";
+import { renderSpreadsheetToSheets } from "../../utils/spreadsheetPreview.js";
 
 type PreviewKind =
   | "markdown" | "pdf" | "image" | "docx" | "xlsx" | "pptx" | "text" | "unsupported";
@@ -111,17 +112,7 @@ export function FilePreviewModal({
         libRef.current.innerHTML = "";
         await renderAsync(bytes.buffer as ArrayBuffer, libRef.current);
       } else if (kind === "xlsx") {
-        const XLSX = await import("xlsx");
-        if (cancelled) return;
-        const ext = fileName.split(".").pop()?.toLowerCase();
-        const workbook =
-          ext === "csv"
-            ? XLSX.read(new TextDecoder().decode(bytes), { type: "string" })
-            : XLSX.read(bytes, { type: "array" });
-        const rendered = workbook.SheetNames.map((name) => ({
-          name,
-          html: XLSX.utils.sheet_to_html(workbook.Sheets[name] || {}),
-        }));
+        const rendered = await renderSpreadsheetToSheets(bytes, fileName);
         if (cancelled) return;
         setSheets(rendered);
         setActiveSheet(0);

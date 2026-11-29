@@ -17,7 +17,9 @@ import {
 } from "../../utils/chart-blocks.js";
 import { WidgetBlock } from "../chat/WidgetBlock.js";
 import { HtmlVisualBlock } from "../chat/HtmlVisualBlock.js";
-import { isVisualHtmlFence } from "../../utils/html-visual.js";
+import { extractVisualTitle, isVisualHtmlFence } from "../../utils/html-visual.js";
+import { parseWidget } from "../../utils/widget-blocks.js";
+import { splitTrailingUnclosedFence, stripIncompleteTrailingLine } from "../../utils/streaming-blocks.js";
 
 let mermaidSequence = 0;
 let mermaidConfigured = false;
@@ -289,36 +291,8 @@ function tightenTimelineConnectors(rootSvg: SVGSVGElement) {
   }
 }
 
-/**
- * Mermaid SVGs can be injected at any moment (settled message, streaming
- * answer, fullscreen clone), and component-level effects are not guaranteed
- * to see every one — so the connector fix is applied by a document-wide
- * MutationObserver whenever a new mermaid <svg> lands in the DOM. Idempotent:
- * already-tightened lines are within 2px of the target and are skipped.
- */
-let timelineObserver: MutationObserver | null = null;
-function ensureTimelineFixObserver() {
-  if (typeof MutationObserver === "undefined" || timelineObserver) return;
-  timelineObserver = new MutationObserver((mutations) => {
-    for (const mutation of mutations) {
-      for (const node of Array.from(mutation.addedNodes)) {
-        if (!(node instanceof Element)) continue;
-        const svg = node.matches?.("svg") ? node : node.querySelector?.("svg");
-        if (svg instanceof SVGSVGElement) {
-          // Synchronous on purpose: requestAnimationFrame doesn't run in
-          // occluded windows, and getBBox works on freshly-inserted geometry.
-          try {
-            tightenTimelineConnectors(svg);
-          } catch {
-            /* a broken diagram must never throw into the observer */
-          }
-        }
-      }
-    }
-  });
-  timelineObserver.observe(document.body, { childList: true, subtree: true });
-}
-ensureTimelineFixObserver();
+// Timeline connectors are tightened per-MermaidBlock via container-scoped
+// useEffect (avoiding any global document.body MutationObserver leak).
 
 function MermaidBlock({ source }: { source: string }) {
   const [svg, setSvg] = useState<string | null>(null);
@@ -1673,14 +1647,17 @@ function SourceCitationsBar({ links }: { links: Array<{ url: string; label: stri
               }}
               title={link.label || domain}
             >
-              <img
-                src={`https://www.google.com/s2/favicons?domain=${domain}&sz=32`}
-                alt=""
-                width={14}
-                height={14}
-                style={{ borderRadius: 3, flex: "none" }}
-                loading="lazy"
-              />
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 14, height: 14, borderRadius: 3, flex: "none",
+                  display: "inline-flex", alignItems: "center", justifyContent: "center",
+                  fontSize: 9, fontWeight: 700, textTransform: "uppercase",
+                  background: "var(--line, #24334a)", color: "var(--text, #dce1eb)",
+                }}
+              >
+                {(domain || "?")[0]}
+              </span>
               <span style={{ fontSize: 10.5, color: "var(--text, #dce1eb)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                 {link.label || domain}
               </span>
@@ -1716,9 +1693,23 @@ function chartPiece(kind: string, blockSource: string, key: string): React.React
 // unchanged message re-rendered by a streaming parent skips this whole body
 // (it re-ran per streamed token before — every sibling transcript row paid
 // the regex cost on every token).
-function buildRichPieces(source: string): { pieces: React.ReactNode[]; citationLinks: Array<{ url: string; label: string }> } {
+function buildRichPieces(
+  source: string,
+  options?: { streaming?: boolean; persistPrefix?: string }
+): { pieces: React.ReactNode[]; citationLinks: Array<{ url: string; label: string }> } {
   const pieces: React.ReactNode[] = [];
-  let renderSource = source;
+  const streaming = Boolean(options?.streaming);
+  const persistPrefix = options?.persistPrefix;
+
+  let workingSource = source;
+  let openFence: { kind: string; body: string } | null = null;
+  if (streaming) {
+    const split = splitTrailingUnclosedFence(source);
+    workingSource = split.closedPrefix;
+    openFence = split.openFence;
+  }
+
+  let renderSource = workingSource;
   const imagePattern = /!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g;
   // Video embeds (![Video: Title | Channel | Duration](youtube-url)) render
   // as inline player cards; 2+ become a gallery like the search image set.
@@ -1763,6 +1754,8 @@ function buildRichPieces(source: string): { pieces: React.ReactNode[]; citationL
   const pattern = new RegExp(BLOCK_PATTERN.source, "gi");
   let cursor = 0;
   let match: RegExpExecArray | null;
+  let widgetSeq = 0;
+  let visualSeq = 0;
 
   while ((match = pattern.exec(renderSource))) {
     if (match.index > cursor) {
@@ -1779,9 +1772,11 @@ function buildRichPieces(source: string): { pieces: React.ReactNode[]; citationL
       const blockSource = match[3];
 
       if (kind === "widget") {
-        pieces.push(<WidgetBlock key={`widget-${match.index}`} source={blockSource} />);
+        const wKey = persistPrefix ? `${persistPrefix}:w${widgetSeq++}` : undefined;
+        pieces.push(<WidgetBlock key={`widget-${match.index}`} source={blockSource} persistKey={wKey} />);
       } else if (isVisualHtmlFence(kind)) {
-        pieces.push(<HtmlVisualBlock key={`html-visual-${match.index}`} source={blockSource} />);
+        const vKey = persistPrefix ? `${persistPrefix}:v${visualSeq++}` : undefined;
+        pieces.push(<HtmlVisualBlock key={`html-visual-${match.index}`} source={blockSource} persistKey={vKey} />);
       } else {
         // Known kind renders directly; a missing or unrecognized language tag
         // gets sniffed against the chart spec / mermaid grammar — the model
@@ -1819,7 +1814,46 @@ function buildRichPieces(source: string): { pieces: React.ReactNode[]; citationL
     cursor = match.index + match[0].length;
   }
 
-  if (cursor < renderSource.length || !pieces.length) {
+  if (openFence) {
+    if (cursor < renderSource.length) {
+      const remainingBeforeOpen = renderSource.slice(cursor);
+      if (remainingBeforeOpen.trim()) {
+        pieces.push(
+          <div key={`md-${cursor}`} dangerouslySetInnerHTML={{ __html: renderMarkdown(remainingBeforeOpen) }} />
+        );
+      }
+    }
+    if (openFence.kind === "widget") {
+      const safeBody = stripIncompleteTrailingLine(openFence.body);
+      const partialSpec = safeBody ? parseWidget(safeBody) : null;
+      if (partialSpec) {
+        pieces.push(<WidgetBlock key="streaming-widget" source={safeBody} streaming />);
+      } else {
+        pieces.push(
+          <div key="streaming-widget-skeleton" className="widget-streaming-skeleton">
+            <span className="visual-streaming-dot" />
+            <span>Building interactive widget…</span>
+          </div>
+        );
+      }
+    } else if (isVisualHtmlFence(openFence.kind)) {
+      const visualTitle = extractVisualTitle(openFence.body);
+      pieces.push(
+        <div key="streaming-visual" className="visual-streaming-card">
+          <span className="visual-streaming-dot" />
+          <span>{visualTitle && visualTitle !== "Interactive visual" ? `Crafting "${visualTitle}"…` : "Crafting interactive visual…"}</span>
+        </div>
+      );
+    } else {
+      const kindLabel = openFence.kind === "mermaid" ? "diagram" : "chart";
+      pieces.push(
+        <div key={`streaming-${openFence.kind}`} className="visual-streaming-card">
+          <span className="visual-streaming-dot" />
+          <span>Building interactive {kindLabel}…</span>
+        </div>
+      );
+    }
+  } else if (cursor < renderSource.length || !pieces.length) {
     const remaining = renderSource.slice(cursor);
     if (remaining.trim() || !pieces.length) {
       pieces.push(
@@ -1845,8 +1879,21 @@ function buildRichPieces(source: string): { pieces: React.ReactNode[]; citationL
   return { pieces, citationLinks };
 }
 
-export function RichMarkdown({ source, className = "" }: { source: string; className?: string }) {
-  const { pieces, citationLinks } = useMemo(() => buildRichPieces(source || ""), [source]);
+export function RichMarkdown({
+  source,
+  className = "",
+  streaming = false,
+  persistPrefix,
+}: {
+  source: string;
+  className?: string;
+  streaming?: boolean;
+  persistPrefix?: string;
+}) {
+  const { pieces, citationLinks } = useMemo(
+    () => buildRichPieces(source || "", { streaming, persistPrefix }),
+    [source, streaming, persistPrefix]
+  );
   return (
     <div className={`rich-markdown md ${className}`}>
       {pieces}
