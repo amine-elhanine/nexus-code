@@ -10,6 +10,7 @@ import {
   getAppSettings, type AppSettings, truncateSessionFromMessage, forkSessionAtMessage, switchSessionBranch, setSessionMessageFeedback,
 } from "../store.js";
 import { ensureHomeDir } from "../home-service.js";
+import { resolveSupervisorRunConfig } from "../agent/supervisor-orchestrator.js";
 import { recordUserFeedback } from "../agent/run-telemetry.js";
 import { recordLessonOutcome } from "../agent/self-improvement.js";
 import { enqueueSteeringMessage, clearSteeringQueue } from "../agent/steering-queue.js";
@@ -141,7 +142,9 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
         ctx.emitFor(sessionId, { type: "status", text: "FULL ACCESS mode: commands run without approval prompts — only the destructive guardrails stay enforced." });
       }
       ctx.emitFor(sessionId, { type: "status", text: "Preparing workspace…" });
-      const editPolicy = mode !== "full" && (mode === "ask" || (await getAppSettings().catch(() => ({}) as AppSettings)).editPolicy === "ask") ? "ask" : "auto";
+      const appSettings = await getAppSettings().catch(() => ({}) as AppSettings);
+      const editPolicy = mode !== "full" && (mode === "ask" || appSettings.editPolicy === "ask") ? "ask" : "auto";
+      const supervisor = resolveSupervisorRunConfig(appSettings, await listProviders());
       const shouldAutoOpenPreview = mode !== "plan" && isProjectRunRequest(payload.request);
       let previewOpeningStarted = false;
       let recentCommandOutput = "";
@@ -228,6 +231,7 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
           mode,
           agentBackend: backend,
           editPolicy,
+          supervisor,
           resumeMessages: stored?.messages ?? null,
           resumePlanItems: stored?.planItems ?? lastPlan ?? null,
           resumeNote,

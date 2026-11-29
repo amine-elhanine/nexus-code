@@ -6,6 +6,7 @@ import {
   clampVisualHeight,
   extractVisualTitle,
 } from "../../utils/html-visual.js";
+import { useSandboxedVisualUrl } from "../../hooks/useSandboxedVisualUrl.js";
 import { clearWidgetState, loadWidgetState, saveWidgetState } from "../../utils/widget-state.js";
 import { openVisualFullscreen } from "../common/VisualFullscreen.js";
 
@@ -96,9 +97,10 @@ export function HtmlVisualBlock({
   }, [token, persistKey]);
 
   const srcDoc = useMemo(
-    () => buildVisualSrcDoc(source, { token, isLight, initialState }),
-    [source, token, isLight, initialState]
+    () => buildVisualSrcDoc(source, { token, isLight, initialState, fullscreen }),
+    [source, token, isLight, initialState, fullscreen]
   );
+  const frameSource = useSandboxedVisualUrl(showSource ? undefined : srcDoc);
 
   return (
     <div
@@ -157,16 +159,19 @@ export function HtmlVisualBlock({
         <pre className="html-visual-source">
           <code>{source}</code>
         </pre>
-      ) : (
+      ) : (frameSource.src || frameSource.srcDoc) ? (
         <iframe
           ref={frameRef}
-          key={`${reloadNonce}-${isLight ? "light" : "dark"}`}
+          key={`${reloadNonce}-${isLight ? "light" : "dark"}-${frameSource.src || "inline"}`}
           className="html-visual-frame"
           sandbox="allow-scripts"
-          srcDoc={srcDoc}
+          src={frameSource.src}
+          srcDoc={frameSource.srcDoc}
           title={title}
           style={fullscreen ? undefined : { height }}
         />
+      ) : (
+        <div className="html-visual-frame" style={fullscreen ? undefined : { height }} />
       )}
     </div>
   );

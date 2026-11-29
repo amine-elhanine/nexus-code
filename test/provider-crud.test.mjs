@@ -30,10 +30,14 @@ test("provider CRUD: key survives every edit path except explicit key update", a
     assert.equal(afterMeta.apiKey, "sk-live-123", "connection edit must not touch the key");
     assert.equal(afterMeta.baseUrl, "https://proxy.example.com/v1");
 
-    // Model ops: add (dedupe), rename carries endpoint override, remove clears it.
+    // Model ops: add (dedupe + optional supervisor flag), rename carries endpoint + supervisor flag, remove clears both.
     await addProviderModels(created.id, ["gpt-5.5", "gpt-5.5-mini"]);
     const duped = await addProviderModels(created.id, ["gpt-5.5", " o3 "]);
     assert.deepEqual(duped.models, ["gpt-5.5", "gpt-5.5-mini", "o3"], "models dedupe and trim");
+    assert.deepEqual(duped.supervisorModels, [], "models added without supervisor flag do not enter supervisorModels");
+
+    const supAdded = await addProviderModels(created.id, [" o3 "], undefined, undefined, undefined, true);
+    assert.deepEqual(supAdded.supervisorModels, ["o3"], "checked models enter supervisorModels");
 
     const withEndpoint = await updateProviderModel(created.id, "o3", { endpoint: "responses" });
     assert.equal(withEndpoint.modelEndpoints?.o3, "responses");
@@ -41,10 +45,17 @@ test("provider CRUD: key survives every edit path except explicit key update", a
     assert.ok(renamed.models.includes("o4-mini") && !renamed.models.includes("o3"));
     assert.equal(renamed.modelEndpoints?.["o4-mini"], "responses", "endpoint override follows the rename");
     assert.equal(renamed.modelEndpoints?.o3, undefined);
+    assert.deepEqual(renamed.supervisorModels, ["o4-mini"], "supervisor flag follows the rename");
+
+    const toggledSup = await updateProviderModel(created.id, "gpt-5.5", { supervisor: true });
+    assert.deepEqual(toggledSup.supervisorModels, ["o4-mini", "gpt-5.5"]);
+    const uncheckedSup = await updateProviderModel(created.id, "gpt-5.5", { supervisor: false });
+    assert.deepEqual(uncheckedSup.supervisorModels, ["o4-mini"]);
 
     const afterRemove = await removeProviderModel(created.id, "o4-mini");
     assert.ok(!afterRemove.models.includes("o4-mini"));
     assert.equal(afterRemove.modelEndpoints?.["o4-mini"], undefined, "override cleared with the model");
+    assert.deepEqual(afterRemove.supervisorModels, [], "supervisor flag cleared with removed model");
     assert.equal(afterRemove.apiKey, "sk-live-123", "model ops must not touch the key");
 
     // Enable/disable.

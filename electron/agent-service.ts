@@ -69,10 +69,11 @@ import { createImageGenTool } from "./image-gen-tool.js";
 import { createBackgroundTools } from "./agent/background-jobs.js";
 import { decideHomeVerification, responseHasVisualBlocks, hasChartFences, matchChartFences } from "./agent/verify-home.js";
 import { createVerifyNode } from "./agent/verify-node.js";
+import { createSupervisorOrchestrator, shouldActivateSupervisor } from "./agent/supervisor-orchestrator.js";
 import { buildCodeTaskContextSummary, codeVerificationOutcome, createCodeTaskJournal, finishCodeTaskJournal, inferCodeTaskContract, loadCodeTaskJournal, parseBlockingReviewFindings, recordCodeTaskAction, recordCodeTaskPlan, saveCodeTaskJournal, shouldRunCodeReview, updateCodeTaskContextSummary, type CodeTaskContract, type CodeTaskJournal, type CodeTaskPhase } from "./code-task-service.js";
 import type { ProviderConfig } from "./store.js";
 
-import type { AgentContextBreakdownEntry, AgentEvent, AgentMemoryContext, AgentMode, AgentSettings, AgentTaskKind, AgentUsage, AttachmentDoc, HistoryInput, HomeTaskContract, PlanItem, RunProfile } from "./agent-types.js";
+import type { AgentContextBreakdownEntry, AgentEvent, AgentMemoryContext, AgentMode, AgentSettings, AgentTaskKind, AgentUsage, AttachmentDoc, HistoryInput, HomeTaskContract, PlanItem, RunProfile, SupervisorRunConfig } from "./agent-types.js";
 import type { TaskComplexity } from "./task-routing.js";
 import { buildSystemPrompt, homeRequestNamesFileFormat, inferHomeOutputFormats, inferHomeTaskContract, isIdentityOrGreeting } from "./agent-prompt.js";
 import { DoomLoopError, RESEARCH_BUDGET_BASE, RESEARCH_BUDGET_WITH_RESEARCH, loopPreventionMiddleware, normalizeArgAliases, resolveResearchBudget } from "./loop-prevention.js";
@@ -147,6 +148,8 @@ export async function runProjectAgent(options: {
   editPolicy?: "auto" | "ask";
   /** Home Intelligent UI layout preference ("auto" | "rich" | "simple"). */
   layoutVisuals?: "auto" | "rich" | "simple";
+  /** Optional Supervisor (Orchestrator) model configuration for multi-model planning, course-correction, and review. */
+  supervisor?: SupervisorRunConfig;
   /** Agent mode for skill scoping ("home" | "code" | "notebook"). Omit = all skills eligible. */
   skillsMode?: SkillMode;
   /** Callback when the agent updates shared Home long-term memory via manage_memory. */
@@ -1225,7 +1228,45 @@ export async function runProjectAgent(options: {
   // latency overlapped skill scanning and tool assembly instead of adding to
   // setup serially.
   identityNote = await identityNotePromise;
-  const requestText = [request, homeRecoveryContext, identityNote, resumeNote, skillNote, imageNote, docNote, importNote].filter(Boolean).join("\n\n");
+  const supervisorActive = shouldActivateSupervisor({
+    config: options.supervisor,
+    mode,
+    taskKind,
+    effectiveComplexity,
+    isSimple,
+    expectsDeliverable: Boolean(homeTaskContract?.expectsOutput),
+  });
+  const supervisorOrchestrator =
+    supervisorActive && options.supervisor
+      ? createSupervisorOrchestrator({
+          config: options.supervisor,
+          usage,
+          emit: (type, text, items) => emit(type, text, items),
+          signal,
+          isCancelled,
+        })
+      : null;
+
+  let supervisorBlueprintText = "";
+  let supervisorInitialTodos: PlanItem[] = [];
+  if (supervisorOrchestrator && !hasResume) {
+    emit("status", `Supervisor Mode active · Orchestrator: ${options.supervisor!.modelName} → Worker: ${modelName}`);
+    const plan = await supervisorOrchestrator.planTask({
+      request,
+      taskKind,
+      repoMap: repoMapSection,
+      deliverableExpectation: homeTaskContract?.expectedFormats?.length
+        ? `Expected format(s): ${homeTaskContract.expectedFormats.join(", ")}`
+        : undefined,
+      memorySummary: promptMemory.facts || promptMemory.projectMemory,
+    });
+    if (plan.used && plan.blueprint) {
+      supervisorBlueprintText = `[SUPERVISOR EXECUTION BLUEPRINT — ${options.supervisor!.modelName}]\n${plan.blueprint}`;
+      supervisorInitialTodos = plan.initialTodos;
+    }
+  }
+
+  const requestText = [request, supervisorBlueprintText, homeRecoveryContext, identityNote, resumeNote, skillNote, imageNote, docNote, importNote].filter(Boolean).join("\n\n");
   let initialHumanMessage: ChatMessage;
   if (images && images.length > 0) {
     const contentParts: any[] = [{ type: "text", text: requestText }];
@@ -1360,9 +1401,12 @@ export async function runProjectAgent(options: {
     }
   }
   emitContext(runMessages, estimatedHistoryTokens >= compactionThreshold);
-  let lastPlanItems: PlanItem[] | null = resumePlanItems ?? null;
+  let lastPlanItems: PlanItem[] | null = resumePlanItems ?? (supervisorInitialTodos.length > 0 ? supervisorInitialTodos : null);
   if (hasResume && resumePlanItems && resumePlanItems.length > 0) {
     emit("plan", "Resumed working plan", resumePlanItems);
+  } else if (!hasResume && supervisorInitialTodos.length > 0) {
+    codePlanReady = true;
+    emit("plan", `Supervisor execution plan (${options.supervisor!.modelName})`, supervisorInitialTodos);
   }
   let retryCount = 0;
   let lastCheckpointSaveMs = 0;
@@ -2117,6 +2161,13 @@ function formatCallArgsDetail(name: string, args: unknown): string {
     getMaxContinuations: () => MAX_CONTINUATIONS[mode] ?? 8,
     getToolCallCount: () => toolCallCount,
     getLastStopReason: () => lastStopReason,
+    supervisor: supervisorOrchestrator
+      ? {
+          modelName: supervisorOrchestrator.config.modelName,
+          reviewCodeDiff: (inp) => supervisorOrchestrator.reviewCodeDiff(inp),
+          reviewHomeOutcome: (inp) => supervisorOrchestrator.reviewHomeOutcome(inp),
+        }
+      : undefined,
   });
 
   const runSupervisor = async (initialFeedback = ""): Promise<{ response: string; verification: string }> => {
@@ -2134,10 +2185,17 @@ function formatCallArgsDetail(name: string, args: unknown): string {
         } else {
           supervisorRepairs = Number(verdict.repairs ?? supervisorRepairs + 1);
           const diagHint = repairMemory.recordFailure(verdict.verifyFeedback);
-          const feedback = diagHint.pivotDirective
-            ? `${verdict.verifyFeedback}\n\n${diagHint.pivotDirective}`
-            : verdict.verifyFeedback;
-          answer = await runDeepAgentNode(feedback, false);
+          const supervisorHint =
+            supervisorOrchestrator && supervisorRepairs >= 1
+              ? await supervisorOrchestrator.unstickWorker({
+                  request,
+                  taskKind,
+                  failureSummary: verdict.verifyFeedback,
+                  workerAnswer: answer,
+                })
+              : null;
+          const feedbackParts = [verdict.verifyFeedback, supervisorHint, diagHint.pivotDirective].filter(Boolean);
+          answer = await runDeepAgentNode(feedbackParts.join("\n\n"), false);
         }
         continue;
       }

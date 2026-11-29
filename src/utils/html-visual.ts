@@ -1,15 +1,15 @@
 /**
  * Pure helpers for sandboxed HTML/CSS/JS interactive visual blocks (` ```visual `,
- * ` ```html-visual `, ` ```interactive `). Builds a self-contained `srcDoc`
- * with a strict Content-Security-Policy, Nexus theme variables, and a
- * token-scoped ResizeObserver height bridge.
+ * ` ```html-visual `, ` ```interactive `). Builds a self-contained HTML document
+ * with a strict Content-Security-Policy, Nexus theme variables, adaptive
+ * layout guards, and a token-scoped ResizeObserver/MutationObserver bridge.
  */
 
 export const VISUAL_HTML_KINDS = new Set(["visual", "html-visual", "interactive"]);
 
-export const VISUAL_MIN_HEIGHT = 160;
-export const VISUAL_MAX_HEIGHT = 760;
-export const VISUAL_DEFAULT_HEIGHT = 320;
+export const VISUAL_MIN_HEIGHT = 120;
+export const VISUAL_MAX_HEIGHT = 1600;
+export const VISUAL_DEFAULT_HEIGHT = 360;
 
 export function isVisualHtmlFence(kind: string): boolean {
   return VISUAL_HTML_KINDS.has(kind.trim().toLowerCase());
@@ -43,10 +43,11 @@ export interface BuildVisualSrcDocOptions {
   token: string;
   isLight?: boolean;
   initialState?: unknown;
+  fullscreen?: boolean;
 }
 
 const STRICT_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none';";
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none';";
 
 function buildThemeStyle(isLight: boolean): string {
   const palette = isLight
@@ -109,6 +110,34 @@ button, input, select { font-family: inherit; }
 </style>`;
 }
 
+function buildLayoutGuardStyle(fullscreen?: boolean): string {
+  if (fullscreen) {
+    return `<style id="nexus-visual-layout-guard">
+html, body {
+  width: 100%;
+  min-height: 100%;
+}
+:where(svg, canvas, img, video) { max-width: 100%; }
+</style>`;
+  }
+  return `<style id="nexus-visual-layout-guard">
+html, body {
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  overflow-x: auto !important;
+  overflow-y: visible !important;
+}
+body {
+  justify-content: flex-start !important;
+  align-content: flex-start !important;
+}
+:where(svg, canvas, img, video) { max-width: 100%; }
+</style>`;
+}
+
 function serializeInitialState(initialState: unknown): string {
   if (initialState === undefined || initialState === null) return "null";
   try {
@@ -128,12 +157,35 @@ function buildBridgeScript(token: string, initialState?: unknown): string {
   var TOKEN = ${safeToken};
   var INITIAL_STATE = ${serializedState};
   var lastHeight = 0;
-  function measure() {
+  var rafScheduled = false;
+
+  function measureContentHeight() {
     var doc = document.documentElement;
     var body = document.body;
-    if (!doc || !body) return;
+    if (!doc || !body) return 0;
+    var cs = window.getComputedStyle ? window.getComputedStyle(body) : null;
+    var padBottom = cs ? (parseFloat(cs.paddingBottom) || 0) : 0;
+    var maxBottom = 0;
+    var children = body.children;
+    for (var i = 0; i < children.length; i++) {
+      var el = children[i];
+      if (!el || el.tagName === "SCRIPT" || el.tagName === "STYLE") continue;
+      var ecs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+      if (ecs && ecs.display === "none") continue;
+      var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (r && r.bottom > maxBottom) maxBottom = r.bottom;
+    }
     var bodyRect = body.getBoundingClientRect ? body.getBoundingClientRect().height : 0;
-    var h = Math.ceil(Math.max(body.scrollHeight || 0, doc.scrollHeight || 0, bodyRect || 0));
+    var childSpan = maxBottom > 0 ? Math.ceil(maxBottom + padBottom) : 0;
+    var offsetH = body.offsetHeight || 0;
+    var best = Math.max(childSpan, offsetH);
+    if (best <= 0) best = Math.max(body.scrollHeight || 0, bodyRect || 0);
+    return best > 0 ? best + 4 : 0;
+  }
+
+  function measure() {
+    rafScheduled = false;
+    var h = measureContentHeight();
     if (h > 0 && Math.abs(h - lastHeight) >= 2) {
       lastHeight = h;
       try {
@@ -141,6 +193,13 @@ function buildBridgeScript(token: string, initialState?: unknown): string {
       } catch (_) {}
     }
   }
+
+  function scheduleMeasure() {
+    if (rafScheduled) return;
+    rafScheduled = true;
+    requestAnimationFrame(measure);
+  }
+
   try {
     Object.defineProperty(window, "nexusVisual", {
       value: Object.freeze({
@@ -161,13 +220,14 @@ function buildBridgeScript(token: string, initialState?: unknown): string {
           try { return JSON.parse(JSON.stringify(INITIAL_STATE)); } catch (_) { return null; }
         },
         resize: function () {
-          requestAnimationFrame(measure);
+          scheduleMeasure();
         }
       }),
       writable: false,
       configurable: false
     });
   } catch (_) {}
+
   window.addEventListener("error", function (ev) {
     try {
       window.parent.postMessage({
@@ -177,20 +237,45 @@ function buildBridgeScript(token: string, initialState?: unknown): string {
       }, "*");
     } catch (_) {}
   });
+  window.addEventListener("unhandledrejection", function (ev) {
+    try {
+      var reason = ev && ev.reason ? (ev.reason.message || String(ev.reason)) : "Unhandled promise rejection";
+      window.parent.postMessage({
+        type: "nexus-visual-error",
+        token: TOKEN,
+        message: reason
+      }, "*");
+    } catch (_) {}
+  });
+
   if (typeof ResizeObserver !== "undefined") {
-    var ro = new ResizeObserver(function () { requestAnimationFrame(measure); });
+    var ro = new ResizeObserver(function () { scheduleMeasure(); });
     if (document.documentElement) ro.observe(document.documentElement);
     if (document.body) ro.observe(document.body);
   }
+  if (typeof MutationObserver !== "undefined" && document.body) {
+    var mo = new MutationObserver(function () { scheduleMeasure(); });
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+  }
+  window.addEventListener("resize", scheduleMeasure);
+  document.addEventListener("click", scheduleMeasure, true);
+  document.addEventListener("input", scheduleMeasure, true);
+  document.addEventListener("change", scheduleMeasure, true);
   window.addEventListener("load", function () {
-    measure();
+    scheduleMeasure();
     setTimeout(measure, 60);
     setTimeout(measure, 250);
+    setTimeout(measure, 700);
   });
   if (document.readyState === "complete" || document.readyState === "interactive") {
-    requestAnimationFrame(measure);
+    scheduleMeasure();
+    setTimeout(measure, 60);
+    setTimeout(measure, 250);
   } else {
-    document.addEventListener("DOMContentLoaded", function () { requestAnimationFrame(measure); });
+    document.addEventListener("DOMContentLoaded", function () {
+      scheduleMeasure();
+      setTimeout(measure, 60);
+    });
   }
 })();
 </script>`;
@@ -208,6 +293,7 @@ export function buildVisualSrcDoc(source: string, opts: BuildVisualSrcDocOptions
   const cleaned = stripAuthorCsp(source || "");
   const cspMeta = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${STRICT_CSP}">`;
   const themeStyle = buildThemeStyle(Boolean(opts.isLight));
+  const layoutGuardStyle = buildLayoutGuardStyle(opts.fullscreen);
   const bridge = buildBridgeScript(opts.token, opts.initialState);
   const headInject = `${cspMeta}\n${themeStyle}`;
 
@@ -217,6 +303,7 @@ export function buildVisualSrcDoc(source: string, opts: BuildVisualSrcDocOptions
 <html>
 <head>
 ${headInject}
+${layoutGuardStyle}
 </head>
 <body>
 ${cleaned}
@@ -234,6 +321,14 @@ ${bridge}
     doc = doc.replace(/<html(?:\s[^>]*)?>/i, (m) => `${m}\n<head>\n${headInject}\n</head>`);
   } else {
     doc = `<head>\n${headInject}\n</head>\n${doc}`;
+  }
+
+  // Inject layout guard at the end of <head> (after author <style> blocks) so
+  // viewport-height traps like min-height: 100vh / justify-content: center are neutralized.
+  if (/<\/head>/i.test(doc)) {
+    doc = doc.replace(/<\/head>/i, `${layoutGuardStyle}\n</head>`);
+  } else {
+    doc = `${layoutGuardStyle}\n${doc}`;
   }
 
   if (/<\/body>/i.test(doc)) {

@@ -13,7 +13,7 @@ import { ATTACHMENT_ACCEPT, isImageAttachment, formatAttachmentSize } from "../u
 import { insertAtCursor } from "../utils/textarea.js";
 import { useAutosizeTextarea } from "../state/useComposer.js";
 import { ChatShell } from "../components/chat/ChatShell.js";
-import type { ChatItem, ProviderConfig, ProviderDefinition, ChatAttachment, SkillInfo, AgentUsage, AgentContextUsageSnapshot, ArtifactItem, SessionRecord, HomeToolMode } from "../types.js";
+import type { ChatItem, ProviderConfig, ProviderDefinition, ChatAttachment, SkillInfo, AgentUsage, AgentContextUsageSnapshot, ArtifactItem, SessionRecord, HomeToolMode, SupervisorConfig } from "../types.js";
 import type { HomeMemoryStructureView } from "../state/useHomeController.js";
 import { SlidingPlanDrawer, extractLatestPlan } from "../components/chat/SlidingPlanDrawer.js";
 import { HomeArtifactsPanel } from "../components/home/HomeArtifactsPanel.js";
@@ -84,6 +84,9 @@ export interface HomeViewProps {
   activeSession?: SessionRecord | null;
   onRemoveHomeFact?: (category: string, fact: string) => void;
   onClearSessionMemory?: () => void;
+  supervisorConfig?: SupervisorConfig;
+  onUpdateSupervisorConfig?: (patch: Partial<SupervisorConfig>) => void;
+  onOpenSupervisorSettings?: () => void;
 }
 
 const HOME_TOOL_MODES: Array<{ id: Exclude<HomeToolMode, "auto">; label: string; icon: ReactNode; placeholder: string }> = [
@@ -170,6 +173,9 @@ export function HomeView({
   activeSession = null,
   onRemoveHomeFact,
   onClearSessionMemory,
+  supervisorConfig,
+  onUpdateSupervisorConfig,
+  onOpenSupervisorSettings,
 }: HomeViewProps) {
   const api = window.nexus;
   const messagesViewportRef = useRef<HTMLDivElement>(null);
@@ -1268,6 +1274,9 @@ export function HomeView({
                   sessionUsage={sessionUsage}
                   contextUsage={contextUsage}
                   activeSessionId={activeSessionId}
+                  supervisorConfig={supervisorConfig}
+                  onUpdateSupervisorConfig={onUpdateSupervisorConfig}
+                  onOpenSupervisorSettings={onOpenSupervisorSettings}
                 />
               </div>
 

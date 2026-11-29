@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, TriangleAlert } from "lucide-react";
 import { Modal } from "../common/Modal.js";
+import { useSandboxedVisualUrl } from "../../hooks/useSandboxedVisualUrl.js";
 
 /**
  * Sandboxed host for a plugin UI file.
@@ -140,6 +141,7 @@ export function PluginUiModal({
     const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">`;
     return `${cspMeta}${BRIDGE_SHIM}${html}`;
   }, [html]);
+  const frameSource = useSandboxedVisualUrl(srcDoc);
 
   return (
     <Modal title={title} subtitle={`Plugin UI · ${pluginId}${slot ? ` · ${slot}` : ""}`} onClose={onClose} wide>
@@ -154,12 +156,13 @@ export function PluginUiModal({
           <Loader2 size={14} className="spin" /> Loading plugin UI…
         </div>
       )}
-      {!error && srcDoc !== undefined && (
+      {!error && (frameSource.src || frameSource.srcDoc) && (
         <iframe
           ref={frameRef}
           title={title}
           sandbox="allow-scripts"
-          srcDoc={srcDoc}
+          src={frameSource.src}
+          srcDoc={frameSource.srcDoc}
           style={{ width: "100%", height: "min(62vh, 560px)", border: "0", borderRadius: "0 0 8px 8px", background: "#0b0f16" }}
         />
       )}

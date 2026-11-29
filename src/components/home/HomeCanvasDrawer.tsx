@@ -28,6 +28,7 @@ import { RichMarkdown } from "../common/RichMarkdown.js";
 import { sanitizeHtml } from "../../utils/sanitizeHtml.js";
 import { fixPptxRenderedSlide } from "../../utils/pptx-preview.js";
 import { renderSpreadsheetToSheets } from "../../utils/spreadsheetPreview.js";
+import { useSandboxedVisualUrl } from "../../hooks/useSandboxedVisualUrl.js";
 import { getStoredThemeId, isThemeLight } from "../../state/theme.js";
 import type { ArtifactVersionManifest } from "../../types.js";
 
@@ -202,6 +203,11 @@ export function HomeCanvasDrawer({
   const [refineInput, setRefineInput] = useState("");
   const [copied, setCopied] = useState(false);
   const [isLight, setIsLight] = useState(() => isThemeLight(getStoredThemeId()));
+  const htmlPreviewDoc =
+    kind === "html" && draftText
+      ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">${draftText}`
+      : undefined;
+  const htmlFrameSource = useSandboxedVisualUrl(status === "ready" && tab === "preview" ? htmlPreviewDoc : undefined);
 
   // Version history + side-by-side Diff state
   const [versionManifest, setVersionManifest] = useState<ArtifactVersionManifest | null>(null);
@@ -821,9 +827,10 @@ export function HomeCanvasDrawer({
         {status === "ready" && tab === "preview" && (
           <div ref={previewWrapRef} onMouseUp={handlePreviewSelection} onKeyUp={handlePreviewSelection} style={{ width: "100%", height: "100%" }}>
             {kind === "markdown" && <RichMarkdown source={draftText} className="md file-preview-md" />}
-            {kind === "html" && (
+            {kind === "html" && (htmlFrameSource.src || htmlFrameSource.srcDoc) && (
               <iframe
-                srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">${draftText}`}
+                src={htmlFrameSource.src}
+                srcDoc={htmlFrameSource.srcDoc}
                 title={fileName}
                 sandbox="allow-scripts"
                 className="canvas-preview-frame"

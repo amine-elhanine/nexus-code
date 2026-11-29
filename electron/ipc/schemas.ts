@@ -69,6 +69,7 @@ export const ProviderModelsAddSchema = z.tuple([
   IdString,
   z.array(NonEmptyString).min(1).max(200),
   z.record(z.string(), z.array(NonEmptyString)).optional(),
+  z.boolean().optional(),
 ]);
 
 export const ProviderModelsUpdateSchema = z.tuple([
@@ -78,6 +79,7 @@ export const ProviderModelsUpdateSchema = z.tuple([
     newName: z.string().max(200).optional(),
     endpoint: z.enum(["", "chat", "responses", "messages"]).optional(),
     efforts: z.array(NonEmptyString).max(20).optional(),
+    supervisor: z.boolean().optional(),
   }),
 ]);
 
@@ -286,6 +288,11 @@ export const AppSettingsSaveSchema = z.object({
   browserHeadless: z.boolean().optional(),
   editPolicy: z.enum(["auto", "ask"]).optional(),
   homeLayoutVisuals: z.enum(["auto", "rich", "simple"]).optional(),
+  supervisorEnabled: z.boolean().optional(),
+  supervisorProviderId: z.string().max(120).optional(),
+  supervisorModel: z.string().max(200).optional(),
+  supervisorEffort: z.string().max(40).optional(),
+  supervisorTrigger: z.enum(["adaptive", "always"]).optional(),
   notebookRerankEnabled: z.boolean().optional(),
   notebookRerankProviderId: IdString.optional(),
   notebookRerankModel: NonEmptyString.optional(),
@@ -422,3 +429,6 @@ export const SelfImproveLessonDeleteSchema = z.object({
 export const SelfImproveSkillPromoteSchema = z.object({
   skillPath: z.string().min(1).max(2_048),
 }).strict();
+
+export const VisualRegisterSchema = z.string().min(1).max(512_000);
+export const VisualUnregisterSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);

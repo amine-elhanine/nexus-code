@@ -55,6 +55,7 @@ export function ProviderManager({
 
   // Model add bar
   const [modelInput, setModelInput] = useState("");
+  const [addAsSupervisor, setAddAsSupervisor] = useState(false);
 
   const api = window.nexus;
   const selected = pane.kind === "detail" ? providers.find((p) => p.id === pane.providerId) : undefined;
@@ -81,6 +82,7 @@ export function ProviderManager({
     setLabelDraft(provider.label);
     setKeyInput("");
     setModelInput("");
+    setAddAsSupervisor(false);
     setNote("");
     setError("");
   }
@@ -154,11 +156,15 @@ export function ProviderManager({
     if (!items.length) return;
     try {
       setNote(`Adding ${items.join(", ")} and discovering reasoning efforts…`);
-      const updated = await api.addProviderModels(selected.id, items);
+      const updated = await api.addProviderModels(selected.id, items, undefined, addAsSupervisor);
       applyProvider(updated);
+      const markedAsSup = addAsSupervisor;
       setModelInput("");
+      setAddAsSupervisor(false);
       setError("");
-      setNote(`Added ${items.length} model${items.length === 1 ? "" : "s"}. Reasoning efforts automatically discovered and saved.`);
+      setNote(
+        `Added ${items.length} model${items.length === 1 ? "" : "s"}${markedAsSup ? " (checked as Supervisor)" : ""}. Reasoning efforts automatically discovered and saved.`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to add the model.");
     }
@@ -229,6 +235,17 @@ export function ProviderManager({
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to set model reasoning efforts.");
+    }
+  }
+
+  async function setModelSupervisor(model: string, supervisor: boolean) {
+    if (!selected) return;
+    try {
+      const updated = await api.updateProviderModel(selected.id, model, { supervisor });
+      applyProvider(updated);
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to update Supervisor eligibility for this model.");
     }
   }
 
@@ -503,6 +520,24 @@ export function ProviderManager({
                         </button>
                       )}
                     </div>
+                    {(() => {
+                      const isSup = (selected.supervisorModels || []).includes(model);
+                      return (
+                        <button
+                          type="button"
+                          role="checkbox"
+                          aria-checked={isSup}
+                          className={`model-sup-toggle-btn${isSup ? " checked" : ""}`}
+                          onClick={() => void setModelSupervisor(model, !isSup)}
+                          title="Include this model in the Supervisor (Orchestrator) model selector"
+                        >
+                          <span className="sup-check-box" aria-hidden="true">
+                            {isSup && <Check size={9} strokeWidth={3} />}
+                          </span>
+                          <span>Supervisor</span>
+                        </button>
+                      );
+                    })()}
                     <button type="button" onClick={() => void removeModel(model)} title="Remove model">
                       <X size={13} />
                     </button>
@@ -526,6 +561,22 @@ export function ProviderManager({
                 <Plus size={13} /> Add
               </button>
             </div>
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={addAsSupervisor}
+              className={`model-sup-add-btn${addAsSupervisor ? " checked" : ""}`}
+              onClick={() => setAddAsSupervisor((v) => !v)}
+              title="Only models checked as Supervisor models appear in the Supervisor selector"
+            >
+              <span className="sup-check-box" aria-hidden="true">
+                {addAsSupervisor && <Check size={10} strokeWidth={3} />}
+              </span>
+              <span className="model-sup-add-text">
+                <strong>Add to Supervisor models</strong>
+                <small>Make added model(s) selectable in Orchestrator mode</small>
+              </span>
+            </button>
             <div className="provider-fetch">
               <button className="secondary" disabled={fetching} onClick={() => void fetchModels()}>
                 {fetching ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />} Fetch models from endpoint

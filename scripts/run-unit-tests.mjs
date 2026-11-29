@@ -121,6 +121,7 @@ const UNIT_TESTS = [
   "test/audit-fixes.test.mjs",
   "test/intelligent-ui.test.mjs",
   "test/home-session-artifacts.test.mjs",
+  "test/supervisor-orchestrator.test.mjs",
 ];
 
 console.log(`Running ${UNIT_TESTS.length} unit tests...\n`);

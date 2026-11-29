@@ -1050,6 +1050,28 @@ html[data-theme="daylight"] {
   box-shadow: 0 0 12px var(--nexus-glow) !important;
 }
 
+.settings-side-btn.active::before {
+  display: none !important;
+}
+
+.settings-side-btn-icon {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 22px !important;
+  height: 22px !important;
+  padding: 0 !important;
+  line-height: 0 !important;
+  border-radius: 6px !important;
+  flex: none !important;
+}
+
+.settings-side-btn-icon svg {
+  display: block !important;
+  flex-shrink: 0 !important;
+  margin: 0 !important;
+}
+
 .settings-side-badge {
   margin-left: auto !important;
   font-size: 10px !important;
@@ -1436,4 +1458,205 @@ html[data-theme="daylight"] {
 .nb-save-note-btn:hover {
   background: var(--surface-2) !important;
   color: var(--text-primary) !important;
+}
+
+/* ── 9. PROVIDER SUPERVISOR CHECKBOXES & SHORTCUTS PAGE ────────────────────── */
+.model-row-item button.model-sup-toggle-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  width: auto !important;
+  height: 24px !important;
+  padding: 0 8px !important;
+  border-radius: 6px !important;
+  background: var(--bg, #0d1117) !important;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14)) !important;
+  color: var(--text-secondary, #94a3b8) !important;
+  font-size: 11px !important;
+  font-weight: 500 !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+  flex: none !important;
+  transition: all 0.14s ease !important;
+}
+
+.model-row-item button.model-sup-toggle-btn:hover {
+  background: var(--surface-2, rgba(255, 255, 255, 0.06)) !important;
+  border-color: var(--accent, var(--nexus-green, #34d399)) !important;
+  color: var(--text-primary, #f0f4fc) !important;
+}
+
+.model-row-item button.model-sup-toggle-btn.checked {
+  background: var(--accent-soft, rgba(52, 211, 153, 0.14)) !important;
+  border-color: var(--accent, var(--nexus-green, #34d399)) !important;
+  color: var(--text-primary, #f0f4fc) !important;
+}
+
+.sup-check-box {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 14px !important;
+  height: 14px !important;
+  border-radius: 4px !important;
+  border: 1.5px solid var(--border-strong, rgba(255, 255, 255, 0.25)) !important;
+  background: var(--bg, #0d1117) !important;
+  color: var(--bg, #0d1117) !important;
+  flex: none !important;
+  transition: all 0.14s ease !important;
+}
+
+.model-sup-toggle-btn.checked .sup-check-box,
+.model-sup-add-btn.checked .sup-check-box {
+  background: var(--accent, var(--nexus-green, #34d399)) !important;
+  border-color: var(--accent, var(--nexus-green, #34d399)) !important;
+  color: #081014 !important;
+}
+
+button.model-sup-add-btn {
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  width: 100% !important;
+  margin-top: 8px !important;
+  padding: 9px 11px !important;
+  border-radius: 8px !important;
+  background: var(--surface-1, rgba(255, 255, 255, 0.03)) !important;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1)) !important;
+  color: var(--text-primary, #f0f4fc) !important;
+  text-align: left !important;
+  cursor: pointer !important;
+  transition: all 0.14s ease !important;
+}
+
+button.model-sup-add-btn:hover {
+  background: var(--surface-2, rgba(255, 255, 255, 0.06)) !important;
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.2)) !important;
+}
+
+button.model-sup-add-btn.checked {
+  background: var(--accent-soft, rgba(52, 211, 153, 0.12)) !important;
+  border-color: var(--accent, var(--nexus-green, #34d399)) !important;
+}
+
+.model-sup-add-text {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 2px !important;
+  min-width: 0 !important;
+}
+
+.model-sup-add-text strong {
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  color: var(--text-primary, #f0f4fc) !important;
+  line-height: 1.2 !important;
+}
+
+.model-sup-add-text small {
+  font-size: 10.5px !important;
+  color: var(--text-secondary, #94a3b8) !important;
+  line-height: 1.3 !important;
+}
+
+/* Shortcuts Page Redesign */
+.shortcuts-groups {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 16px !important;
+}
+
+.shortcuts-group {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 6px !important;
+}
+
+.shortcuts-group-title {
+  font-size: 10px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.08em !important;
+  text-transform: uppercase !important;
+  color: var(--text-tertiary, #7b8ea3) !important;
+  padding: 0 4px !important;
+}
+
+.setting-card.shortcuts-card {
+  padding: 4px !important;
+}
+
+.shortcuts-grid {
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+.shortcut-row {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 16px !important;
+  padding: 10px 12px !important;
+  border-radius: 9px !important;
+  transition: background 0.12s ease !important;
+}
+
+.shortcut-row + .shortcut-row {
+  border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.06)) !important;
+  border-top-left-radius: 0 !important;
+  border-top-right-radius: 0 !important;
+}
+
+.shortcut-row:hover {
+  background: var(--surface-2, rgba(255, 255, 255, 0.04)) !important;
+}
+
+.shortcut-row-info {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 2px !important;
+  min-width: 0 !important;
+}
+
+.shortcut-row-info strong {
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  color: var(--text-primary, #f0f4fc) !important;
+  line-height: 1.3 !important;
+}
+
+.shortcut-row-info small {
+  font-size: 11px !important;
+  color: var(--text-secondary, #94a3b8) !important;
+  line-height: 1.35 !important;
+}
+
+.shortcut-keys {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  flex: none !important;
+}
+
+.shortcut-plus {
+  font-size: 10.5px !important;
+  color: var(--text-tertiary, #7b8ea3) !important;
+  font-weight: 600 !important;
+}
+
+kbd.shortcut-kbd {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  min-width: 24px !important;
+  height: 24px !important;
+  padding: 0 7px !important;
+  border-radius: 6px !important;
+  background: var(--bg, #0d1117) !important;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16)) !important;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.35) !important;
+  color: var(--text-primary, #f0f4fc) !important;
+  font-family: "DM Mono", monospace !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  line-height: 1 !important;
 }

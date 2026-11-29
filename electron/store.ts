@@ -30,7 +30,7 @@ export function setElectronShimForTesting(shim: ElectronShim | null) {
 
 import type { SubagentItem } from "./subagent-service.js";
 
-export type ProviderConfig = { id: string; label: string; provider: string; apiKey: string; baseUrl?: string; models: string[]; modelEndpoints?: Partial<Record<string, ChatEndpointKind>>; modelEfforts?: Partial<Record<string, string[]>>; modelContextWindows?: Partial<Record<string, number>>; modelMaxOutputs?: Partial<Record<string, number>>; /** Disabled connections stay configured but disappear from the session model pickers. */ enabled?: boolean; /** Set when the stored key could not be read on this machine (ciphertext undecryptable or OS credential store missing). Never persisted. */ keyNeedsReentry?: boolean; /** Why the stored key could not be read: "cross-machine" (encrypted on another machine/profile) or "vault-unavailable" (no OS credential store here). Never persisted. */ keyNeedsReentryReason?: "cross-machine" | "vault-unavailable" };
+export type ProviderConfig = { id: string; label: string; provider: string; apiKey: string; baseUrl?: string; models: string[]; supervisorModels?: string[]; modelEndpoints?: Partial<Record<string, ChatEndpointKind>>; modelEfforts?: Partial<Record<string, string[]>>; modelContextWindows?: Partial<Record<string, number>>; modelMaxOutputs?: Partial<Record<string, number>>; /** Disabled connections stay configured but disappear from the session model pickers. */ enabled?: boolean; /** Set when the stored key could not be read on this machine (ciphertext undecryptable or OS credential store missing). Never persisted. */ keyNeedsReentry?: boolean; /** Why the stored key could not be read: "cross-machine" (encrypted on another machine/profile) or "vault-unavailable" (no OS credential store here). Never persisted. */ keyNeedsReentryReason?: "cross-machine" | "vault-unavailable" };
 // Wire protocol a model speaks. Providers default to chat completions,
 // except Anthropic-native which defaults to messages. A per-model entry
 // overrides the default — e.g. gateways like OpenCode Zen serve different
@@ -47,6 +47,7 @@ export type HooksConfig = { enabled: boolean };
 export type RulesConfig = { enabled: boolean };
 export type SearchBackend = "auto" | "tavily" | "brave" | "exa" | "searxng" | "ddg";
 export type HomeLayoutVisuals = "auto" | "rich" | "simple";
+export type SupervisorTrigger = "adaptive" | "always";
 
 export type AppSettings = {
   browserHeadless?: boolean;
@@ -54,6 +55,12 @@ export type AppSettings = {
   editPolicy?: "auto" | "ask";
   /** Home Intelligent UI layout preference: "auto" (adaptive), "rich" (interactive UI first), or "simple" (plain prose). */
   homeLayoutVisuals?: HomeLayoutVisuals;
+  /** Supervisor (Orchestrator) mode settings for pairing a stronger planner/reviewer with a faster worker model. */
+  supervisorEnabled?: boolean;
+  supervisorProviderId?: string;
+  supervisorModel?: string;
+  supervisorEffort?: string;
+  supervisorTrigger?: SupervisorTrigger;
   /** Web search backend for the web_search tool. "auto" = first configured API key, else DDG. */
   searchBackend?: SearchBackend;
   /** OS-level command sandbox for agent shell runs. "auto" = macOS sandbox-exec / Linux bwrap when available; Windows degrades to env scoping. */
@@ -1098,6 +1105,7 @@ export async function createProviderConnection(input: { provider: string; label:
     apiKey: (input.apiKey || "").trim(),
     baseUrl: input.baseUrl?.trim() || undefined,
     models: [],
+    supervisorModels: [],
     modelEndpoints: {},
     enabled: true,
   };
@@ -1144,7 +1152,8 @@ export async function addProviderModels(
   models: string[],
   efforts?: Record<string, string[]>,
   contextWindows?: Record<string, number>,
-  maxOutputs?: Record<string, number>
+  maxOutputs?: Record<string, number>,
+  asSupervisor?: boolean
 ): Promise<ProviderConfig> {
   const state = await ensureLoaded();
   const provider = requireProvider(state, providerId);
@@ -1152,6 +1161,9 @@ export async function addProviderModels(
   if (!cleaned.length && (!efforts || !Object.keys(efforts).length)) throw new Error("No model names given.");
   if (cleaned.length) {
     provider.models = Array.from(new Set([...(provider.models || []), ...cleaned]));
+    if (asSupervisor === true) {
+      provider.supervisorModels = Array.from(new Set([...(provider.supervisorModels || []), ...cleaned]));
+    }
   }
   if (efforts && Object.keys(efforts).length) {
     provider.modelEfforts = { ...(provider.modelEfforts || {}), ...efforts };
@@ -1175,6 +1187,7 @@ export async function updateProviderModel(
     efforts?: string[];
     contextWindow?: number;
     maxOutput?: number;
+    supervisor?: boolean;
   }
 ): Promise<ProviderConfig> {
   const state = await ensureLoaded();
@@ -1186,10 +1199,12 @@ export async function updateProviderModel(
   const efforts = { ...(provider.modelEfforts || {}) };
   const contextWindows = { ...(provider.modelContextWindows || {}) };
   const maxOutputs = { ...(provider.modelMaxOutputs || {}) };
+  let supervisorModels = [...(provider.supervisorModels || [])];
   const newName = patch.newName?.trim();
   if (newName && newName !== oldName) {
     if (newName && list.includes(newName)) throw new Error(`Model "${newName}" already exists.`);
     provider.models = list.map((m) => (m === oldName ? newName : m));
+    supervisorModels = supervisorModels.map((m) => (m === oldName ? newName : m));
     // Carry a per-model path override, efforts and context across renames.
     if (endpoints[oldName]) {
       endpoints[newName] = endpoints[oldName];
@@ -1225,10 +1240,18 @@ export async function updateProviderModel(
     if (patch.maxOutput > 0) maxOutputs[target] = patch.maxOutput;
     else delete maxOutputs[target];
   }
+  if (patch.supervisor === true) {
+    supervisorModels = Array.from(new Set([...supervisorModels, target]));
+  } else if (patch.supervisor === false) {
+    supervisorModels = supervisorModels.filter((m) => m !== target);
+  }
   provider.modelEndpoints = endpoints;
   provider.modelEfforts = efforts;
   provider.modelContextWindows = contextWindows;
   provider.modelMaxOutputs = maxOutputs;
+  if (provider.supervisorModels !== undefined || patch.supervisor !== undefined) {
+    provider.supervisorModels = Array.from(new Set(supervisorModels));
+  }
   await persist();
   return provider;
 }
@@ -1238,6 +1261,9 @@ export async function removeProviderModel(providerId: string, model: string): Pr
   const provider = requireProvider(state, providerId);
   const name = model.trim();
   provider.models = (provider.models || []).filter((m) => m !== name);
+  if (provider.supervisorModels) {
+    provider.supervisorModels = provider.supervisorModels.filter((m) => m !== name);
+  }
   if (provider.modelEndpoints) {
     const endpoints = { ...provider.modelEndpoints };
     delete endpoints[name];

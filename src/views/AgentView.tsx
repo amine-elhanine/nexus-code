@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState, useCallback, type Keyboard
 import { createPortal } from "react-dom";
 import {
   Sparkles, GitBranch, RotateCcw, Check, FileCode2,
-  Paperclip, FileText, Plus, Square, ArrowUp, ShieldCheck, ChevronDown, X,
+  Paperclip, FileText, Plus, Square, ArrowUp, ShieldCheck, ChevronDown, ChevronRight, X,
   Bug, Code2, CheckCircle2, Compass, MessageSquare, Zap, Flame, Terminal, Cpu, Brain,
   Search, Settings
 } from "lucide-react";
@@ -15,7 +15,7 @@ import { insertAtCursor } from "../utils/textarea.js";
 import { useAutosizeTextarea } from "../state/useComposer.js";
 import { ChatShell } from "../components/chat/ChatShell.js";
 import { formatCost } from "../types.js";
-import type { ChatItem, FileEntry, ProviderConfig, ProviderDefinition, AgentUsage, AgentContextUsageSnapshot, ArtifactItem, ChatAttachment, SkillInfo, WorkspaceDiffFile } from "../types.js";
+import type { ChatItem, FileEntry, ProviderConfig, ProviderDefinition, AgentUsage, AgentContextUsageSnapshot, ArtifactItem, ChatAttachment, SkillInfo, WorkspaceDiffFile, SupervisorConfig } from "../types.js";
 import { SlidingPlanDrawer, extractLatestPlan } from "../components/chat/SlidingPlanDrawer.js";
 import { resolveModelEfforts, formatEffortLabel, resolveModelContextWindow, resolveModelMaxOutput, formatContextWindow, formatTokenCount, computeCompactionThreshold } from "../utils/modelEfforts.js";
 
@@ -407,6 +407,18 @@ export function ModelContextLine({
                   : "$0.00"}
               </span>
             </div>
+
+            {Boolean(sessionUsage?.supervisorTokens && sessionUsage.supervisorTokens > 0) && (
+              <div
+                className="ctx-stat-card"
+                title={`Supervisor orchestrator model: ${sessionUsage?.supervisorModel || "configured"}`}
+              >
+                <span className="ctx-stat-label">Supervisor ({sessionUsage?.supervisorModel || "Orch"})</span>
+                <span className="ctx-stat-val">
+                  {formatTokenCount(sessionUsage?.supervisorTokens || 0)} · {sessionUsage?.supervisorCost != null ? formatCost(sessionUsage.supervisorCost) : "—"}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="ctx-actions">
@@ -440,6 +452,13 @@ export function ModelContextLine({
   );
 }
 
+function shortenModelLabel(model: string): string {
+  const clean = (model || "").trim();
+  if (!clean) return "Select model";
+  const tail = clean.includes("/") ? clean.split("/").pop()! : clean;
+  return tail.length > 20 ? `${tail.slice(0, 18)}…` : tail;
+}
+
 export function ModelSelect({
   selectedProviderId,
   selectedModel,
@@ -452,6 +471,9 @@ export function ModelSelect({
   sessionUsage,
   contextUsage,
   activeSessionId,
+  supervisorConfig,
+  onUpdateSupervisorConfig,
+  onOpenSupervisorSettings,
 }: {
   selectedProviderId: string;
   selectedModel: string;
@@ -464,6 +486,9 @@ export function ModelSelect({
   sessionUsage?: AgentUsage | null;
   contextUsage?: AgentContextUsageSnapshot | null;
   activeSessionId?: string;
+  supervisorConfig?: SupervisorConfig;
+  onUpdateSupervisorConfig?: (patch: Partial<SupervisorConfig>) => void;
+  onOpenSupervisorSettings?: () => void;
 }) {
   const provider = providers.find((item) => item.id === selectedProviderId);
   const def = definitions.find((d) => d.id === (provider?.provider || selectedProviderId));
@@ -471,7 +496,7 @@ export function ModelSelect({
 
   const [discoveredEfforts, setDiscoveredEfforts] = useState<string[] | null>(null);
   const [isModelOpen, setIsModelOpen] = useState(false);
-  const [isEffortOpen, setIsEffortOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<"model" | "orchestrator">("model");
   const [modelSearch, setModelSearch] = useState("");
   const [modelMenuPos, setModelMenuPos] = useState<{
     left: number;
@@ -479,18 +504,36 @@ export function ModelSelect({
     bottom?: number;
     placement: "above" | "below";
   } | null>(null);
-  const [effortMenuPos, setEffortMenuPos] = useState<{
+  const [hoveredModel, setHoveredModel] = useState<{
+    target: "model" | "orchestrator";
+    providerId: string;
+    model: string;
+    efforts: string[];
+    top: number;
     left: number;
-    top?: number;
-    bottom?: number;
-    placement: "above" | "below";
   } | null>(null);
 
   const modelBtnRef = useRef<HTMLButtonElement | null>(null);
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
-  const effortBtnRef = useRef<HTMLButtonElement | null>(null);
-  const effortMenuRef = useRef<HTMLDivElement | null>(null);
+  const hoverSubmenuRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const submenuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cancelSubmenuClose = useCallback(() => {
+    if (submenuCloseTimerRef.current) {
+      clearTimeout(submenuCloseTimerRef.current);
+      submenuCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleSubmenuClose = useCallback(() => {
+    cancelSubmenuClose();
+    submenuCloseTimerRef.current = setTimeout(() => {
+      setHoveredModel(null);
+    }, 160);
+  }, [cancelSubmenuClose]);
+
+  useEffect(() => () => cancelSubmenuClose(), [cancelSubmenuClose]);
 
   const updateModelMenuPos = useCallback(() => {
     if (!modelBtnRef.current) return;
@@ -515,42 +558,23 @@ export function ModelSelect({
     }
   }, []);
 
-  const updateEffortMenuPos = useCallback(() => {
-    if (!effortBtnRef.current) return;
-    const rect = effortBtnRef.current.getBoundingClientRect();
-    const menuWidth = 180;
-    let left = rect.left;
-    left = Math.max(12, Math.min(window.innerWidth - menuWidth - 12, left));
-
-    const spaceAbove = rect.top;
-    if (spaceAbove >= 220) {
-      setEffortMenuPos({
-        left,
-        bottom: Math.max(8, window.innerHeight - rect.top + 6),
-        placement: "above",
-      });
-    } else {
-      setEffortMenuPos({
-        left,
-        top: Math.max(8, rect.bottom + 6),
-        placement: "below",
-      });
-    }
-  }, []);
-
-  // Click outside & Escape for model menu
+  // Click outside & Escape for model/orchestrator menu and hover effort submenu
   useEffect(() => {
-    if (!isModelOpen) return;
+    if (!isModelOpen) {
+      cancelSubmenuClose();
+      setHoveredModel(null);
+      return;
+    }
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (
-        modelMenuRef.current &&
-        !modelMenuRef.current.contains(target) &&
-        modelBtnRef.current &&
-        !modelBtnRef.current.contains(target)
+        (modelMenuRef.current && modelMenuRef.current.contains(target)) ||
+        (hoverSubmenuRef.current && hoverSubmenuRef.current.contains(target)) ||
+        (modelBtnRef.current && modelBtnRef.current.contains(target))
       ) {
-        setIsModelOpen(false);
+        return;
       }
+      setIsModelOpen(false);
     };
     const handleKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -559,6 +583,7 @@ export function ModelSelect({
     };
     const handleResizeOrScroll = () => {
       updateModelMenuPos();
+      setHoveredModel(null);
     };
     window.addEventListener("pointerdown", handlePointerDown);
     window.addEventListener("keydown", handleKeyDown);
@@ -570,41 +595,7 @@ export function ModelSelect({
       window.removeEventListener("scroll", handleResizeOrScroll, true);
       window.removeEventListener("resize", handleResizeOrScroll);
     };
-  }, [isModelOpen, updateModelMenuPos]);
-
-  // Click outside & Escape for effort menu
-  useEffect(() => {
-    if (!isEffortOpen) return;
-    const handlePointerDown = (e: PointerEvent) => {
-      const target = e.target as Node;
-      if (
-        effortMenuRef.current &&
-        !effortMenuRef.current.contains(target) &&
-        effortBtnRef.current &&
-        !effortBtnRef.current.contains(target)
-      ) {
-        setIsEffortOpen(false);
-      }
-    };
-    const handleKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setIsEffortOpen(false);
-      }
-    };
-    const handleResizeOrScroll = () => {
-      updateEffortMenuPos();
-    };
-    window.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("scroll", handleResizeOrScroll, true);
-    window.addEventListener("resize", handleResizeOrScroll);
-    return () => {
-      window.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("scroll", handleResizeOrScroll, true);
-      window.removeEventListener("resize", handleResizeOrScroll);
-    };
-  }, [isEffortOpen, updateEffortMenuPos]);
+  }, [isModelOpen, updateModelMenuPos, cancelSubmenuClose]);
 
   // Background auto-discover efforts for selected model if not cached yet
   useEffect(() => {
@@ -624,19 +615,11 @@ export function ModelSelect({
   }, [selectedProviderId, selectedModel, provider?.id, modelExists]);
 
   const supportedEfforts = resolveModelEfforts(selectedProviderId, selectedModel, provider, def);
-
-  // Display detected efforts only when the model actually supports reasoning effort
   const displayEfforts = useMemo(() => {
     if (supportedEfforts.length > 0) return supportedEfforts;
     if (discoveredEfforts && discoveredEfforts.length > 0) return discoveredEfforts;
     return [];
   }, [supportedEfforts, discoveredEfforts]);
-
-  useEffect(() => {
-    if (displayEfforts.length === 0 && isEffortOpen) {
-      setIsEffortOpen(false);
-    }
-  }, [displayEfforts.length, isEffortOpen]);
 
   const hasSelectedModel = Boolean(selectedModel);
 
@@ -644,23 +627,86 @@ export function ModelSelect({
     return providers.reduce((sum, p) => sum + (p.enabled !== false ? p.models.length : 0), 0);
   }, [providers]);
 
-  const filteredProviders = useMemo(() => {
+  const supervisorProviders = useMemo(
+    () =>
+      (providers || [])
+        .filter((p) => p.enabled !== false)
+        .map((p) => {
+          const allowed = new Set(p.supervisorModels || []);
+          return { ...p, models: (p.models || []).filter((m) => allowed.has(m)) };
+        })
+        .filter((p) => p.models.length > 0),
+    [providers]
+  );
+
+  const totalSupervisorModels = useMemo(
+    () => supervisorProviders.reduce((sum, p) => sum + p.models.length, 0),
+    [supervisorProviders]
+  );
+
+  const isSupervisorConfigured = Boolean(
+    supervisorConfig?.enabled &&
+      supervisorConfig.providerId &&
+      supervisorConfig.model &&
+      supervisorProviders.some((p) => p.id === supervisorConfig.providerId && p.models.includes(supervisorConfig.model))
+  );
+
+  const filterList = useCallback((source: ProviderConfig[]) => {
     const q = modelSearch.trim().toLowerCase();
-    const enabled = providers.filter((p) => p.enabled !== false);
+    const enabled = source.filter((p) => p.enabled !== false);
     if (!q) return enabled;
     return enabled
       .map((p) => {
         const matchesProvider = p.label.toLowerCase().includes(q);
-        const matchingModels = p.models.filter(
-          (m) => matchesProvider || m.toLowerCase().includes(q)
-        );
-        return {
-          ...p,
-          models: matchingModels,
-        };
+        const matchingModels = p.models.filter((m) => matchesProvider || m.toLowerCase().includes(q));
+        return { ...p, models: matchingModels };
       })
       .filter((p) => p.models.length > 0);
-  }, [providers, modelSearch]);
+  }, [modelSearch]);
+
+  const filteredProviders = useMemo(() => filterList(providers), [filterList, providers]);
+  const filteredSupervisorProviders = useMemo(() => filterList(supervisorProviders), [filterList, supervisorProviders]);
+
+  const openEffortSubmenuForRow = useCallback((
+    e: React.MouseEvent<HTMLButtonElement>,
+    target: "model" | "orchestrator",
+    prov: ProviderConfig,
+    m: string,
+    efforts: string[]
+  ) => {
+    cancelSubmenuClose();
+    if (!efforts.length) {
+      setHoveredModel(null);
+      return;
+    }
+    const rowRect = e.currentTarget.getBoundingClientRect();
+    const menuRect = modelMenuRef.current?.getBoundingClientRect() ?? rowRect;
+    const submenuWidth = 172;
+    const estHeight = Math.min(260, 36 + (efforts.length + 1) * 30);
+    const fitsRight = menuRect.right + submenuWidth + 12 <= window.innerWidth;
+    const left = fitsRight ? menuRect.right + 4 : Math.max(8, menuRect.left - submenuWidth - 4);
+    const top = Math.max(8, Math.min(window.innerHeight - estHeight - 8, rowRect.top - 4));
+    setHoveredModel({
+      target,
+      providerId: prov.id,
+      model: m,
+      efforts,
+      top,
+      left,
+    });
+  }, [cancelSubmenuClose]);
+
+  const effortsForModelItem = useCallback((item: ProviderConfig, m: string) => {
+    const itemDef = definitions.find((d) => d.id === item.provider);
+    const resolved = resolveModelEfforts(item.provider, m, item, itemDef);
+    if (resolved.length > 0) return resolved;
+    if (item.id === selectedProviderId && m === selectedModel && discoveredEfforts?.length) {
+      return discoveredEfforts;
+    }
+    return [];
+  }, [definitions, selectedProviderId, selectedModel, discoveredEfforts]);
+
+  const showOrchestratorTab = Boolean(supervisorConfig && onUpdateSupervisorConfig);
 
   return (
     <div className="model-select-wrapper">
@@ -671,15 +717,22 @@ export function ModelSelect({
         onClick={() => {
           if (!isModelOpen) {
             updateModelMenuPos();
-            setIsEffortOpen(false);
             setModelSearch("");
+            setHoveredModel(null);
+            setActiveTab("model");
             setIsModelOpen(true);
             setTimeout(() => searchInputRef.current?.focus(), 60);
           } else {
             setIsModelOpen(false);
           }
         }}
-        title={selectedModel ? `Model: ${selectedModel}` : "Select model"}
+        title={
+          selectedModel
+            ? isSupervisorConfigured
+              ? `Model: ${selectedModel}${selectedEffort ? ` (${formatEffortLabel(selectedEffort)})` : ""} · Orchestrator: ${supervisorConfig!.model}`
+              : `Model: ${selectedModel}${selectedEffort ? ` (${formatEffortLabel(selectedEffort)})` : ""}`
+            : "Select model"
+        }
         aria-haspopup="dialog"
         aria-expanded={isModelOpen}
       >
@@ -687,7 +740,15 @@ export function ModelSelect({
         <span className="model-select-text">
           {selectedModel || (providers.length ? "Select model…" : "Configure provider…")}
         </span>
-        <ChevronDown size={11} className={`model-select-chevron${isModelOpen ? " open" : ""}`} />
+        {hasSelectedModel && selectedEffort && displayEfforts.length > 0 && (
+          <span className="model-select-effort-pill">{formatEffortLabel(selectedEffort)}</span>
+        )}
+        {isSupervisorConfigured && supervisorConfig && (
+          <span className="model-select-sup-pill" title={`Orchestrator: ${supervisorConfig.model} (${supervisorConfig.trigger})`}>
+            <Brain size={10} />
+            <span>{shortenModelLabel(supervisorConfig.model)}</span>
+          </span>
+        )}
       </button>
 
       {isModelOpen && modelMenuPos && typeof document !== "undefined" && createPortal(
@@ -702,68 +763,244 @@ export function ModelSelect({
             zIndex: 99999,
           }}
           role="dialog"
-          aria-label="Select Model"
+          aria-label="Select Model or Orchestrator"
         >
-          {totalModelsCount > 4 && (
-            <div className="model-menu-search-box">
-              <Search size={12} className="model-search-icon" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                className="model-search-input"
-                placeholder="Search models…"
-                value={modelSearch}
-                onChange={(e) => setModelSearch(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    setIsModelOpen(false);
-                  }
+          {showOrchestratorTab && (
+            <div className="model-menu-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "model"}
+                className={`model-menu-tab${activeTab === "model" ? " active" : ""}`}
+                onClick={() => {
+                  setActiveTab("model");
+                  setModelSearch("");
+                  setHoveredModel(null);
                 }}
-              />
-              {modelSearch && (
-                <button
-                  type="button"
-                  className="model-search-clear"
-                  onClick={() => setModelSearch("")}
-                  title="Clear search"
-                >
-                  <X size={10} />
-                </button>
-              )}
+              >
+                <Cpu size={11} />
+                <span>Model</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "orchestrator"}
+                className={`model-menu-tab${activeTab === "orchestrator" ? " active" : ""}`}
+                onClick={() => {
+                  setActiveTab("orchestrator");
+                  setModelSearch("");
+                  setHoveredModel(null);
+                }}
+              >
+                <Brain size={11} />
+                <span>Orchestrator</span>
+                {isSupervisorConfigured && <span className="model-tab-dot" />}
+              </button>
             </div>
           )}
 
-          <div className="model-menu-list">
-            {filteredProviders.length === 0 ? (
-              <div className="model-menu-empty">No matching models found</div>
-            ) : (
-              filteredProviders.map((item) => (
-                <div key={item.id} className="model-menu-group">
-                  <div className="model-menu-group-header">
-                    <span>{item.label}</span>
-                  </div>
-                  {item.models.map((m) => {
-                    const isSelected = item.id === selectedProviderId && m === selectedModel;
-                    return (
-                      <button
-                        key={`${item.id}-${m}`}
-                        type="button"
-                        className={`model-menu-item${isSelected ? " selected" : ""}`}
-                        onClick={() => {
-                          switchModel(item.id, m);
-                          setIsModelOpen(false);
-                        }}
-                        title={m}
-                      >
-                        <span className="model-item-name">{m}</span>
-                        {isSelected && <Check size={12} className="model-item-check" />}
-                      </button>
-                    );
-                  })}
+          {activeTab === "model" ? (
+            <>
+              {totalModelsCount > 4 && (
+                <div className="model-menu-search-box">
+                  <Search size={12} className="model-search-icon" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    className="model-search-input"
+                    placeholder="Search models…"
+                    value={modelSearch}
+                    onChange={(e) => setModelSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        setIsModelOpen(false);
+                      }
+                    }}
+                  />
+                  {modelSearch && (
+                    <button
+                      type="button"
+                      className="model-search-clear"
+                      onClick={() => setModelSearch("")}
+                      title="Clear search"
+                    >
+                      <X size={10} />
+                    </button>
+                  )}
                 </div>
-              ))
-            )}
-          </div>
+              )}
+
+              <div className="model-menu-list">
+                {filteredProviders.length === 0 ? (
+                  <div className="model-menu-empty">No matching models found</div>
+                ) : (
+                  filteredProviders.map((item) => (
+                    <div key={item.id} className="model-menu-group">
+                      <div className="model-menu-group-header">
+                        <span>{item.label}</span>
+                      </div>
+                      {item.models.map((m) => {
+                        const isSelected = item.id === selectedProviderId && m === selectedModel;
+                        const itemEfforts = effortsForModelItem(item, m);
+                        return (
+                          <button
+                            key={`${item.id}-${m}`}
+                            type="button"
+                            className={`model-menu-item${isSelected ? " selected" : ""}`}
+                            onMouseEnter={(e) => openEffortSubmenuForRow(e, "model", item, m, itemEfforts)}
+                            onMouseLeave={scheduleSubmenuClose}
+                            onClick={() => {
+                              switchModel(item.id, m);
+                              setIsModelOpen(false);
+                            }}
+                            title={itemEfforts.length ? `${m} — hover for reasoning effort` : m}
+                          >
+                            <span className="model-item-name">{m}</span>
+                            <span className="model-item-right">
+                              {isSelected && selectedEffort && itemEfforts.length > 0 && (
+                                <span className="model-item-effort-tag">{formatEffortLabel(selectedEffort)}</span>
+                              )}
+                              {isSelected && <Check size={12} className="model-item-check" />}
+                              {itemEfforts.length > 0 && <ChevronRight size={11} className="model-item-submenu-arrow" />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          ) : (
+            supervisorConfig && onUpdateSupervisorConfig && (
+              <>
+                <div className="supervisor-popover-head">
+                  <div className="supervisor-popover-title">
+                    <Brain size={13} />
+                    <div>
+                      <strong>Orchestrator</strong>
+                      <small>Smarter planner &amp; reviewer</small>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`supervisor-enable-btn${supervisorConfig.enabled ? " on" : ""}`}
+                    onClick={() => {
+                      if (!supervisorConfig.enabled && !isSupervisorConfigured && supervisorProviders[0]) {
+                        onUpdateSupervisorConfig({
+                          enabled: true,
+                          providerId: supervisorProviders[0].id,
+                          model: supervisorProviders[0].models[0] || "",
+                        });
+                      } else {
+                        onUpdateSupervisorConfig({ enabled: !supervisorConfig.enabled });
+                      }
+                    }}
+                  >
+                    {supervisorConfig.enabled ? "On" : "Off"}
+                  </button>
+                </div>
+
+                <div className="supervisor-trigger-row">
+                  <span>Run on</span>
+                  <div className="seg seg-inline" role="group" aria-label="Supervisor trigger">
+                    <button
+                      type="button"
+                      className={supervisorConfig.trigger === "adaptive" ? "active" : ""}
+                      onClick={() => onUpdateSupervisorConfig({ trigger: "adaptive" })}
+                      title="Activate automatically on Code tasks and multi-step / deliverable Home tasks"
+                    >
+                      Adaptive
+                    </button>
+                    <button
+                      type="button"
+                      className={supervisorConfig.trigger === "always" ? "active" : ""}
+                      onClick={() => onUpdateSupervisorConfig({ trigger: "always" })}
+                      title="Plan and review every non-Plan run"
+                    >
+                      Always
+                    </button>
+                  </div>
+                </div>
+
+                {totalSupervisorModels > 4 && (
+                  <div className="model-menu-search-box">
+                    <Search size={12} className="model-search-icon" />
+                    <input
+                      ref={searchInputRef}
+                      type="text"
+                      className="model-search-input"
+                      placeholder="Search orchestrator model…"
+                      value={modelSearch}
+                      onChange={(e) => setModelSearch(e.target.value)}
+                    />
+                    {modelSearch && (
+                      <button type="button" className="model-search-clear" onClick={() => setModelSearch("")} title="Clear search">
+                        <X size={10} />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div className="model-menu-list">
+                  {filteredSupervisorProviders.length === 0 ? (
+                    <div className="model-menu-empty" style={{ padding: "12px", lineHeight: 1.45 }}>
+                      {supervisorProviders.length === 0 ? (
+                        <>
+                          <div>No models checked for Orchestrator yet.</div>
+                          <div style={{ marginTop: 4, fontSize: "10.5px", opacity: 0.8 }}>
+                            Open Providers and check &ldquo;Add to Supervisor models&rdquo; or &ldquo;Sup&rdquo; next to a model.
+                          </div>
+                        </>
+                      ) : (
+                        "No matching orchestrator models"
+                      )}
+                    </div>
+                  ) : (
+                    filteredSupervisorProviders.map((item) => (
+                      <div key={item.id} className="model-menu-group">
+                        <div className="model-menu-group-header">
+                          <span>{item.label}</span>
+                        </div>
+                        {item.models.map((m) => {
+                          const isSelected = item.id === supervisorConfig.providerId && m === supervisorConfig.model;
+                          const itemEfforts = effortsForModelItem(item, m);
+                          return (
+                            <button
+                              key={`${item.id}-${m}`}
+                              type="button"
+                              className={`model-menu-item${isSelected ? " selected" : ""}`}
+                              onMouseEnter={(e) => openEffortSubmenuForRow(e, "orchestrator", item, m, itemEfforts)}
+                              onMouseLeave={scheduleSubmenuClose}
+                              onClick={() => {
+                                onUpdateSupervisorConfig({
+                                  enabled: true,
+                                  providerId: item.id,
+                                  model: m,
+                                  effort: "",
+                                });
+                                setIsModelOpen(false);
+                              }}
+                              title={itemEfforts.length ? `${m} — hover for reasoning effort` : m}
+                            >
+                              <span className="model-item-name">{m}</span>
+                              <span className="model-item-right">
+                                {isSelected && supervisorConfig.effort && itemEfforts.length > 0 && (
+                                  <span className="model-item-effort-tag">{formatEffortLabel(supervisorConfig.effort)}</span>
+                                )}
+                                {isSelected && <Check size={12} className="model-item-check" />}
+                                {itemEfforts.length > 0 && <ChevronRight size={11} className="model-item-submenu-arrow" />}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )
+          )}
 
           <div className="model-menu-footer">
             <button
@@ -775,95 +1012,103 @@ export function ModelSelect({
               }}
             >
               <Settings size={12} />
-              <span>Configure Providers…</span>
+              <span>{activeTab === "orchestrator" ? "Manage Supervisor Models…" : "Configure Providers…"}</span>
             </button>
+            {activeTab === "orchestrator" && onOpenSupervisorSettings && (
+              <button
+                type="button"
+                className="model-menu-action-btn"
+                onClick={() => {
+                  setIsModelOpen(false);
+                  onOpenSupervisorSettings();
+                }}
+              >
+                <Brain size={12} />
+                <span>Orchestrator Settings…</span>
+              </button>
+            )}
           </div>
         </div>,
         document.body
       )}
 
-      {hasSelectedModel && displayEfforts.length > 0 && (
-        <>
-          <button
-            ref={effortBtnRef}
-            type="button"
-            className={`effort-select${isEffortOpen ? " active" : ""}`}
-            onClick={() => {
-              if (!isEffortOpen) {
-                updateEffortMenuPos();
+      {isModelOpen && hoveredModel && typeof document !== "undefined" && createPortal(
+        <div
+          ref={hoverSubmenuRef}
+          className="model-effort-submenu"
+          style={{
+            top: `${hoveredModel.top}px`,
+            left: `${hoveredModel.left}px`,
+          }}
+          onMouseEnter={cancelSubmenuClose}
+          onMouseLeave={scheduleSubmenuClose}
+          role="dialog"
+          aria-label="Reasoning Effort"
+        >
+          <div className="effort-menu-header">
+            <span>Reasoning Effort</span>
+          </div>
+          <div className="effort-menu-list">
+            {(() => {
+              const currentEffort =
+                hoveredModel.target === "model"
+                  ? hoveredModel.providerId === selectedProviderId && hoveredModel.model === selectedModel
+                    ? selectedEffort || ""
+                    : undefined
+                  : hoveredModel.providerId === supervisorConfig?.providerId && hoveredModel.model === supervisorConfig?.model
+                    ? supervisorConfig?.effort || ""
+                    : undefined;
+              const applyEffort = (eff: string) => {
+                if (hoveredModel.target === "model") {
+                  if (hoveredModel.providerId === selectedProviderId && hoveredModel.model === selectedModel && switchEffort) {
+                    switchEffort(eff);
+                  } else {
+                    switchModel(hoveredModel.providerId, hoveredModel.model, eff);
+                  }
+                } else {
+                  onUpdateSupervisorConfig?.({
+                    enabled: true,
+                    providerId: hoveredModel.providerId,
+                    model: hoveredModel.model,
+                    effort: eff,
+                  });
+                }
+                setHoveredModel(null);
                 setIsModelOpen(false);
-                setIsEffortOpen(true);
-              } else {
-                setIsEffortOpen(false);
-              }
-            }}
-            title={`Reasoning effort for ${selectedModel}`}
-            aria-haspopup="dialog"
-            aria-expanded={isEffortOpen}
-          >
-            <span className="effort-badge">EFFORT</span>
-            <span className="effort-select-text">{formatEffortLabel(selectedEffort || "auto")}</span>
-            <ChevronDown size={11} className={`effort-select-chevron${isEffortOpen ? " open" : ""}`} />
-          </button>
-
-          {isEffortOpen && effortMenuPos && typeof document !== "undefined" && createPortal(
-            <div
-              ref={effortMenuRef}
-              className={`effort-menu-popover placement-${effortMenuPos.placement}`}
-              style={{
-                position: "fixed",
-                left: `${effortMenuPos.left}px`,
-                top: effortMenuPos.top !== undefined ? `${effortMenuPos.top}px` : undefined,
-                bottom: effortMenuPos.bottom !== undefined ? `${effortMenuPos.bottom}px` : undefined,
-                zIndex: 99999,
-              }}
-              role="dialog"
-              aria-label="Reasoning Effort"
-            >
-              <div className="effort-menu-header">
-                <span>Reasoning Effort</span>
-              </div>
-
-              <div className="effort-menu-list">
-                <button
-                  type="button"
-                  className={`effort-menu-item${!selectedEffort ? " selected" : ""}`}
-                  onClick={() => {
-                    if (switchEffort) switchEffort("");
-                    else switchModel(selectedProviderId, selectedModel, "");
-                    setIsEffortOpen(false);
-                  }}
-                >
-                  <div className="effort-item-text">
-                    <span className="effort-item-name">Auto</span>
-                    <span className="effort-item-badge">Default</span>
-                  </div>
-                  {!selectedEffort && <Check size={12} className="effort-item-check" />}
-                </button>
-
-                {displayEfforts.map((eff) => {
-                  const isSelected = selectedEffort?.toLowerCase() === eff.toLowerCase();
-                  return (
-                    <button
-                      key={eff}
-                      type="button"
-                      className={`effort-menu-item${isSelected ? " selected" : ""}`}
-                      onClick={() => {
-                        if (switchEffort) switchEffort(eff);
-                        else switchModel(selectedProviderId, selectedModel, eff);
-                        setIsEffortOpen(false);
-                      }}
-                    >
-                      <span className="effort-item-name">{formatEffortLabel(eff)}</span>
-                      {isSelected && <Check size={12} className="effort-item-check" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>,
-            document.body
-          )}
-        </>
+              };
+              return (
+                <>
+                  <button
+                    type="button"
+                    className={`effort-menu-item${currentEffort === "" ? " selected" : ""}`}
+                    onClick={() => applyEffort("")}
+                  >
+                    <div className="effort-item-text">
+                      <span className="effort-item-name">Auto</span>
+                      <span className="effort-item-badge">Default</span>
+                    </div>
+                    {currentEffort === "" && <Check size={12} className="effort-item-check" />}
+                  </button>
+                  {hoveredModel.efforts.map((eff) => {
+                    const isSelected = Boolean(currentEffort && currentEffort.toLowerCase() === eff.toLowerCase());
+                    return (
+                      <button
+                        key={eff}
+                        type="button"
+                        className={`effort-menu-item${isSelected ? " selected" : ""}`}
+                        onClick={() => applyEffort(eff)}
+                      >
+                        <span className="effort-item-name">{formatEffortLabel(eff)}</span>
+                        {isSelected && <Check size={12} className="effort-item-check" />}
+                      </button>
+                    );
+                  })}
+                </>
+              );
+            })()}
+          </div>
+        </div>,
+        document.body
       )}
 
       {hasSelectedModel && (
@@ -945,6 +1190,9 @@ export function AgentView({
   onOpenExtensions,
   tasksCount,
   goalsCount,
+  supervisorConfig,
+  onUpdateSupervisorConfig,
+  onOpenSupervisorSettings,
 }: {
   hasProject: boolean;
   activeFile: string;
@@ -1009,6 +1257,9 @@ export function AgentView({
   onOpenExtensions?: () => void;
   tasksCount?: number;
   goalsCount?: number;
+  supervisorConfig?: SupervisorConfig;
+  onUpdateSupervisorConfig?: (patch: Partial<SupervisorConfig>) => void;
+  onOpenSupervisorSettings?: () => void;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
@@ -1745,6 +1996,9 @@ export function AgentView({
                 sessionUsage={sessionUsage}
                 contextUsage={contextUsage}
                 activeSessionId={activeSessionId}
+                supervisorConfig={supervisorConfig}
+                onUpdateSupervisorConfig={onUpdateSupervisorConfig}
+                onOpenSupervisorSettings={onOpenSupervisorSettings}
               />
             </div>
             <div className="code-composer-send-group">

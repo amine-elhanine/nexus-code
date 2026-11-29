@@ -126,7 +126,9 @@ Grammar: 2-6 inputs (slider min max def [step n] | number def [min a] [max b] | 
 /** Compact sandboxed HTML/CSS/JS visual explainer grammar. */
 export const COMPACT_HTML_VISUAL_GRAMMAR = `Interactive \`\`\`visual fence (for custom animations, simulations, step-by-step algorithm/SVG/Canvas explainers):
 - Self-contained HTML + <style> + <script> ONLY (NO external CDNs, <script src>, <link>, or fetch()).
-- Start with <!-- title: Short Title -->; use theme CSS vars (--bg, --panel, --surface, --text, --muted, --border, --accent); responsive width: 100%, height ~220-560px.
+- Start with <!-- title: Short Title -->; use theme CSS vars (--bg, --panel, --surface, --text, --muted, --border, --accent).
+- Adaptive sizing rules: size to content height naturally (NEVER set 100vh/height:100% or overflow:hidden on html/body); use width: 100% and responsive SVG/canvas scaling so every control fits cleanly without scrolling.
+- Initialize scripts immediately at the bottom of <body> (do NOT rely only on window.onload), attach addEventListener cleanly, and call window.nexusVisual?.resize?.() after dynamic toggles if needed.
 - Interactive bridge available: \`window.nexusVisual.ask("follow-up")\`, \`window.nexusVisual.saveState(obj)\`, and \`window.nexusVisual.getState()\`.`;
 
 export type IntelligentUiIntents = {
