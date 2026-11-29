@@ -76,8 +76,8 @@ export function registerProviderRoutes(_ctx: MainIpcContext): void {
     assertPayload(ProviderSetEnabledSchema, [providerId, enabled], "provider:setEnabled");
     return maskProviders([await setProviderEnabled(providerId, enabled)])[0];
   });
-  ipcMain.handle("provider:models:add", async (_event, providerId: string, models: string[], efforts?: Record<string, string[]>) => {
-    assertPayload(ProviderModelsAddSchema, [providerId, models, efforts], "provider:models:add");
+  ipcMain.handle("provider:models:add", async (_event, providerId: string, models: string[], efforts?: Record<string, string[]>, asSupervisor?: boolean) => {
+    assertPayload(ProviderModelsAddSchema, [providerId, models, efforts, asSupervisor], "provider:models:add");
     const rawProviders = await listProviders();
     const stored = rawProviders.find((p) => p.id === providerId);
     const resolvedEfforts: Record<string, string[]> = { ...(efforts || {}) };
@@ -106,9 +106,9 @@ export function registerProviderRoutes(_ctx: MainIpcContext): void {
         }
       }
     }
-    return maskProviders([await addProviderModels(providerId, models, resolvedEfforts, resolvedContexts, resolvedMaxOutputs)])[0];
+    return maskProviders([await addProviderModels(providerId, models, resolvedEfforts, resolvedContexts, resolvedMaxOutputs, asSupervisor)])[0];
   });
-  ipcMain.handle("provider:models:update", async (_event, providerId: string, model: string, patch: { newName?: string; endpoint?: "" | ChatEndpointKind; efforts?: string[] }) => {
+  ipcMain.handle("provider:models:update", async (_event, providerId: string, model: string, patch: { newName?: string; endpoint?: "" | ChatEndpointKind; efforts?: string[]; supervisor?: boolean }) => {
     assertPayload(ProviderModelsUpdateSchema, [providerId, model, patch], "provider:models:update");
     if (patch.newName && !patch.efforts) {
       const rawProviders = await listProviders();

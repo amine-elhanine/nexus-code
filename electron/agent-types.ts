@@ -61,7 +61,40 @@ export type RunProfile = {
   /** Memory regime (home: shared cross-chat memory; project: per-project memory). */
   memory: "home" | "project";
 };
-export type AgentUsage = { inputTokens: number; outputTokens: number; totalTokens: number; estimatedCost: number | null; /** Prompt-cache totals for the run (provider-reported when available). */ cacheReadTokens?: number; cacheCreationTokens?: number };
+export type AgentUsage = {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  estimatedCost: number | null;
+  /** Prompt-cache totals for the run (provider-reported when available). */
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  /** Combined supervisor tokens + estimated cost when Supervisor Mode ran. */
+  supervisorTokens?: number;
+  supervisorCost?: number | null;
+  supervisorModel?: string;
+};
+
+export type SupervisorTrigger = "adaptive" | "always";
+
+export type SupervisorRunConfig = {
+  enabled: boolean;
+  provider: {
+    id: string;
+    label: string;
+    provider: string;
+    apiKey: string;
+    baseUrl?: string;
+    models: string[];
+    modelEndpoints?: Partial<Record<string, "chat" | "responses" | "messages">>;
+    modelEfforts?: Partial<Record<string, string[]>>;
+    modelContextWindows?: Partial<Record<string, number>>;
+    modelMaxOutputs?: Partial<Record<string, number>>;
+  };
+  modelName: string;
+  effort?: string;
+  trigger: SupervisorTrigger;
+};
 export type AgentContextBreakdownEntry = { label: string; tokens: number };
 export type AgentContextSnapshot = { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean; breakdown?: AgentContextBreakdownEntry[]; /** Run-cumulative exact input + cache-hit tokens for the hover-card cache rate. */ cacheInputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number };
 export type AgentEvent = {

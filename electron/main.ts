@@ -23,6 +23,7 @@ import { shutdownMcp } from "./agentcore/mcp.js";
 import { ensureHomeDir } from "./home-service.js";
 import { attachmentFileName } from "./attachment-utils.js";
 import { ensureBuiltinToolCatalog } from "./agent/builtin-tool-catalog.js";
+import { handleVisualProtocolRequest } from "./visual-sandbox.js";
 import type { AgentEvent, AgentSettings } from "./agent-service.js";
 import type { MainIpcContext } from "./ipc/context.js";
 import { registerWindowRoutes } from "./ipc/window-routes.js";
@@ -41,7 +42,8 @@ import { registerBrowserRoutes } from "./ipc/browser-routes.js";
 import { registerAgentRoutes } from "./ipc/agent-routes.js";
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: "nexus-attachment", privileges: { standard: true, secure: true, supportFetchAPI: true } }
+  { scheme: "nexus-attachment", privileges: { standard: true, secure: true, supportFetchAPI: true } },
+  { scheme: "nexus-visual", privileges: { standard: true, secure: true, supportFetchAPI: false } },
 ]);
 
 // Prevent ERR_HTTP2_PROTOCOL_ERROR across webviews for sites with broken HTTP/2 framing/LiteSpeed/Cloudflare
@@ -265,6 +267,8 @@ app.whenReady().then(async () => {
       callback({ responseHeaders });
     });
   }
+
+  protocol.handle("nexus-visual", (request) => handleVisualProtocolRequest(request));
 
   protocol.handle("nexus-attachment", async (request) => {
     try {

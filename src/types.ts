@@ -1,5 +1,24 @@
 export type PlanItem = { content: string; status: "pending" | "in_progress" | "completed" };
-export type AgentUsage = { inputTokens: number; outputTokens: number; totalTokens: number; estimatedCost: number | null; /** Prompt-cache totals for the run (provider-reported when available). */ cacheReadTokens?: number; cacheCreationTokens?: number };
+export type SupervisorTrigger = "adaptive" | "always";
+export type SupervisorConfig = {
+  enabled: boolean;
+  providerId: string;
+  model: string;
+  effort?: string;
+  trigger: SupervisorTrigger;
+};
+export type AgentUsage = {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  estimatedCost: number | null;
+  /** Prompt-cache totals for the run (provider-reported when available). */
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  supervisorTokens?: number;
+  supervisorCost?: number | null;
+  supervisorModel?: string;
+};
 export type AgentContextBreakdownEntry = { label: string; tokens: number };
 export type AgentContextSnapshot = { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean; breakdown?: AgentContextBreakdownEntry[]; /** Run-cumulative exact input + cache-hit tokens for the hover-card cache rate. */ cacheInputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number };
 /** Renderer-facing context meter snapshot: the last persisted AgentContextSnapshot
@@ -15,7 +34,7 @@ export type ArtifactStatus = "draft" | "pending_approval" | "approved" | "comple
 export type ArtifactItem = { id: string; sessionId: string; name: string; filename: string; path: string; content: string; status: ArtifactStatus; userFacing: boolean; requestFeedback: boolean; createdAt: string; updatedAt: string };
 export type AgentEvent = { type: "status" | "tool" | "token" | "assistant" | "plan" | "error" | "usage" | "context" | "subagent" | "artifact" | "thinking" | "stream-reset"; sessionId: string; text: string; timestamp: string; items?: PlanItem[]; usage?: AgentUsage; context?: AgentContextSnapshot; subagent?: SubagentItem; artifact?: ArtifactItem; detail?: string };
 export type ProviderDefinition = { id: string; label: string; packageName: string; envKey: string; defaultBaseUrl?: string; models: string[]; modelEfforts?: Record<string, string[]> };
-export type ProviderConfig = { id: string; label: string; provider: string; apiKey: string; baseUrl?: string; models: string[]; modelEndpoints?: Partial<Record<string, ChatEndpointKind>>; modelEfforts?: Partial<Record<string, string[]>>; modelContextWindows?: Partial<Record<string, number>>; modelMaxOutputs?: Partial<Record<string, number>>; /** Disabled connections stay configured but disappear from the session model pickers. */ enabled?: boolean; keyNeedsReentry?: boolean; keyNeedsReentryReason?: "cross-machine" | "vault-unavailable" };
+export type ProviderConfig = { id: string; label: string; provider: string; apiKey: string; baseUrl?: string; models: string[]; supervisorModels?: string[]; modelEndpoints?: Partial<Record<string, ChatEndpointKind>>; modelEfforts?: Partial<Record<string, string[]>>; modelContextWindows?: Partial<Record<string, number>>; modelMaxOutputs?: Partial<Record<string, number>>; /** Disabled connections stay configured but disappear from the session model pickers. */ enabled?: boolean; keyNeedsReentry?: boolean; keyNeedsReentryReason?: "cross-machine" | "vault-unavailable" };
 export type ChatEndpointKind = "chat" | "responses" | "messages";
 export type HomeToolMode = "auto" | "search" | "research" | "canvas" | "image" | "data";
 export type SessionBranchVariant = { id: string; createdAt: string; messages: SessionRecord["messages"] };

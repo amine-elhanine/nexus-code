@@ -41,7 +41,7 @@ import { MemoryView } from "./views/MemoryView.js";
 import { useAppController, sortSessionsByUpdatedAt } from "./state/useAppController.js";
 import { getStoredThemeId, isThemeLight } from "./state/theme.js";
 import { getSessionUsage, getSessionContextUsage, fileIcon } from "./utils/format.js";
-import type { ChatAttachment, SessionRecord, UpdaterState, FileEntry } from "./types.js";
+import type { ChatAttachment, SessionRecord, UpdaterState, FileEntry, SupervisorConfig } from "./types.js";
 
 function groupHomeSessions(sessions: SessionRecord[]): Array<{ label: string; sessions: SessionRecord[] }> {
   const now = new Date();
@@ -708,6 +708,38 @@ export function App() {
   // Electron Updater & System status
   const [updater, setUpdater] = useState<UpdaterState>({ status: "idle" });
   const [appVersion, setAppVersion] = useState("");
+  const [supervisorConfig, setSupervisorConfig] = useState<SupervisorConfig>({
+    enabled: false,
+    providerId: "",
+    model: "",
+    effort: "",
+    trigger: "adaptive",
+  });
+  const updateSupervisorConfig = useCallback((patch: Partial<SupervisorConfig>) => {
+    setSupervisorConfig((prev) => {
+      const next: SupervisorConfig = { ...prev, ...patch };
+      void (api as unknown as { saveAppSettings?: (v: unknown) => Promise<unknown> }).saveAppSettings?.({
+        supervisorEnabled: next.enabled,
+        supervisorProviderId: next.providerId,
+        supervisorModel: next.model,
+        supervisorEffort: next.effort || "",
+        supervisorTrigger: next.trigger,
+      }).catch(() => {});
+      return next;
+    });
+  }, [api]);
+  useEffect(() => {
+    void api.getAppSettings?.().then((s) => {
+      if (!s) return;
+      setSupervisorConfig({
+        enabled: Boolean(s.supervisorEnabled),
+        providerId: s.supervisorProviderId || "",
+        model: s.supervisorModel || "",
+        effort: s.supervisorEffort || "",
+        trigger: s.supervisorTrigger === "always" ? "always" : "adaptive",
+      });
+    }).catch(() => {});
+  }, [api]);
   const [approvalQueue, setApprovalQueue] = useState<Array<{ id: string; runId?: string; command: string; cwd: string; reason: string; approvalKey?: string }>>([]);
   const approvalRequest = approvalQueue[0] ?? null;
   const [userQuestion, setUserQuestion] = useState<{ id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> } | null>(null);
@@ -1382,6 +1414,9 @@ export function App() {
                   activeSession={home.activeSession}
                   onRemoveHomeFact={(category, fact) => void home.removeFact(category, fact)}
                   onClearSessionMemory={() => void home.clearSessionMemory()}
+                  supervisorConfig={supervisorConfig}
+                  onUpdateSupervisorConfig={updateSupervisorConfig}
+                  onOpenSupervisorSettings={() => openSettingsSection("appearance")}
                 />
               )}
 
@@ -1561,6 +1596,9 @@ export function App() {
                         onSteer={(msg?: string) => void steerSession(msg)}
                         isolateWorktree={isolateWorktree}
                         onToggleIsolateWorktree={setIsolateWorktree}
+                        supervisorConfig={supervisorConfig}
+                        onUpdateSupervisorConfig={updateSupervisorConfig}
+                        onOpenSupervisorSettings={() => openSettingsSection("appearance")}
                       />
                     </div>
                     {codeRightSidebarOpen && (
@@ -2527,6 +2565,8 @@ export function App() {
           providers={providers}
           providerDefinitions={providerDefinitions}
           onProvidersChange={handleProvidersChange}
+          supervisorConfig={supervisorConfig}
+          onUpdateSupervisorConfig={updateSupervisorConfig}
           onManageServices={() => {
             setShowSettings(false);
             setShowDaemonsModal(true);

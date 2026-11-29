@@ -7,6 +7,7 @@ import {
   type AppSettings, type ChatAttachment,
 } from "../store.js";
 import { cleanupHomeGeneratorScripts, ensureHomeDir, recordHomeRunFiles } from "../home-service.js";
+import { resolveSupervisorRunConfig } from "../agent/supervisor-orchestrator.js";
 import {
   runProjectAgent, RunCancelledError, isContinueRequest, getLastRunCheckpoint, loadLastRunCheckpoint,
   appendEntryLog, SESSION_MEMORY_ENTRY_CAP, SESSION_MEMORY_CHAR_CAP,
@@ -114,6 +115,7 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
       const appSettings = await getAppSettings().catch(() => ({}) as AppSettings);
       const editPolicy = appSettings.editPolicy === "ask" ? "ask" : "auto";
       const layoutVisuals = appSettings.homeLayoutVisuals || "auto";
+      const supervisor = resolveSupervisorRunConfig(appSettings, providers);
       const { backend } = await getAgentBackend(backendRecord, { readOnly: false, runId: sessionId, editPolicy });
       // Shared cross-chat memory (ChatGPT-style). Loaded fresh per run so
       // concurrent chats never clobber each other on save (re-read below).
@@ -166,6 +168,7 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
           mode: "auto",
           editPolicy,
           layoutVisuals,
+          supervisor,
           agentBackend: backend,
           resumeMessages: stored?.messages ?? null,
           resumePlanItems: stored?.planItems ?? lastPlan ?? null,

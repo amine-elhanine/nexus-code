@@ -104,6 +104,9 @@
 
 .settings-side-btn-icon {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
   color: var(--text-tertiary);
 }
 

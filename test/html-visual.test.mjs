@@ -13,6 +13,14 @@ import {
 const { responseHasVisualBlocks, hasChartFences, matchChartFences } = await import(
   "../dist-electron/agent/verify-home.js"
 );
+const {
+  VISUAL_SANDBOX_CSP,
+  VISUAL_SANDBOX_MAX_BYTES,
+  registerVisualDocument,
+  unregisterVisualDocument,
+  resolveVisualDocument,
+  handleVisualProtocolRequest,
+} = await import("../dist-electron/visual-sandbox.js");
 
 test("isVisualHtmlFence recognizes dedicated visual fences and leaves plain html as code", () => {
   assert.equal(isVisualHtmlFence("visual"), true);
@@ -26,6 +34,7 @@ test("isVisualHtmlFence recognizes dedicated visual fences and leaves plain html
 
 test("clampVisualHeight clamps to bounds and falls back on invalid values", () => {
   assert.equal(clampVisualHeight(400), 400);
+  assert.equal(clampVisualHeight(1100), 1100);
   assert.equal(clampVisualHeight(40), VISUAL_MIN_HEIGHT);
   assert.equal(clampVisualHeight(4000), VISUAL_MAX_HEIGHT);
   assert.equal(clampVisualHeight(NaN), VISUAL_DEFAULT_HEIGHT);
@@ -39,7 +48,7 @@ test("extractVisualTitle prefers <title>, then comment, then heading, then fallb
   assert.equal(extractVisualTitle("<div>plain</div>"), "Interactive visual");
 });
 
-test("buildVisualSrcDoc wraps fragments with strict CSP, theme vars, and token bridge", () => {
+test("buildVisualSrcDoc wraps fragments with strict CSP, theme vars, layout guard, and resize observer bridge", () => {
   const doc = buildVisualSrcDoc("<div id='app'>Hi</div><script>console.log(1)</script>", {
     token: "tok-123",
     isLight: false,
@@ -49,17 +58,51 @@ test("buildVisualSrcDoc wraps fragments with strict CSP, theme vars, and token b
   assert.match(doc, /default-src 'none'/);
   assert.match(doc, /connect-src 'none'/);
   assert.match(doc, /color-scheme:\s*dark/);
+  assert.match(doc, /id="nexus-visual-layout-guard"/);
+  assert.match(doc, /justify-content:\s*flex-start\s*!important/);
   assert.match(doc, /"tok-123"/);
   assert.match(doc, /nexus-visual-height/);
+  assert.match(doc, /MutationObserver/);
+  assert.match(doc, /unhandledrejection/);
 });
 
-test("buildVisualSrcDoc strips author CSP meta tags and injects strict CSP into full HTML docs", () => {
-  const malicious = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body><p>ok</p></body></html>`;
-  const doc = buildVisualSrcDoc(malicious, { token: "t2", isLight: true });
-  assert.equal(doc.includes("default-src *"), false);
-  assert.match(doc, /default-src 'none'/);
-  assert.match(doc, /color-scheme:\s*light/);
-  assert.match(doc, /"t2"/);
+test("buildVisualSrcDoc strips author CSP meta tags and injects layout guard cleanly into full HTML docs", () => {
+  const malicious = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"><style>body{min-height:100vh}</style></head><body><p>ok</p></body></html>`;
+  const embedded = buildVisualSrcDoc(malicious, { token: "t2", isLight: true });
+  assert.equal(embedded.includes("default-src *"), false);
+  assert.match(embedded, /default-src 'none'/);
+  assert.match(embedded, /color-scheme:\s*light/);
+  assert.match(embedded, /"t2"/);
+  // Layout guard appears after author <style> in embedded mode so !important rules neutralize 100vh traps.
+  assert.ok(embedded.indexOf("body{min-height:100vh}") < embedded.indexOf("id=\"nexus-visual-layout-guard\""));
+  assert.match(embedded, /min-height:\s*0\s*!important/);
+
+  const full = buildVisualSrcDoc(malicious, { token: "t3", isLight: false, fullscreen: true });
+  assert.equal(full.includes("min-height: 0 !important"), false);
+});
+
+test("visual-sandbox registers, serves with CSP headers, rejects traversal, and unregisters cleanly", async () => {
+  const html = "<!doctype html><html><body><button>Go</button></body></html>";
+  const reg = registerVisualDocument(html);
+  assert.match(reg.url, /^nexus-visual:\/\/sandbox\/[0-9a-f-]{36}\.html$/i);
+  assert.equal(resolveVisualDocument(reg.url), html);
+  assert.equal(resolveVisualDocument("nexus-visual://other/evil.html"), null);
+  assert.equal(resolveVisualDocument(`nexus-visual://sandbox/${reg.id}.js`), null);
+  assert.equal(resolveVisualDocument(`nexus-visual://sandbox/../${reg.id}.html`), null);
+
+  const okResp = handleVisualProtocolRequest(new Request(reg.url));
+  assert.equal(okResp.status, 200);
+  assert.equal(okResp.headers.get("content-type"), "text/html; charset=utf-8");
+  assert.equal(okResp.headers.get("content-security-policy"), VISUAL_SANDBOX_CSP);
+  assert.equal(await okResp.text(), html);
+
+  assert.equal(unregisterVisualDocument(reg.id), true);
+  assert.equal(resolveVisualDocument(reg.url), null);
+  const missResp = handleVisualProtocolRequest(new Request(reg.url));
+  assert.equal(missResp.status, 404);
+
+  assert.throws(() => registerVisualDocument(""), /exceeds allowed bounds/i);
+  assert.throws(() => registerVisualDocument("x".repeat(VISUAL_SANDBOX_MAX_BYTES + 1)), /exceeds allowed bounds/i);
 });
 
 test("verify-home recognizes ```visual, ```html-visual, ```interactive, and ```widget fences", () => {

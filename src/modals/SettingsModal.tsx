@@ -9,7 +9,8 @@ import { PluginMarketplace } from "../components/settings/PluginMarketplace.js";
 import { ProviderModelSelect } from "../components/settings/ProviderModelSelect.js";
 import { MemoryRow } from "../views/MemoryView.js";
 import { APP_THEMES, applyTheme, getStoredThemeId } from "../state/theme.js";
-import type { EmbeddingEndpointKind, EmbeddingProviderConfig, ProviderConfig, ProviderDefinition, UpdaterState } from "../types.js";
+import { resolveModelEfforts, formatEffortLabel } from "../utils/modelEfforts.js";
+import type { EmbeddingEndpointKind, EmbeddingProviderConfig, ProviderConfig, ProviderDefinition, SupervisorConfig, UpdaterState } from "../types.js";
 
 export type SettingsSection = "appearance" | "browser" | "providers" | "notebook" | "mcp" | "skills" | "plugins" | "rules" | "insights" | "services" | "updates" | "workspace" | "shortcuts" | "storage";
 
@@ -23,6 +24,8 @@ export function SettingsModal({
   providers,
   providerDefinitions,
   onProvidersChange,
+  supervisorConfig,
+  onUpdateSupervisorConfig,
   onManageServices,
   updater,
   appVersion,
@@ -40,6 +43,8 @@ export function SettingsModal({
   providers: ProviderConfig[];
   providerDefinitions: ProviderDefinition[];
   onProvidersChange: (providers: ProviderConfig[]) => void;
+  supervisorConfig?: SupervisorConfig;
+  onUpdateSupervisorConfig?: (patch: Partial<SupervisorConfig>) => void | Promise<void>;
   onManageServices: () => void;
   updater: UpdaterState;
   appVersion: string;
@@ -68,6 +73,13 @@ function normalizeSection(sec?: string): SettingsSection {
   const [themeNote, setThemeNote] = useState("");
   const [layoutVisuals, setLayoutVisuals] = useState<"auto" | "rich" | "simple">("auto");
   const [layoutVisualsNote, setLayoutVisualsNote] = useState("");
+  const [localSupervisor, setLocalSupervisor] = useState<SupervisorConfig>(
+    () => supervisorConfig ?? { enabled: false, providerId: "", model: "", effort: "", trigger: "adaptive" }
+  );
+  const [supervisorNote, setSupervisorNote] = useState("");
+  useEffect(() => {
+    if (supervisorConfig) setLocalSupervisor(supervisorConfig);
+  }, [supervisorConfig]);
   const [headless, setHeadless] = useState(true);
   const [editPolicy, setEditPolicy] = useState<"auto" | "ask">("auto");
   const [editPolicyNote, setEditPolicyNote] = useState("");
@@ -178,10 +190,19 @@ function normalizeSection(sec?: string): SettingsSection {
   }, []);
 
   useEffect(() => {
-    const typed = api as unknown as { getAppSettings?: () => Promise<{ notebookRerankEnabled?: boolean; notebookRerankProviderId?: string; notebookRerankModel?: string; notebookVisionEnabled?: boolean; notebookVisionProviderId?: string; notebookVisionModel?: string; theme?: string; editPolicy?: string; homeLayoutVisuals?: "auto" | "rich" | "simple" }> };
+    const typed = api as unknown as { getAppSettings?: () => Promise<{ notebookRerankEnabled?: boolean; notebookRerankProviderId?: string; notebookRerankModel?: string; notebookVisionEnabled?: boolean; notebookVisionProviderId?: string; notebookVisionModel?: string; theme?: string; editPolicy?: string; homeLayoutVisuals?: "auto" | "rich" | "simple"; supervisorEnabled?: boolean; supervisorProviderId?: string; supervisorModel?: string; supervisorEffort?: string; supervisorTrigger?: "adaptive" | "always" }> };
     typed.getAppSettings?.().then((value) => {
       setEditPolicy(value.editPolicy === "ask" ? "ask" : "auto");
       setLayoutVisuals(value.homeLayoutVisuals === "rich" || value.homeLayoutVisuals === "simple" ? value.homeLayoutVisuals : "auto");
+      if (!supervisorConfig) {
+        setLocalSupervisor({
+          enabled: Boolean(value.supervisorEnabled),
+          providerId: value.supervisorProviderId || "",
+          model: value.supervisorModel || "",
+          effort: value.supervisorEffort || "",
+          trigger: value.supervisorTrigger === "always" ? "always" : "adaptive",
+        });
+      }
       setRerankEnabled(Boolean(value.notebookRerankEnabled));
       setRerankProviderId(value.notebookRerankProviderId || "");
       setRerankModel(value.notebookRerankModel || "");
@@ -197,6 +218,29 @@ function normalizeSection(sec?: string): SettingsSection {
       applyTheme(getStoredThemeId());
     });
   }, []);
+
+  async function updateSupervisorSetting(patch: Partial<SupervisorConfig>) {
+    const next: SupervisorConfig = { ...localSupervisor, ...patch };
+    setLocalSupervisor(next);
+    setSupervisorNote("");
+    try {
+      if (onUpdateSupervisorConfig) {
+        await onUpdateSupervisorConfig(patch);
+      } else {
+        const typed = api as unknown as { saveAppSettings?: (value: unknown) => Promise<unknown> };
+        await typed.saveAppSettings?.({
+          supervisorEnabled: next.enabled,
+          supervisorProviderId: next.providerId,
+          supervisorModel: next.model,
+          supervisorEffort: next.effort || "",
+          supervisorTrigger: next.trigger,
+        });
+      }
+      setSupervisorNote("Supervisor Mode updated.");
+    } catch (error) {
+      setSupervisorNote(error instanceof Error ? error.message : "Could not save supervisor settings.");
+    }
+  }
 
   async function selectLayoutVisuals(next: "auto" | "rich" | "simple") {
     setLayoutVisuals(next);
@@ -785,6 +829,131 @@ function normalizeSection(sec?: string): SettingsSection {
                 </div>
               </div>
               {!!layoutVisualsNote && <div className="settings-note" style={{ marginTop: 8 }}><Check size={12} /><span>{layoutVisualsNote}</span></div>}
+            </div>
+          )}
+
+          {section === "appearance" && (
+            <div className="setting-card" style={{ marginTop: 14 }}>
+              {(() => {
+                const supervisorProviders = providers
+                  .filter((p) => p.enabled !== false)
+                  .map((p) => {
+                    const allowed = new Set(p.supervisorModels || []);
+                    return { ...p, models: (p.models || []).filter((m) => allowed.has(m)) };
+                  })
+                  .filter((p) => p.models.length > 0);
+                const supProvider = supervisorProviders.find((p) => p.id === localSupervisor.providerId) ?? supervisorProviders[0];
+                const supDef = providerDefinitions.find((d) => d.id === supProvider?.provider);
+                const supEfforts = supProvider && localSupervisor.model ? resolveModelEfforts(supProvider.provider, localSupervisor.model, supProvider, supDef) : [];
+                const activeProviderValid = Boolean(
+                  supProvider && localSupervisor.model && supProvider.models.includes(localSupervisor.model)
+                );
+                return (
+                  <>
+                    <div className="setting-row setting-row-inline">
+                      <span className="setting-icon"><ShieldCheck size={15} /></span>
+                      <div className="setting-text">
+                        <strong>Supervisor (Orchestrator) Mode</strong>
+                        <small>Pair a smarter orchestrator model (architectural planning, unsticking failures, quality/diff review) over your faster chat worker model.</small>
+                      </div>
+                      <Toggle
+                        checked={localSupervisor.enabled}
+                        onChange={(checked) => {
+                          if (checked && !activeProviderValid && supervisorProviders[0]) {
+                            void updateSupervisorSetting({
+                              enabled: true,
+                              providerId: supervisorProviders[0].id,
+                              model: supervisorProviders[0].models[0] || "",
+                            });
+                          } else {
+                            void updateSupervisorSetting({ enabled: checked });
+                          }
+                        }}
+                      />
+                    </div>
+
+                    <div className="setting-row setting-row-inline" style={{ marginTop: 12 }}>
+                      <div className="setting-text">
+                        <strong>Activation Mode</strong>
+                        <small>Adaptive runs on Code tasks and complex or deliverable Home tasks; Always runs on every non-Plan prompt.</small>
+                      </div>
+                      <div className="seg seg-inline" role="group" aria-label="Supervisor activation mode">
+                        <button
+                          type="button"
+                          className={localSupervisor.trigger === "adaptive" ? "active" : ""}
+                          onClick={() => void updateSupervisorSetting({ trigger: "adaptive" })}
+                        >
+                          Adaptive
+                        </button>
+                        <button
+                          type="button"
+                          className={localSupervisor.trigger === "always" ? "active" : ""}
+                          onClick={() => void updateSupervisorSetting({ trigger: "always" })}
+                        >
+                          Always
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="setting-row setting-row-inline" style={{ marginTop: 12 }}>
+                      <div className="setting-text">
+                        <strong>Supervisor Model</strong>
+                        <small>Only models checked as Supervisor models in Providers appear here.</small>
+                      </div>
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                        <select
+                          className="select-field"
+                          value={localSupervisor.providerId}
+                          disabled={supervisorProviders.length === 0}
+                          onChange={(e) => {
+                            const nextProvId = e.target.value;
+                            const nextProv = supervisorProviders.find((p) => p.id === nextProvId);
+                            void updateSupervisorSetting({
+                              providerId: nextProvId,
+                              model: nextProv?.models[0] || "",
+                              effort: "",
+                            });
+                          }}
+                        >
+                          <option value="">{supervisorProviders.length ? "Select provider…" : "No supervisor models checked"}</option>
+                          {supervisorProviders.map((p) => (
+                            <option key={p.id} value={p.id}>{p.label}</option>
+                          ))}
+                        </select>
+                        <ProviderModelSelect
+                          value={supProvider && supProvider.models.includes(localSupervisor.model) ? localSupervisor.model : ""}
+                          models={supProvider?.models || []}
+                          disabled={!supProvider}
+                          emptyOption="Select supervisor model…"
+                          onChange={(model) => void updateSupervisorSetting({ model, effort: "" })}
+                        />
+                        {supEfforts.length > 0 && (
+                          <select
+                            className="select-field"
+                            value={localSupervisor.effort || ""}
+                            onChange={(e) => void updateSupervisorSetting({ effort: e.target.value })}
+                          >
+                            <option value="">Effort: Auto</option>
+                            {supEfforts.map((eff) => (
+                              <option key={eff} value={eff}>{formatEffortLabel(eff)}</option>
+                            ))}
+                          </select>
+                        )}
+                        {supervisorProviders.length === 0 && (
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={() => setSection("providers")}
+                          >
+                            Choose in Providers
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {!!supervisorNote && <div className="settings-note" style={{ marginTop: 8 }}><Check size={12} /><span>{supervisorNote}</span></div>}
+                  </>
+                );
+              })()}
             </div>
           )}
 
@@ -1388,34 +1557,59 @@ function normalizeSection(sec?: string): SettingsSection {
           )}
 
           {section === "shortcuts" && (
-            <div className="setting-card">
-              <div className="shortcuts-grid">
-                {[
-                  { title: "Open Command Palette", desc: "Jump to any mode, conversation, notebook, or setting", keys: ["Ctrl", "K"] },
-                  { title: "Switch to Home Mode", desc: "Open general conversation & canvas studio", keys: ["Ctrl", "1"] },
-                  { title: "Switch to Code Mode", desc: "Open agentic coding & terminal workspace", keys: ["Ctrl", "2"] },
-                  { title: "Switch to Notebook Mode", desc: "Open source-grounded research notebook studio", keys: ["Ctrl", "3"] },
-                  { title: "New Conversation", desc: "Start a fresh chat in Home mode", keys: ["Ctrl", "N"] },
-                  { title: "Toggle Left Sidebar", desc: "Collapse or expand the navigation & history rail", keys: ["Ctrl", "B"] },
-                  { title: "Toggle Right Inspector", desc: "Collapse or expand the right context drawer", keys: ["Ctrl", "J"] },
-                  { title: "Open Settings", desc: "Open this unified preferences dialog", keys: ["Ctrl", ","] },
-                  { title: "Send Message", desc: "Submit prompt in any composer (Shift+Enter for newline)", keys: ["Enter"] },
-                  { title: "Mention Skill or File", desc: "Trigger inline autocomplete in the composer", keys: ["@"] },
-                  { title: "Slash Commands", desc: "Open quick slash command menu in the composer", keys: ["/"] },
-                ].map((sc) => (
-                  <div key={sc.title} className="shortcut-row">
-                    <div className="shortcut-row-info">
-                      <strong>{sc.title}</strong>
-                      <small>{sc.desc}</small>
-                    </div>
-                    <div className="shortcut-keys">
-                      {sc.keys.map((k) => (
-                        <kbd key={k} className="shortcut-kbd">{k}</kbd>
+            <div className="shortcuts-groups">
+              {[
+                {
+                  category: "Navigation & Modes",
+                  items: [
+                    { title: "Open Command Palette", desc: "Jump to any mode, conversation, notebook, or setting", keys: ["Ctrl", "K"] },
+                    { title: "Switch to Home Mode", desc: "Open general conversation & canvas studio", keys: ["Ctrl", "1"] },
+                    { title: "Switch to Code Mode", desc: "Open agentic coding & terminal workspace", keys: ["Ctrl", "2"] },
+                    { title: "Switch to Notebook Mode", desc: "Open source-grounded research notebook studio", keys: ["Ctrl", "3"] },
+                    { title: "Open Settings", desc: "Open this unified preferences dialog", keys: ["Ctrl", ","] },
+                  ],
+                },
+                {
+                  category: "Workspace & Panels",
+                  items: [
+                    { title: "New Conversation", desc: "Start a fresh chat in Home mode", keys: ["Ctrl", "N"] },
+                    { title: "Toggle Left Sidebar", desc: "Collapse or expand the navigation & history rail", keys: ["Ctrl", "B"] },
+                    { title: "Toggle Right Inspector", desc: "Collapse or expand the right context drawer", keys: ["Ctrl", "J"] },
+                  ],
+                },
+                {
+                  category: "Composer & Prompting",
+                  items: [
+                    { title: "Send Message", desc: "Submit prompt in any composer (Shift+Enter for newline)", keys: ["Enter"] },
+                    { title: "Mention Skill or File", desc: "Trigger inline autocomplete in the composer", keys: ["@"] },
+                    { title: "Slash Commands", desc: "Open quick slash command menu in the composer", keys: ["/"] },
+                  ],
+                },
+              ].map((group) => (
+                <div key={group.category} className="shortcuts-group">
+                  <div className="shortcuts-group-title">{group.category}</div>
+                  <div className="setting-card shortcuts-card">
+                    <div className="shortcuts-grid">
+                      {group.items.map((sc) => (
+                        <div key={sc.title} className="shortcut-row">
+                          <div className="shortcut-row-info">
+                            <strong>{sc.title}</strong>
+                            <small>{sc.desc}</small>
+                          </div>
+                          <div className="shortcut-keys">
+                            {sc.keys.map((k, idx) => (
+                              <React.Fragment key={k}>
+                                {idx > 0 && <span className="shortcut-plus">+</span>}
+                                <kbd className="shortcut-kbd">{k}</kbd>
+                              </React.Fragment>
+                            ))}
+                          </div>
+                        </div>
                       ))}
                     </div>
                   </div>
-                ))}
-              </div>
+                </div>
+              ))}
             </div>
           )}
 

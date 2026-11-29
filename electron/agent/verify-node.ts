@@ -43,7 +43,15 @@ export type VerifyNodeDeps = {
   signal?: AbortSignal | null;
   emit: (type: AgentEvent["type"], text: string, items?: PlanItem[], usage?: AgentUsage, subagent?: SubagentItem, artifact?: ArtifactItem, detail?: string, context?: AgentEvent["context"]) => void;
   runCommand: (command: string) => Promise<CommandResult>;
-  usage: { addSubagent(usage?: AgentUsage): void };
+  usage: {
+    addSubagent(usage?: AgentUsage): void;
+    addModelUsage?: (usage: AgentUsage | undefined, role: "supervisor" | "subagent", modelLabel?: string) => void;
+  };
+  supervisor?: {
+    modelName: string;
+    reviewCodeDiff: (input: { request: string; diff: string; workerAnswer: string; verificationSummary?: string }) => Promise<{ ok: boolean; issues: string }>;
+    reviewHomeOutcome: (input: { request: string; workerAnswer: string; producedFiles: string[] }) => Promise<{ ok: boolean; feedback: string }>;
+  };
 
   // Run configuration (stable for the lifetime of the run)
   isGeneral: boolean;
@@ -243,6 +251,20 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
           emit("tool", "Verification · continuing incomplete work");
           return { verification: "failed", continued: true, verifyFeedback: turnCheck.nudge };
         }
+        if (deps.supervisor && currentRepairs < maxRepairs) {
+          const supReview = await deps.supervisor.reviewHomeOutcome({
+            request,
+            workerAnswer: String(stateResponse || ""),
+            producedFiles: freshFiles,
+          });
+          if (!supReview.ok && supReview.feedback) {
+            return {
+              verification: "failed",
+              repairs: currentRepairs + 1,
+              verifyFeedback: `[SUPERVISOR REVIEW — ${deps.supervisor.modelName}] Address the following before final delivery:\n\n${supReview.feedback}`,
+            };
+          }
+        }
         return { verification: "none" };
       }
       case "failed-charts":
@@ -268,6 +290,20 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
           return { verification: "failed", continued: true, verifyFeedback: turnCheck.nudge };
         }
         if (unfinishedHomePlan) return { verification: "failed" };
+        if (deps.supervisor && currentRepairs < maxRepairs) {
+          const supReview = await deps.supervisor.reviewHomeOutcome({
+            request,
+            workerAnswer: String(stateResponse || ""),
+            producedFiles: freshFiles,
+          });
+          if (!supReview.ok && supReview.feedback) {
+            return {
+              verification: "failed",
+              repairs: currentRepairs + 1,
+              verifyFeedback: `[SUPERVISOR REVIEW — ${deps.supervisor.modelName}] Address the following before final delivery:\n\n${supReview.feedback}`,
+            };
+          }
+        }
         return { verification: "passed" };
       }
       case "failed-terminal":
@@ -277,6 +313,20 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
         if (turnCheck.incomplete) {
           emit("tool", "Verification · continuing incomplete work");
           return { verification: "failed", continued: true, verifyFeedback: turnCheck.nudge };
+        }
+        if (deps.supervisor && currentRepairs < maxRepairs) {
+          const supReview = await deps.supervisor.reviewHomeOutcome({
+            request,
+            workerAnswer: String(stateResponse || ""),
+            producedFiles: freshFiles,
+          });
+          if (!supReview.ok && supReview.feedback) {
+            return {
+              verification: "failed",
+              repairs: currentRepairs + 1,
+              verifyFeedback: `[SUPERVISOR REVIEW — ${deps.supervisor.modelName}] Address the following before final delivery:\n\n${supReview.feedback}`,
+            };
+          }
         }
         return { verification: "none" };
       }
@@ -593,8 +643,34 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
   // before completion. Blocking findings return the task to implementation.
   const changedFilesCount = changedPaths.length;
   const changedLinesApprox = (diffFiles || []).reduce((acc: number, f: any) => acc + (Number(f?.additions ?? f?.insertions ?? 0) + Number(f?.deletions || 0)), 0);
+  if (deps.supervisor && mode !== "plan" && changedFilesCount > 0 && getCodeReviewsDone() === 0 && currentRepairs < maxRepairs) {
+    bumpCodeReviewsDone();
+    recordJournal({
+      tool: "supervisor-reviewer",
+      summary: `Supervisor reviewing ${changedPaths.length} changed file${changedPaths.length === 1 ? "" : "s"}`,
+      progressed: true,
+      phase: "review",
+      changedFiles: changedPaths,
+    });
+    const diffText = (diffFiles || [])
+      .map((f: any) => `--- ${f?.path || "file"}\n${typeof f?.patch === "string" ? f.patch : ""}`)
+      .join("\n\n");
+    const supReview = await deps.supervisor.reviewCodeDiff({
+      request,
+      diff: diffText,
+      workerAnswer: String(stateResponse || ""),
+      verificationSummary: anyVerificationCheckPassed ? "Configured verification checks passed" : undefined,
+    });
+    if (!supReview.ok && supReview.issues) {
+      return {
+        verification: "failed",
+        repairs: currentRepairs + 1,
+        verifyFeedback: `[SUPERVISOR CODE REVIEW — ${deps.supervisor.modelName}] Fix these findings before finishing:\n\n${supReview.issues}\n\nRe-run verification after the fixes.`,
+      };
+    }
+  }
   const isHighImpact = changedPaths.some((p: string) => /auth|security|payment|migration|schema|secret|token|gateway/i.test(p));
-  if (shouldRunCodeReview({
+  if (!deps.supervisor && shouldRunCodeReview({
     agentsEnabled,
     mode,
     expectsChanges: Boolean(codeTaskContract?.expectsChanges),

@@ -61,8 +61,8 @@ export interface NexusApi {
   updateProviderMeta: (providerId: string, patch: { label?: string; baseUrl?: string }) => Promise<ProviderConfig>;
   updateProviderKey: (providerId: string, apiKey: string) => Promise<ProviderConfig>;
   setProviderEnabled: (providerId: string, enabled: boolean) => Promise<ProviderConfig>;
-  addProviderModels: (providerId: string, models: string[], efforts?: Record<string, string[]>) => Promise<ProviderConfig>;
-  updateProviderModel: (providerId: string, model: string, patch: { newName?: string; endpoint?: "" | string; efforts?: string[] }) => Promise<ProviderConfig>;
+  addProviderModels: (providerId: string, models: string[], efforts?: Record<string, string[]>, asSupervisor?: boolean) => Promise<ProviderConfig>;
+  updateProviderModel: (providerId: string, model: string, patch: { newName?: string; endpoint?: "" | string; efforts?: string[]; supervisor?: boolean }) => Promise<ProviderConfig>;
   detectProviderModelEfforts: (providerId: string, model: string) => Promise<string[]>;
   detectProviderModelContext: (providerId: string, model: string) => Promise<{ contextWindow: number; maxOutput?: number; tokenizer?: string; modality?: string }>;
   compactSession: (payload?: { sessionId?: string; projectId?: string }) => Promise<{ originalTokens: number; compactedTokens: number; freedTokens: number; contextWindow?: number; threshold?: number; notice?: string }>;
@@ -113,7 +113,7 @@ export interface NexusApi {
   callPluginTool: (input: { pluginId: string; tool: string; args?: Record<string, unknown>; mode: string }) => Promise<{ ok: boolean; result?: unknown; error?: string; code?: string }>;
   getSettings: () => Promise<Record<string, unknown>>;
   saveSettings: (settings: unknown) => Promise<unknown>;
-  getAppSettings: () => Promise<{ browserHeadless?: boolean; notebookRerankEnabled?: boolean; notebookRerankProviderId?: string; notebookRerankModel?: string; notebookVisionEnabled?: boolean; notebookVisionProviderId?: string; notebookVisionModel?: string; theme?: string; commandSandbox?: string }>;
+  getAppSettings: () => Promise<{ browserHeadless?: boolean; editPolicy?: "auto" | "ask"; homeLayoutVisuals?: "auto" | "rich" | "simple"; supervisorEnabled?: boolean; supervisorProviderId?: string; supervisorModel?: string; supervisorEffort?: string; supervisorTrigger?: "adaptive" | "always"; notebookRerankEnabled?: boolean; notebookRerankProviderId?: string; notebookRerankModel?: string; notebookVisionEnabled?: boolean; notebookVisionProviderId?: string; notebookVisionModel?: string; theme?: string; commandSandbox?: string }>;
   getSearchConfig?: () => Promise<{ backend?: string; searxngBaseUrl?: string; hasTavilyKey?: boolean; hasBraveKey?: boolean; hasExaKey?: boolean }>;
   saveSearchConfig?: (input: { backend?: string; tavilyKey?: string | null; braveKey?: string | null; exaKey?: string | null; searxngBaseUrl?: string | null }) => Promise<unknown>;
   saveAppSettings: (settings: unknown) => Promise<unknown>;
@@ -293,6 +293,8 @@ export interface NexusApi {
   deleteLearnedLesson: (lessonId: string) => Promise<Array<any>>;
   getTelemetrySummary: () => Promise<{ totalRuns: number; passedRuns: number; failedRuns: number; interruptedRuns: number; undoneRuns: number; totalRepairs: number; totalCost: number; totalTokens: number; avgDurationMs: number; avgToolCalls: number; passRate: number | null; recent: Array<any> }>;
   promoteDraftSkill: (skillPath: string) => Promise<{ name: string; description: string; path: string; source: "global" | "project" | "system"; modes: Array<"home" | "code" | "notebook">; status?: "draft" | "active" }>;
+  registerVisualDocument?: (html: string) => Promise<{ id: string; url: string }>;
+  unregisterVisualDocument?: (id: string) => Promise<boolean>;
 
   runAgent: (payload: { request: string; images?: string[]; attachments?: ChatAttachment[]; providerId?: string; model?: string; effort?: string; contextWindow?: number; maxOutput?: number; mode?: string; sessionId?: string; projectId?: string; useWorktree?: boolean }) => Promise<string>;
   cancelAgent: (sessionId?: string) => Promise<boolean>;
