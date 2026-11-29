@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { withFileLock, writeFileAtomic } from "./atomic-write.js";
 
 export type HomeArtifactCheck = {
   path: string;
@@ -286,48 +287,50 @@ export async function snapshotArtifactVersion(root: string, relPath: string): Pr
     await fs.mkdir(vDir, { recursive: true });
 
     const mPath = manifestPath(root, cleanRel);
-    let manifest: ArtifactVersionManifest = { filePath: cleanRel, currentVersion: 0, versions: [] };
-    try {
-      manifest = JSON.parse(await fs.readFile(mPath, "utf8"));
-    } catch { /* new manifest */ }
-
-    // Skip creating a duplicate snapshot if bytes are identical to the latest version
-    const latest = manifest.versions[manifest.versions.length - 1];
-    if (latest) {
+    return await withFileLock(mPath, async () => {
+      let manifest: ArtifactVersionManifest = { filePath: cleanRel, currentVersion: 0, versions: [] };
       try {
-        const latestAbs = path.join(root, latest.snapshotRelPath);
-        const [curBytes, prevBytes] = await Promise.all([fs.readFile(abs), fs.readFile(latestAbs)]);
-        const curHash = crypto.createHash("sha256").update(curBytes).digest("hex");
-        const prevHash = crypto.createHash("sha256").update(prevBytes).digest("hex");
-        if (curHash === prevHash) return latest;
-      } catch { /* proceed with snapshot */ }
-    }
+        manifest = JSON.parse(await fs.readFile(mPath, "utf8"));
+      } catch { /* new manifest */ }
 
-    const nextVer = manifest.currentVersion + 1;
-    const snapFileName = `${cleanRel.replace(/[\\/]/g, "__")}.v${nextVer}`;
-    const snapAbsPath = path.join(vDir, snapFileName);
-
-    await fs.copyFile(abs, snapAbsPath);
-
-    const entry: ArtifactVersionEntry = {
-      version: nextVer,
-      updatedAt: new Date().toISOString(),
-      sizeBytes: stat.size,
-      snapshotRelPath: `.nexus-versions/${snapFileName}`,
-    };
-
-    manifest.currentVersion = nextVer;
-    manifest.versions.push(entry);
-    // Keep max 20 versions per artifact
-    if (manifest.versions.length > 20) {
-      const removed = manifest.versions.shift();
-      if (removed) {
-        try { await fs.rm(path.join(root, removed.snapshotRelPath), { force: true }); } catch { /* ignore */ }
+      // Skip creating a duplicate snapshot if bytes are identical to the latest version
+      const latest = manifest.versions[manifest.versions.length - 1];
+      if (latest) {
+        try {
+          const latestAbs = path.join(root, latest.snapshotRelPath);
+          const [curBytes, prevBytes] = await Promise.all([fs.readFile(abs), fs.readFile(latestAbs)]);
+          const curHash = crypto.createHash("sha256").update(curBytes).digest("hex");
+          const prevHash = crypto.createHash("sha256").update(prevBytes).digest("hex");
+          if (curHash === prevHash) return latest;
+        } catch { /* proceed with snapshot */ }
       }
-    }
 
-    await fs.writeFile(mPath, JSON.stringify(manifest, null, 2), "utf8");
-    return entry;
+      const nextVer = manifest.currentVersion + 1;
+      const snapFileName = `${cleanRel.replace(/[\\/]/g, "__")}.v${nextVer}`;
+      const snapAbsPath = path.join(vDir, snapFileName);
+
+      await fs.copyFile(abs, snapAbsPath);
+
+      const entry: ArtifactVersionEntry = {
+        version: nextVer,
+        updatedAt: new Date().toISOString(),
+        sizeBytes: stat.size,
+        snapshotRelPath: `.nexus-versions/${snapFileName}`,
+      };
+
+      manifest.currentVersion = nextVer;
+      manifest.versions.push(entry);
+      // Keep max 20 versions per artifact
+      if (manifest.versions.length > 20) {
+        const removed = manifest.versions.shift();
+        if (removed) {
+          try { await fs.rm(path.join(root, removed.snapshotRelPath), { force: true }); } catch { /* ignore */ }
+        }
+      }
+
+      await writeFileAtomic(mPath, JSON.stringify(manifest, null, 2));
+      return entry;
+    });
   } catch {
     return null;
   }
@@ -340,6 +343,39 @@ export async function getArtifactVersions(root: string, relPath: string): Promis
     const mPath = manifestPath(root, cleanRel);
     const data = JSON.parse(await fs.readFile(mPath, "utf8"));
     return data;
+  } catch {
+    return null;
+  }
+}
+
+const DIFF_TEXT_EXTS = new Set([
+  ".md", ".markdown", ".txt", ".html", ".htm", ".csv", ".tsv", ".json",
+  ".xml", ".yaml", ".yml", ".toml", ".tex", ".py", ".js", ".jsx", ".ts",
+  ".tsx", ".mjs", ".cjs", ".css", ".scss", ".sql", ".sh", ".go", ".rs",
+  ".java", ".c", ".cpp", ".h", ".rb", ".php", ".svg",
+]);
+
+/** Read a historical artifact version snapshot for visual side-by-side diffing. */
+export async function readArtifactVersionContent(
+  root: string,
+  relPath: string,
+  version: number
+): Promise<{ version: number; updatedAt: string; sizeBytes: number; base64: string; text?: string } | null> {
+  try {
+    const { cleanRel } = assertInsideRoot(root, relPath);
+    const manifest = await getArtifactVersions(root, cleanRel);
+    const entry = manifest?.versions.find((v) => v.version === version);
+    if (!entry) return null;
+    const { abs: snapAbs } = assertInsideRoot(root, entry.snapshotRelPath);
+    const bytes = await fs.readFile(snapAbs);
+    const ext = path.extname(cleanRel).toLowerCase();
+    return {
+      version: entry.version,
+      updatedAt: entry.updatedAt,
+      sizeBytes: entry.sizeBytes,
+      base64: bytes.toString("base64"),
+      ...(DIFF_TEXT_EXTS.has(ext) ? { text: bytes.toString("utf8") } : {}),
+    };
   } catch {
     return null;
   }

@@ -1,7 +1,7 @@
 // Validate a plugin folder before installation.
 // Usage: node scripts/validate-plugin.mjs <plugin-dir>
-// Checks manifest.json (strict v2 when entry/apiVersion present),
-// required contents vs declared capabilities, and entry safety.
+// Checks manifest.json (strict v2 when entry/apiVersion/mcp present),
+// required contents vs declared capabilities, MCP definitions, and entry safety.
 // Exit 0 = valid, 1 = invalid (errors printed to stderr).
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -21,10 +21,12 @@ try {
   process.exit(1);
 }
 
-// Dynamic import of built output (build:electron first) with source fallback.
+// Dynamic import of built output (build:electron first).
 let validator;
+let mcpLoader;
 try {
   validator = await import("../dist-electron/plugin-manifest.js");
+  mcpLoader = await import("../dist-electron/plugin-mcp.js");
 } catch {
   console.error("dist-electron not built. Run: npm run build:electron");
   process.exit(2);
@@ -56,6 +58,17 @@ for (const cap of manifest.capabilities) {
   if (cap === "rules" && !(await exists("rules"))) errors.push('capability "rules" declared but no rules/ folder');
   if (cap === "hooks" && !(await exists("hooks.json"))) errors.push('capability "hooks" declared but no hooks.json');
 }
+
+const hasMcpFile = (await exists("mcp.json")) || (await exists(".mcp.json"));
+if (manifest.capabilities.includes("mcp") || manifest.mcp.length > 0 || hasMcpFile) {
+  const mcpRes = await mcpLoader.loadPluginMcpSpecs(resolved, manifest);
+  if (mcpRes.error) {
+    errors.push(`mcp: ${mcpRes.error}`);
+  } else if (manifest.capabilities.includes("mcp") && mcpRes.servers.length === 0) {
+    errors.push('capability "mcp" declared but no MCP servers configured in manifest.mcp or mcp.json');
+  }
+}
+
 if (manifest.entry) {
   const entryPath = path.resolve(resolved, manifest.entry);
   if (!entryPath.startsWith(resolved + path.sep)) {

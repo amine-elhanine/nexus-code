@@ -4,12 +4,16 @@
 import type { AgentMemoryContext, AgentMode, AgentTaskKind, HomeArtifactFormat, HomeTaskContract } from "./agent-types.js";
 import type { TaskComplexity } from "./task-routing.js";
 import {
+  buildIntelligentUiPromptGuide,
   classifyCodeTask,
   classifyHomeTask,
   COMPACT_CHART_GRAMMAR,
   COMPACT_HTML_VISUAL_GRAMMAR,
   COMPACT_VISUAL_GUIDE_SMALL,
   COMPACT_WIDGET_GRAMMAR,
+  detectIntelligentUiIntents,
+  HOME_ANSWER_CRAFT_GUIDE,
+  HOME_DELIVERABLE_CRAFT_GUIDE,
   wantsChartOrDiagram,
   wantsHtmlVisual,
   wantsInteractiveWidget,
@@ -20,6 +24,7 @@ export type PromptHints = {
   hasGithubMcp?: boolean;
   includeBrowser?: boolean;
   compact?: boolean;
+  layoutVisuals?: "auto" | "rich" | "simple";
 };
 
 function tail(value: string | undefined, cap: number) {
@@ -191,17 +196,34 @@ Workspace: ${projectRoot} | Model: ${providerLabel} / ${modelName}`,
       );
     }
 
-    const needWidget = homeTask === "interactive_widget" || wantsInteractiveWidget(req);
-    const needHtmlVisual = homeTask === "html_visual" || wantsHtmlVisual(req);
+    const layoutVisuals = promptHints.layoutVisuals || "auto";
+    const intents = detectIntelligentUiIntents(req);
+    const needWidget = homeTask === "interactive_widget" || wantsInteractiveWidget(req) || intents.calculator || intents.plot;
+    const needHtmlVisual = homeTask === "html_visual" || wantsHtmlVisual(req) ||
+      (!compact && layoutVisuals !== "simple" && (homeTask === "chat_qa" || homeTask === "research"));
     const needChart = homeTask === "chart_visual" || wantsChartOrDiagram(req);
 
-    // Every substantive Home chat/research answer (not just explicit "chart" keywords)
-    // gets proactive visual guidance + exact DSL syntax so Home answers stay visual-rich.
-    if (homeTask !== "greeting" && homeTask !== "edit_file" && (homeTask !== "deliverable" || needChart)) {
+    // Every substantive Home chat/research answer respects the user's
+    // Layout & Visuals preference ("auto" | "rich" | "simple") while
+    // routing relevant Intelligent UI component grammars cleanly.
+    if (!compact && (homeTask === "deliverable" || homeTask === "edit_file")) {
+      sections.push(HOME_DELIVERABLE_CRAFT_GUIDE);
+    } else if (!compact && homeTask !== "greeting" && layoutVisuals !== "simple") {
+      sections.push(HOME_ANSWER_CRAFT_GUIDE);
+    }
+    if (homeTask !== "greeting" && homeTask !== "edit_file" && homeTask !== "deliverable") {
+      sections.push(buildIntelligentUiPromptGuide(intents, layoutVisuals));
+    }
+    const allowProactiveVisuals = layoutVisuals !== "simple" || needChart;
+    if (homeTask !== "greeting" && homeTask !== "edit_file" && (homeTask !== "deliverable" || needChart) && allowProactiveVisuals) {
       sections.push(compact ? COMPACT_VISUAL_GUIDE_SMALL : COMPACT_CHART_GRAMMAR);
     }
-    if (needWidget) sections.push(COMPACT_WIDGET_GRAMMAR);
-    if (needHtmlVisual) sections.push(COMPACT_HTML_VISUAL_GRAMMAR);
+    if (needWidget || (layoutVisuals === "rich" && homeTask !== "greeting" && homeTask !== "deliverable" && homeTask !== "edit_file")) {
+      sections.push(COMPACT_WIDGET_GRAMMAR);
+    }
+    if (needHtmlVisual && (layoutVisuals !== "simple" || wantsHtmlVisual(req))) {
+      sections.push(COMPACT_HTML_VISUAL_GRAMMAR);
+    }
 
     if (complexity === "simple") {
       sections.push(

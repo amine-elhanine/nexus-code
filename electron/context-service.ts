@@ -162,9 +162,17 @@ export function trimRunMessages(messages: any[], budgetTokens: number): any[] {
   }
   if (keepFrom === -1) keepFrom = starts[starts.length - 1];
 
-  // The digest must always carry the original request (group 0) verbatim.
+  // The digest must always carry the original request (group 0) and called tool names.
   const dropped = list.slice(0, keepFrom);
-  const digestParts = dropped.map((m) => contentTextOf(m).slice(0, 500)).filter(Boolean);
+  const digestParts = dropped.map((m) => {
+    const text = contentTextOf(m).slice(0, 500);
+    const calls = Array.isArray((m as any)?.toolCalls)
+      ? (m as any).toolCalls.map((c: any) => c?.name).filter(Boolean).join(", ")
+      : "";
+    if (calls && text) return `${text}\n[Called tools: ${calls}]`;
+    if (calls) return `[Called tools: ${calls}]`;
+    return text;
+  }).filter(Boolean);
   let digest = `[Condensed earlier work — the original request is included below in context]\n` + digestParts.join("\n").replace(/\n{3,}/g, "\n\n");
   if (digest.length > 4000) digest = `${digest.slice(0, 3400)}\n… [${digestParts.length} earlier entries condensed]`;
   const summary: any = userMsg(digest);
@@ -178,8 +186,14 @@ export function trimRunMessages(messages: any[], budgetTokens: number): any[] {
     const text = contentTextOf(result[i]);
     if (text && text.length > 4096) {
       const capChars = Math.max(0, Math.floor((budgetTokens - estimateMessagesTokens(result.slice(i + 1))) * 3.8));
-      const truncated = text.length > capChars ? `…${text.slice(-capChars)}` : text;
-      result[i].content = truncated;
+      const truncated = capChars <= 0
+        ? "… [truncated to fit context budget]"
+        : text.length > capChars
+          ? `…${text.slice(-capChars)}`
+          : text;
+      // Clone rather than mutating in place so caller objects and WeakMap
+      // token-estimate caches are never poisoned.
+      result[i] = { ...result[i], content: truncated };
       total = estimateMessagesTokens(result);
     }
   }
@@ -217,6 +231,12 @@ export class StreamUsageTracker {
    */
   get lastObservedInputTokens(): number {
     return this.maxObservedInputTokens;
+  }
+
+  /** Reset the live context-size watermark after context condensation/renewal
+   *  while preserving cumulative billing totals for the run. */
+  resetObservedContext(): void {
+    this.maxObservedInputTokens = 0;
   }
 
   noteUsage(usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number } | null): void {
@@ -359,7 +379,8 @@ export function compactHistory(
 export async function compactHistoryWithModel(
   turns: Array<{ role: "user" | "assistant" | "event"; text: string; kind?: string }>,
   summarize: (prompt: string) => Promise<string>,
-  maxTokens = 8000
+  maxTokens = 8000,
+  taskKind: "code" | "general" = "code"
 ): Promise<CompactTurn[]> {
   try {
     const validTurns = (turns || []).filter((t) => t.role === "user" || t.role === "assistant");
@@ -372,11 +393,12 @@ export async function compactHistoryWithModel(
       .map((t) => `${t.role === "user" ? "User" : "Assistant"}: ${t.text.length > 2600 ? `${t.text.slice(0, 1700)} … ${t.text.slice(-900)}` : t.text}`)
       .join("\n\n")
       .slice(0, 24000);
-    const prompt =
-      `Summarize this coding-session history into short recovery notes for a coding agent. Preserve the original request and constraints, ` +
-      `current goal, decisions and their reasons, important findings with file paths or source references, files changed, unfinished plan steps, ` +
-      `latest diagnostics and verification results, and the next action. Distinguish verified facts from assumptions; do not invent details. ` +
-      `Omit verbatim code dumps and repetitive tool noise. Max 20 bullets, each one line.\n\n${input}`;
+    const prompt = taskKind === "general"
+      ? `Summarize this assistant conversation into concise recovery notes. Preserve the user's goal and constraints, key findings with sources/URLs, decisions made, deliverables/visuals produced, and next steps. Distinguish verified facts from assumptions; omit repetitive tool noise. Max 20 bullets, each one line.\n\n${input}`
+      : `Summarize this coding-session history into short recovery notes for a coding agent. Preserve the original request and constraints, ` +
+        `current goal, decisions and their reasons, important findings with file paths or source references, files changed, unfinished plan steps, ` +
+        `latest diagnostics and verification results, and the next action. Distinguish verified facts from assumptions; do not invent details. ` +
+        `Omit verbatim code dumps and repetitive tool noise. Max 20 bullets, each one line.\n\n${input}`;
     const timed = await Promise.race([
       Promise.resolve(summarize(prompt)),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 20000)),
@@ -392,8 +414,10 @@ export async function compactHistoryWithModel(
       text: "Understood. I have context on our previous discussion and will proceed accordingly.",
     };
     const compacted = [summaryTurn, ackTurn, ...recentTurns];
-    // Model summaries are useful but still untrusted output; enforce the same
-    // hard budget as the deterministic path before handing history to a model.
+    // Preserve the model-generated summary intact if the compacted list already
+    // fits within maxTokens; only trim overflow if recent turns push it over.
+    const compactedTokens = compacted.reduce((sum, t) => sum + estimateTokens(t.text), 0);
+    if (compactedTokens <= maxTokens) return compacted;
     return compactHistory(compacted, maxTokens);
   } catch {
     return compactHistory(turns, maxTokens);

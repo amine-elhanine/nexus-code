@@ -944,7 +944,8 @@
 
 .monaco-save-btn.dirty {
   background-color: var(--accent-code);
-  color: #ffffff;
+  color: #0b0f14;
+  font-weight: 600;
   border-color: transparent;
 }
 

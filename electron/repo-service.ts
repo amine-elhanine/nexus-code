@@ -102,14 +102,19 @@ export async function getHeadCommit(projectRoot: string): Promise<string | null>
 }
 
 export function isNexusCommitMessage(message: string): boolean {
-  return /^\s*nexus[\s(:-]/i.test(message || "");
+  const text = message || "";
+  if (/(?:^|\r?\n)Nexus-Auto-Commit:\s*true\b/i.test(text)) return true;
+  // Backwards compatibility with pre-trailer auto-commits ("nexus: auto-commit ...",
+  // "Nexus auto-checkpoint"), without matching ordinary user commits like
+  // "Nexus: UI polish" or "Nexus feature: add auth".
+  return /^\s*nexus[\s:-]+(?:auto[- ]?(?:commit|checkpoint)|session[- ]?wip|checkpoint)\b/i.test(text);
 }
 
 async function commitsBetweenOldAndHead(root: string, oldHead: string | null, head: string): Promise<string[]> {
   try {
     const range = oldHead ? `${oldHead}..${head}` : head;
-    const { stdout } = await execFileAsync("git", ["log", "--format=%s", range], { cwd: root, maxBuffer: 500_000 });
-    return stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const { stdout } = await execFileAsync("git", ["log", "--format=%B%x00", range], { cwd: root, maxBuffer: 500_000 });
+    return stdout.split("\0").map((l) => l.trim()).filter(Boolean);
   } catch {
     return [];
   }
@@ -126,9 +131,12 @@ export async function commitSessionWork(worktreePath: string, message: string): 
     await execFileAsync("git", ["add", "-A"], { cwd: root, maxBuffer: 2_000_000 });
     const { stdout: status } = await execFileAsync("git", ["status", "--porcelain"], { cwd: root, maxBuffer: 500_000 });
     if (!status.trim()) return await getHeadCommit(root);
+    const taggedMessage = /(?:^|\r?\n)Nexus-Auto-Commit:\s*true\b/i.test(message)
+      ? message
+      : `${message.trim()}\n\nNexus-Auto-Commit: true`;
     // --no-verify/--no-gpg-sign: agent checkpoints must never block on hooks
     // or prompt for signing; failures are best-effort anyway.
-    await execFileAsync("git", ["commit", "--no-verify", "--no-gpg-sign", "-m", message], { cwd: root, maxBuffer: 2_000_000 });
+    await execFileAsync("git", ["commit", "--no-verify", "--no-gpg-sign", "-m", taggedMessage], { cwd: root, maxBuffer: 2_000_000 });
     return await getHeadCommit(root);
   } catch {
     return null;

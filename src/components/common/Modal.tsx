@@ -1,4 +1,4 @@
-import React, { type ReactNode } from "react";
+import React, { useEffect, type ReactNode } from "react";
 import { X } from "lucide-react";
 
 export function Modal({
@@ -20,9 +20,20 @@ export function Modal({
   style?: React.CSSProperties;
   extraHeadActions?: ReactNode;
 }) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   return (
     <div className="modal-layer" onClick={onClose}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className={`modal-card${className ? ` ${className}` : ""}`}
         onClick={(event) => event.stopPropagation()}
         style={{ ...(wide ? { width: "min(1100px, 94vw)" } : {}), ...style }}

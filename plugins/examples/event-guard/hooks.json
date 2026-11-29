@@ -2,7 +2,7 @@
   "hooks": [
     {
       "event": "tool:before",
-      "command": "node ./guard.js",
+      "command": "node -e \"require(process.env.NEXUS_PLUGIN_DIR + '/guard.js')\"",
       "timeoutSeconds": 5
     }
   ]

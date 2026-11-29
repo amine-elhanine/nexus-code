@@ -21,6 +21,7 @@ import {
   Puzzle,
   RefreshCw,
   Search,
+  Server,
   Settings,
   Shield,
   ShieldCheck,
@@ -61,15 +62,63 @@ type ConfirmTarget = {
   plugin: Plugin;
 };
 
-type CapabilityFilter = "all" | "skills" | "agents" | "commands" | "rules" | "hooks";
+type CapabilityFilter = "all" | "skills" | "commands" | "agents" | "tools" | "rules" | "mcp" | "hooks";
 const CAPABILITY_TABS: Array<{ id: CapabilityFilter; label: string; icon: React.ReactNode }> = [
   { id: "all", label: "All types", icon: <Puzzle size={12} /> },
   { id: "skills", label: "Skills", icon: <Sparkles size={12} /> },
-  { id: "agents", label: "Agents", icon: <Bot size={12} /> },
   { id: "commands", label: "Commands", icon: <Terminal size={12} /> },
+  { id: "agents", label: "Sub-agents", icon: <Bot size={12} /> },
+  { id: "tools", label: "Tools", icon: <Wrench size={12} /> },
   { id: "rules", label: "Rules", icon: <Shield size={12} /> },
+  { id: "mcp", label: "MCP", icon: <Server size={12} /> },
   { id: "hooks", label: "Hooks", icon: <Zap size={12} /> },
 ];
+
+function capabilityIcon(cap: string, size = 10) {
+  switch (cap) {
+    case "skills":
+      return <Sparkles size={size} />;
+    case "commands":
+      return <Terminal size={size} />;
+    case "agents":
+      return <Bot size={size} />;
+    case "tools":
+      return <Wrench size={size} />;
+    case "rules":
+      return <Shield size={size} />;
+    case "mcp":
+      return <Server size={size} />;
+    case "hooks":
+      return <Zap size={size} />;
+    default:
+      return <Tag size={size} />;
+  }
+}
+
+function describeCapability(cap: string): string {
+  switch (cap) {
+    case "skills":
+      return "Injects procedural skill knowledge and guidelines for agent execution.";
+    case "commands":
+      return "Registers custom slash commands (`/name`) in chat.";
+    case "agents":
+      return "Equips specialist sub-agents accessible via delegation.";
+    case "tools":
+      return "Contributes sandboxed code tools executed out-of-process with permission gates.";
+    case "rules":
+      return "Provides framework standards and workspace coding rules.";
+    case "mcp":
+      return "Bundles Model Context Protocol (MCP) servers managed with explicit approval and encrypted keys.";
+    case "hooks":
+      return "Executes lifecycle hooks on agent steps and events.";
+    case "ui":
+      return "Provides sandboxed modal views triggered from Managed Extensions.";
+    case "services":
+      return "Provides background event listeners and dynamic prompt context providers.";
+    default:
+      return `Provides ${cap} plugin functionality.`;
+  }
+}
 
 const DEFAULT_PLUGIN_REGISTRY_URL =
   "https://raw.githubusercontent.com/amine-elhanine/nexus-code/main/registry.json";
@@ -88,7 +137,13 @@ function getPluginThemeClass(plugin: Plugin): string {
   return "theme-standard";
 }
 
-export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
+export function PluginMarketplace({
+  hasProject,
+  activeMode = "home",
+}: {
+  hasProject: boolean;
+  activeMode?: "home" | "code" | "notebook";
+}) {
   const api = window.nexus;
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const [loading, setLoading] = useState(true);
@@ -107,6 +162,7 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
   const [selectedPlugin, setSelectedPlugin] = useState<Plugin | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget | null>(null);
+  const [managedRefreshTick, setManagedRefreshTick] = useState(0);
 
   const isCustomRegistry = Boolean(
     registryUrl.trim() && registryUrl.trim() !== DEFAULT_PLUGIN_REGISTRY_URL
@@ -293,13 +349,14 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
     try {
       await api.installPlugin(plugin);
       await refresh();
+      setManagedRefreshTick((t) => t + 1);
       window.dispatchEvent(new CustomEvent("skills:updated"));
       if (selectedPlugin?.id === plugin.id) {
         setSelectedPlugin((prev) => (prev ? { ...prev, installed: true, installedVersion: plugin.version } : null));
       }
       setFeedback({
         type: "success",
-        message: `"${plugin.name}" installed globally. Its capabilities are immediately active across all modes.`,
+        message: `"${plugin.name}" installed globally. Enable any tools or MCP servers in Managed Extensions above.`,
       });
     } catch (error) {
       setFeedback({
@@ -317,13 +374,14 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
     try {
       await api.uninstallPlugin(plugin.id);
       await refresh();
+      setManagedRefreshTick((t) => t + 1);
       window.dispatchEvent(new CustomEvent("skills:updated"));
       if (selectedPlugin?.id === plugin.id) {
         setSelectedPlugin((prev) => (prev ? { ...prev, installed: false, installedVersion: undefined } : null));
       }
       setFeedback({
         type: "success",
-        message: `"${plugin.name}" uninstalled from this project.`,
+        message: `"${plugin.name}" uninstalled.`,
       });
     } catch (error) {
       setFeedback({
@@ -344,11 +402,12 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
       }
       await api.removePublishedPlugin(plugin.id);
       await refresh();
+      setManagedRefreshTick((t) => t + 1);
       if (selectedPlugin?.id === plugin.id) setSelectedPlugin(null);
       setFeedback({
         type: "success",
         message: plugin.installed
-          ? `Removed "${plugin.name}" from your developer catalog and uninstalled it from this project.`
+          ? `Removed "${plugin.name}" from your developer catalog and uninstalled its bundle.`
           : `Removed "${plugin.name}" from your developer catalog.`,
       });
     } catch (error) {
@@ -364,15 +423,20 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
   const isDevPlugin = (plugin: Plugin) =>
     devCatalogIds.has(plugin.id) || !plugin.source.toLowerCase().startsWith("https://");
 
+  const isOfficialPlugin = (plugin: Plugin) =>
+    !isCustomRegistry && !isDevPlugin(plugin) && (plugin.author || "").trim().toLowerCase() === "nexus";
+
   const counts = useMemo(() => {
     const installed = plugins.filter((p) => p.installed).length;
     const dev = plugins.filter(isDevPlugin).length;
     const available = plugins.filter((p) => !p.installed).length;
     const byCap: Record<Exclude<CapabilityFilter, "all">, number> = {
       skills: 0,
-      agents: 0,
       commands: 0,
+      agents: 0,
+      tools: 0,
       rules: 0,
+      mcp: 0,
       hooks: 0,
     };
     for (const p of plugins) {
@@ -410,10 +474,10 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
     } else if (sortBy === "installed") {
       result = [...result].sort((a, b) => (b.installed ? 1 : 0) - (a.installed ? 1 : 0));
     } else {
-      // "featured": prioritize official suites, then installed, then alphabetical
+      // "featured": prioritize official registry suites, then installed, then alphabetical
       result = [...result].sort((a, b) => {
-        const aOfficial = (a.author || "").toLowerCase().includes("nexus") ? 1 : 0;
-        const bOfficial = (b.author || "").toLowerCase().includes("nexus") ? 1 : 0;
+        const aOfficial = isOfficialPlugin(a) ? 1 : 0;
+        const bOfficial = isOfficialPlugin(b) ? 1 : 0;
         if (aOfficial !== bOfficial) return bOfficial - aOfficial;
         if (Boolean(a.installed) !== Boolean(b.installed)) return a.installed ? -1 : 1;
         return a.name.localeCompare(b.name);
@@ -422,7 +486,7 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
 
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plugins, filterTab, capFilter, searchQuery, sortBy, devCatalogIds]);
+  }, [plugins, filterTab, capFilter, searchQuery, sortBy, devCatalogIds, isCustomRegistry]);
 
   // Spotlight suite (featured at the top when browsing All with no search)
   const spotlightPlugin = useMemo(() => {
@@ -446,7 +510,7 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
             </div>
           </div>
           <p className="market-hero-subtitle">
-            Equip your Nexus agents with specialized subagents, custom slash commands, software architecture skills, coding rule sets, and execution hooks.
+            Equip your Nexus agents with specialized skills, custom slash commands, sub-agents, sandboxed tools, coding rules, and MCP servers.
           </p>
         </div>
 
@@ -516,7 +580,7 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
         </div>
       </div>
 
-<ExecutablePlugins hasProject={hasProject} />
+      <ExecutablePlugins hasProject={hasProject} activeMode={activeMode} refreshTick={managedRefreshTick} />
 
       {/* Interactive feedback alert */}
       {feedback && (
@@ -560,7 +624,7 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
               <div className="market-spotlight-tags">
                 {(spotlightPlugin.capabilities || []).map((cap) => (
                   <span key={cap} className="market-spotlight-cap-pill">
-                    {cap === "skills" ? <Sparkles size={10} /> : cap === "agents" ? <Bot size={10} /> : cap === "commands" ? <Terminal size={10} /> : cap === "rules" ? <Shield size={10} /> : <Zap size={10} />}
+                    {capabilityIcon(cap, 10)}
                     {cap}
                   </span>
                 ))}
@@ -806,7 +870,7 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
                 (plugin.installedVersion || "") !== plugin.version
             );
             const themeClass = getPluginThemeClass(plugin);
-            const isOfficial = (plugin.author || "").toLowerCase().includes("nexus");
+            const isOfficial = isOfficialPlugin(plugin);
 
             return (
               <div
@@ -818,6 +882,10 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
                   <div className="card-icon-avatar">
                     {isDev ? (
                       <FolderCode size={20} />
+                    ) : plugin.capabilities?.includes("mcp") ? (
+                      <Server size={20} />
+                    ) : plugin.capabilities?.includes("tools") ? (
+                      <Wrench size={20} />
                     ) : plugin.capabilities?.includes("hooks") ? (
                       <Zap size={20} />
                     ) : plugin.capabilities?.includes("agents") ? (
@@ -872,19 +940,7 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
                 <div className="card-pills-row">
                   {(plugin.capabilities || []).map((cap) => (
                     <span key={cap} className="market-cap-pill">
-                      {cap === "skills" ? (
-                        <Sparkles size={9} />
-                      ) : cap === "hooks" ? (
-                        <Zap size={9} />
-                      ) : cap === "agents" ? (
-                        <Bot size={9} />
-                      ) : cap === "commands" ? (
-                        <Terminal size={9} />
-                      ) : cap === "rules" ? (
-                        <Shield size={9} />
-                      ) : (
-                        <Tag size={9} />
-                      )}
+                      {capabilityIcon(cap, 9)}
                       <span>{cap}</span>
                     </span>
                   ))}
@@ -976,7 +1032,7 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
                 plugin.version &&
                 (plugin.installedVersion || "") !== plugin.version
             );
-            const isOfficial = (plugin.author || "").toLowerCase().includes("nexus");
+            const isOfficial = isOfficialPlugin(plugin);
 
             return (
               <div
@@ -987,6 +1043,10 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
                 <div className="list-icon-avatar">
                   {isDev ? (
                     <FolderCode size={18} />
+                  ) : plugin.capabilities?.includes("mcp") ? (
+                    <Server size={18} />
+                  ) : plugin.capabilities?.includes("tools") ? (
+                    <Wrench size={18} />
                   ) : plugin.capabilities?.includes("hooks") ? (
                     <Zap size={18} />
                   ) : plugin.capabilities?.includes("agents") ? (
@@ -1146,30 +1206,12 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
                 {(selectedPlugin.capabilities || []).map((cap) => (
                   <div key={cap} className="modal-cap-card">
                     <div className="cap-icon-wrap">
-                      {cap === "skills" ? (
-                        <Sparkles size={16} />
-                      ) : cap === "agents" ? (
-                        <Bot size={16} />
-                      ) : cap === "commands" ? (
-                        <Terminal size={16} />
-                      ) : cap === "rules" ? (
-                        <Shield size={16} />
-                      ) : (
-                        <Zap size={16} />
-                      )}
+                      {capabilityIcon(cap, 16)}
                     </div>
                     <div>
                       <strong className="cap-card-title">{cap.toUpperCase()}</strong>
                       <p className="cap-card-sub">
-                        {cap === "skills"
-                          ? "Injects procedural skill knowledge and guidelines for agent execution."
-                          : cap === "agents"
-                          ? "Equips specialist subagents accessible via agent delegation."
-                          : cap === "commands"
-                          ? "Registers custom slash commands in chat."
-                          : cap === "rules"
-                          ? "Provides framework standards and coding best practices."
-                          : "Executes lifecycle hooks on agent steps and events."}
+                        {describeCapability(cap)}
                       </p>
                     </div>
                   </div>
@@ -1315,9 +1357,9 @@ export function PluginMarketplace({ hasProject }: { hasProject: boolean }) {
           }
           message={
             confirmTarget.type === "uninstall"
-              ? `This will remove the plugin bundle from this project's .nexus/plugins folder. Its skills, subagents, rules, and hooks will no longer be available during agent runs.`
+              ? `This will remove the installed plugin bundle and dispose its tools, MCP servers, skills, sub-agents, commands, rules, and hooks.`
               : confirmTarget.plugin.installed
-              ? `This will remove the plugin from your developer catalog AND uninstall its bundle from this project. The source folder on your computer will remain intact.`
+              ? `This will remove the plugin from your developer catalog AND uninstall its bundle. The source folder on your computer will remain intact.`
               : `This will remove the plugin from your developer catalog. The source folder on your computer will remain intact.`
           }
           confirmLabel={confirmTarget.type === "uninstall" ? "Uninstall" : "Remove"}

@@ -4,6 +4,15 @@ import {
   ChevronDown,
   ChevronUp,
   GitBranch,
+  GitCommitHorizontal,
+  Undo2,
+  RotateCcw,
+  Maximize2,
+  Plus,
+  Minus,
+  Check,
+  Columns2,
+  AlignJustify,
 } from "lucide-react";
 import type { WorkspaceDiffFile, SplitDiffRow } from "../types.js";
 import { fileIcon } from "../utils/format.js";
@@ -43,13 +52,11 @@ export function parseUnifiedGitDiff(patch: string): GitDiffParsedLine[] {
         curOldLine = Number(match[1]);
         curNewLine = Number(match[2]);
       }
-      if (parsed.length > 0) {
-        parsed.push({
-          type: "hunk",
-          sign: " ",
-          text: line,
-        });
-      }
+      parsed.push({
+        type: "hunk",
+        sign: " ",
+        text: line,
+      });
       continue;
     }
 
@@ -82,19 +89,146 @@ export function parseUnifiedGitDiff(patch: string): GitDiffParsedLine[] {
   return parsed;
 }
 
-// Retain legacy parseDiffPatch export for compatibility
+/** Parse a unified diff patch into paired side-by-side SplitDiffRow entries. */
 export function parseDiffPatch(patch: string): SplitDiffRow[] {
-  return [];
+  if (!patch) return [];
+  const rawLines = patch.split(/\r?\n/);
+  const rows: SplitDiffRow[] = [];
+  let oldLine = 1;
+  let newLine = 1;
+  let dels: Array<{ number: number; text: string }> = [];
+  let adds: Array<{ number: number; text: string }> = [];
+
+  const flushRuns = () => {
+    const maxLen = Math.max(dels.length, adds.length);
+    for (let i = 0; i < maxLen; i++) {
+      const d = dels[i];
+      const a = adds[i];
+      if (d && a) {
+        rows.push({ kind: "change", old: d, new: a });
+      } else if (d) {
+        rows.push({ kind: "deleted", old: d });
+      } else if (a) {
+        rows.push({ kind: "added", new: a });
+      }
+    }
+    dels = [];
+    adds = [];
+  };
+
+  for (const line of rawLines) {
+    if (
+      line.startsWith("diff --git") ||
+      line.startsWith("index ") ||
+      line.startsWith("--- ") ||
+      line.startsWith("+++ ") ||
+      line.startsWith("\\ No newline")
+    ) {
+      continue;
+    }
+    if (line.startsWith("@@")) {
+      flushRuns();
+      const match = line.match(/@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (match) {
+        oldLine = Number(match[1]);
+        newLine = Number(match[2]);
+      }
+      rows.push({ kind: "hunk", text: line });
+      continue;
+    }
+    if (line.startsWith("-")) {
+      dels.push({ number: oldLine++, text: line.slice(1) });
+      continue;
+    }
+    if (line.startsWith("+")) {
+      adds.push({ number: newLine++, text: line.slice(1) });
+      continue;
+    }
+    flushRuns();
+    const content = line.startsWith(" ") ? line.slice(1) : line;
+    rows.push({
+      kind: "context",
+      old: { number: oldLine++, text: content },
+      new: { number: newLine++, text: content },
+    });
+  }
+  flushRuns();
+  return rows;
 }
 
 export function DiffPatch({
   patch,
+  filePath,
+  viewMode = "inline",
+  onStageHunk,
+  onRevertHunk,
 }: {
   patch: string;
   filePath?: string;
   viewMode?: "inline" | "split";
+  onStageHunk?: (filePath: string, hunkHeader: string) => void;
   onRevertHunk?: (filePath: string, hunkHeader: string) => void;
 }) {
+  if (viewMode === "split") {
+    const splitRows = parseDiffPatch(patch);
+    if (!splitRows.length) {
+      return <div className="git-diff-no-patch">No patch available for this file.</div>;
+    }
+    return (
+      <div className="git-diff-code-panel git-diff-split-panel">
+        {splitRows.map((row, idx) =>
+          row.kind === "hunk" ? (
+            <div key={idx} className="git-diff-code-line hunk">
+              <span className="git-diff-line-num">…</span>
+              <code className="git-diff-line-text">{row.text || " "}</code>
+              {filePath && onStageHunk && row.text && (
+                <button
+                  type="button"
+                  className="git-diff-action-btn"
+                  style={{ marginLeft: "auto", flexShrink: 0 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onStageHunk(filePath, row.text!);
+                  }}
+                  title="Stage this hunk"
+                >
+                  <Plus size={11} />
+                  <span>Stage hunk</span>
+                </button>
+              )}
+              {filePath && onRevertHunk && row.text && (
+                <button
+                  type="button"
+                  className="git-diff-action-btn"
+                  style={{ marginLeft: onStageHunk ? 4 : "auto", flexShrink: 0 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRevertHunk(filePath, row.text!);
+                  }}
+                  title="Revert this hunk"
+                >
+                  <RotateCcw size={11} />
+                  <span>Revert hunk</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div key={idx} className="git-diff-split-row">
+              <div className={`git-diff-split-cell ${row.old ? (row.kind === "deleted" || row.kind === "change" ? "deleted" : "context") : "empty"}`}>
+                <span className="git-diff-line-num">{row.old?.number ?? ""}</span>
+                <code className="git-diff-line-text">{row.old?.text ?? " "}</code>
+              </div>
+              <div className={`git-diff-split-cell ${row.new ? (row.kind === "added" || row.kind === "change" ? "added" : "context") : "empty"}`}>
+                <span className="git-diff-line-num">{row.new?.number ?? ""}</span>
+                <code className="git-diff-line-text">{row.new?.text ?? " "}</code>
+              </div>
+            </div>
+          )
+        )}
+      </div>
+    );
+  }
+
   const lines = parseUnifiedGitDiff(patch);
   if (!lines.length) {
     return <div className="git-diff-no-patch">No patch available for this file.</div>;
@@ -107,6 +241,36 @@ export function DiffPatch({
             {line.type === "hunk" ? "…" : (line.lineNum ?? "")}
           </span>
           <code className="git-diff-line-text">{line.text || " "}</code>
+          {line.type === "hunk" && filePath && onStageHunk && (
+            <button
+              type="button"
+              className="git-diff-action-btn"
+              style={{ marginLeft: "auto", flexShrink: 0 }}
+              onClick={(e) => {
+                e.stopPropagation();
+                onStageHunk(filePath, line.text);
+              }}
+              title="Stage this hunk"
+            >
+              <Plus size={11} />
+              <span>Stage hunk</span>
+            </button>
+          )}
+          {line.type === "hunk" && filePath && onRevertHunk && (
+            <button
+              type="button"
+              className="git-diff-action-btn"
+              style={{ marginLeft: onStageHunk ? 4 : "auto", flexShrink: 0 }}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRevertHunk(filePath, line.text);
+              }}
+              title="Revert this hunk"
+            >
+              <RotateCcw size={11} />
+              <span>Revert hunk</span>
+            </button>
+          )}
         </div>
       ))}
     </div>
@@ -115,7 +279,23 @@ export function DiffPatch({
 
 export function DiffView({
   diff,
+  checkpointId,
+  undoing,
+  onUndoRun,
   onRefresh,
+  onRevertFile,
+  onRevertAll,
+  onInspectFile,
+  onRevertHunk,
+  onStageFile,
+  onUnstageFile,
+  onStageAll,
+  onUnstageAll,
+  onStageHunk,
+  onCommit,
+  branches,
+  currentBranch,
+  onCheckoutBranch,
 }: {
   diff: WorkspaceDiffFile[];
   checkpointId?: string;
@@ -126,10 +306,24 @@ export function DiffView({
   onRevertAll?: () => void;
   onInspectFile?: (file: WorkspaceDiffFile) => void;
   onRevertHunk?: (path: string, hunkHeader: string) => void;
+  onStageFile?: (path: string) => void;
+  onUnstageFile?: (path: string) => void;
+  onStageAll?: () => void;
+  onUnstageAll?: () => void;
+  onStageHunk?: (path: string, hunkHeader: string) => void;
+  onCommit?: (message: string) => Promise<{ commitHash: string; branch: string; summary: string } | void>;
+  branches?: string[];
+  currentBranch?: string;
+  onCheckoutBranch?: (branch: string, createNew?: boolean) => Promise<void>;
 }) {
-  // All files start collapsed by default, exactly matching ZCode Image 1
   const [expandedFiles, setExpandedFiles] = useState<Set<string>>(new Set());
-  const [scope, setScope] = useState<string>("unstaged");
+  const [scope, setScope] = useState<string>("all");
+  const [viewMode, setViewMode] = useState<"inline" | "split">("inline");
+  const [commitMessage, setCommitMessage] = useState("");
+  const [committing, setCommitting] = useState(false);
+  const [gitFeedback, setGitFeedback] = useState<string | null>(null);
+  const [creatingBranch, setCreatingBranch] = useState(false);
+  const [newBranchName, setNewBranchName] = useState("");
 
   const toggleFile = (filePath: string) => {
     setExpandedFiles((prev) => {
@@ -153,30 +347,113 @@ export function DiffView({
 
   const filteredDiff = useMemo(() => {
     if (scope === "staged") {
-      const staged = diff.filter((f) => f.status && f.status !== "?" && f.status !== "U");
-      return staged.length > 0 ? staged : diff;
+      return diff.filter((f) => Boolean(f.staged));
+    }
+    if (scope === "unstaged") {
+      return diff.filter((f) => !f.staged);
     }
     return diff;
   }, [diff, scope]);
 
+  const handleCommitSubmit = async () => {
+    const msg = commitMessage.trim();
+    if (!msg || !onCommit || committing) return;
+    setCommitting(true);
+    setGitFeedback(null);
+    try {
+      const res = await onCommit(msg);
+      setCommitMessage("");
+      if (res && typeof res === "object" && "commitHash" in res) {
+        setGitFeedback(`Committed ${res.commitHash} on ${res.branch}`);
+      } else {
+        setGitFeedback("Changes committed.");
+      }
+    } catch (err) {
+      setGitFeedback(err instanceof Error ? err.message : "Commit failed.");
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const handleCreateBranch = async () => {
+    const name = newBranchName.trim();
+    if (!name || !onCheckoutBranch) return;
+    setGitFeedback(null);
+    try {
+      await onCheckoutBranch(name, true);
+      setNewBranchName("");
+      setCreatingBranch(false);
+      setGitFeedback(`Switched to new branch ${name}`);
+    } catch (err) {
+      setGitFeedback(err instanceof Error ? err.message : "Branch switch failed.");
+    }
+  };
+
   return (
     <div className="git-diff-view" role="region" aria-label="Git Diff Review">
-      {/* Top Scope and Action Toolbar matching ZCode Image 1 & 2 */}
+      {/* Top Scope, Branch, View Mode & Action Toolbar */}
       <div className="git-diff-toolbar">
-        <div className="git-diff-scope-dropdown">
+        <div className="git-diff-scope-dropdown" style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <select
             value={scope}
             onChange={(e) => setScope(e.target.value)}
             aria-label="Diff scope"
             className="git-diff-scope-select"
           >
-            <option value="unstaged">Unstaged</option>
-            <option value="staged">Staged</option>
             <option value="all">All Changes</option>
+            <option value="unstaged">Unstaged / Modified</option>
+            <option value="staged">Staged</option>
           </select>
+
+          {onCheckoutBranch && (
+            <div className="git-branch-control" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <GitBranch size={12} style={{ color: "var(--text-tertiary)" }} />
+              <select
+                className="git-diff-scope-select"
+                aria-label="Current Git branch"
+                value={currentBranch || branches?.[0] || "main"}
+                onChange={(e) => {
+                  const target = e.target.value;
+                  if (target === "__new__") {
+                    setCreatingBranch(true);
+                  } else {
+                    void onCheckoutBranch(target, false).catch((err) => {
+                      setGitFeedback(err instanceof Error ? err.message : "Checkout failed.");
+                    });
+                  }
+                }}
+              >
+                {(branches?.length ? branches : [currentBranch || "main"]).map((b) => (
+                  <option key={b} value={b}>{b}</option>
+                ))}
+                <option value="__new__">+ New branch…</option>
+              </select>
+            </div>
+          )}
         </div>
 
         <div className="git-diff-toolbar-actions">
+          <div className="git-diff-view-toggle" role="group" aria-label="Diff layout">
+            <button
+              type="button"
+              className={`git-diff-action-btn ${viewMode === "inline" ? "active" : ""}`}
+              onClick={() => setViewMode("inline")}
+              title="Unified diff view"
+            >
+              <AlignJustify size={11} />
+              <span>Unified</span>
+            </button>
+            <button
+              type="button"
+              className={`git-diff-action-btn ${viewMode === "split" ? "active" : ""}`}
+              onClick={() => setViewMode("split")}
+              title="Side-by-side split diff view"
+            >
+              <Columns2 size={11} />
+              <span>Split</span>
+            </button>
+          </div>
+
           {diff.length > 1 && (
             <button
               type="button"
@@ -186,6 +463,55 @@ export function DiffView({
             >
               {expandedFiles.size > 0 ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
               <span>{expandedFiles.size > 0 ? "Collapse all" : "Expand all"}</span>
+            </button>
+          )}
+
+          {diff.length > 0 && onStageAll && (
+            <button
+              type="button"
+              className="git-diff-action-btn"
+              onClick={onStageAll}
+              title="Stage all changes"
+            >
+              <Plus size={11} />
+              <span>Stage all</span>
+            </button>
+          )}
+
+          {diff.some((d) => d.staged) && onUnstageAll && (
+            <button
+              type="button"
+              className="git-diff-action-btn"
+              onClick={onUnstageAll}
+              title="Unstage all changes"
+            >
+              <Minus size={11} />
+              <span>Unstage all</span>
+            </button>
+          )}
+
+          {checkpointId && onUndoRun && (
+            <button
+              type="button"
+              className="git-diff-action-btn"
+              disabled={undoing}
+              onClick={() => onUndoRun(checkpointId)}
+              title="Rollback last agent run checkpoint"
+            >
+              <Undo2 size={12} />
+              <span>{undoing ? "Undoing…" : "Undo run"}</span>
+            </button>
+          )}
+
+          {diff.length > 0 && onRevertAll && (
+            <button
+              type="button"
+              className="git-diff-action-btn"
+              onClick={onRevertAll}
+              title="Discard all uncommitted changes"
+            >
+              <RotateCcw size={12} />
+              <span>Discard all</span>
             </button>
           )}
 
@@ -201,7 +527,63 @@ export function DiffView({
         </div>
       </div>
 
-      {/* Changed Files List matching ZCode Image 1 & 2 */}
+      {creatingBranch && (
+        <div className="git-branch-create-bar">
+          <input
+            className="input"
+            placeholder="feature/my-branch"
+            value={newBranchName}
+            onChange={(e) => setNewBranchName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void handleCreateBranch();
+              else if (e.key === "Escape") setCreatingBranch(false);
+            }}
+            autoFocus
+          />
+          <button type="button" className="git-diff-action-btn" onClick={() => void handleCreateBranch()}>
+            <Check size={11} /> Create
+          </button>
+          <button type="button" className="git-diff-action-btn" onClick={() => setCreatingBranch(false)}>
+            Cancel
+          </button>
+        </div>
+      )}
+
+      {onCommit && diff.length > 0 && (
+        <div className="git-commit-bar">
+          <input
+            className="input git-commit-input"
+            placeholder="Commit message (stages all if none staged)…"
+            value={commitMessage}
+            onChange={(e) => setCommitMessage(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void handleCommitSubmit();
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="btn-primary git-commit-btn"
+            disabled={!commitMessage.trim() || committing}
+            onClick={() => void handleCommitSubmit()}
+            title="Commit staged changes (or all changes if none staged)"
+          >
+            <GitCommitHorizontal size={13} />
+            <span>{committing ? "Committing…" : "Commit"}</span>
+          </button>
+        </div>
+      )}
+
+      {gitFeedback && (
+        <div className="git-feedback-banner">
+          <span>{gitFeedback}</span>
+          <button type="button" onClick={() => setGitFeedback(null)}>×</button>
+        </div>
+      )}
+
+      {/* Changed Files List */}
       <div className="git-diff-file-list">
         {filteredDiff.map((file) => {
           const isExpanded = expandedFiles.has(file.path);
@@ -229,8 +611,48 @@ export function DiffView({
                   <span className="git-diff-file-icon">{fileIcon(fileName)}</span>
                   <span className="git-diff-file-name">{fileName}</span>
                   {dirDisplay && <span className="git-diff-file-dir">{dirDisplay}</span>}
+                  {file.staged && <span className="git-staged-pill">Staged</span>}
                 </div>
                 <div className="git-diff-file-right">
+                  {file.staged && onUnstageFile ? (
+                    <button
+                      type="button"
+                      className="git-diff-action-btn"
+                      onClick={(e) => { e.stopPropagation(); onUnstageFile(file.path); }}
+                      title={`Unstage ${file.path}`}
+                    >
+                      <Minus size={11} />
+                    </button>
+                  ) : onStageFile ? (
+                    <button
+                      type="button"
+                      className="git-diff-action-btn"
+                      onClick={(e) => { e.stopPropagation(); onStageFile(file.path); }}
+                      title={`Stage ${file.path}`}
+                    >
+                      <Plus size={11} />
+                    </button>
+                  ) : null}
+                  {onInspectFile && (
+                    <button
+                      type="button"
+                      className="git-diff-action-btn"
+                      onClick={(e) => { e.stopPropagation(); onInspectFile(file); }}
+                      title="Open side-by-side Monaco diff"
+                    >
+                      <Maximize2 size={11} />
+                    </button>
+                  )}
+                  {onRevertFile && (
+                    <button
+                      type="button"
+                      className="git-diff-action-btn"
+                      onClick={(e) => { e.stopPropagation(); onRevertFile(file.path); }}
+                      title={`Discard changes to ${file.path}`}
+                    >
+                      <RotateCcw size={11} />
+                    </button>
+                  )}
                   <span className="git-diff-stat-add">+{file.additions}</span>
                   <span className="git-diff-stat-del">−{file.deletions}</span>
                   <span className="git-diff-chevron">
@@ -239,9 +661,14 @@ export function DiffView({
                 </div>
               </div>
 
-              {/* Inline Code Diff Panel matching Image 2 */}
               {isExpanded && (
-                <DiffPatch patch={file.patch} />
+                <DiffPatch
+                  patch={file.patch}
+                  filePath={file.path}
+                  viewMode={viewMode}
+                  onStageHunk={onStageHunk}
+                  onRevertHunk={onRevertHunk}
+                />
               )}
             </div>
           );

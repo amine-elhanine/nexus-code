@@ -167,7 +167,7 @@ try {
       if (typeof expectedCheck !== 'string') throw new Error(`Case ${benchmark.id} is missing its independent eval.test.mjs checker.`);
       const checkFixtureIntact = await restoreEvalChecker({ runRoot, workspace, expectedContents: expectedCheck });
       const check = await runLimitedProcess(process.execPath, ['--test', 'eval.test.mjs'], { cwd: workspace, env: process.env }, { timeoutMs });
-      const commandExpansionUsed = events.some((event) => event.type === 'status' && /Expanded slash command\//.test(String(event.text)));
+      const commandExpansionUsed = events.some((event) => event.type === 'status' && /Expanded slash command\s+\//i.test(String(event.text)));
       const subagentDelegationUsed = events.some((event) => event.type === 'subagent');
       const skillReadUsed = events.some((event) => event.type === 'tool' && /^Skill loaded:/i.test(String(event.text)));
       const projectRulesLoaded = events.some((event) => event.type === 'status' && /Loaded \d+ project rule file/i.test(String(event.text)));

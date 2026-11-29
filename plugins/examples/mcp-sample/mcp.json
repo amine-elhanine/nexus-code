@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "sample-echo": {
+      "transport": "stdio",
+      "name": "Sample Echo MCP",
+      "description": "Demonstrates ${PLUGIN_DIR} containment and encrypted ${SAMPLE_API_KEY} secret injection",
+      "command": "node",
+      "args": ["${PLUGIN_DIR}/server.mjs"],
+      "env": {
+        "SAMPLE_API_KEY": "${SAMPLE_API_KEY}"
+      },
+      "requiredSecrets": [
+        {
+          "key": "SAMPLE_API_KEY",
+          "label": "Sample API Key",
+          "description": "Demo key encrypted by Nexus and passed via child process env only",
+          "optional": true
+        }
+      ]
+    }
+  }
+}

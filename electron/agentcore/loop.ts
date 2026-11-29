@@ -22,9 +22,11 @@ import { normalizeArgAliases } from "../loop-prevention.js";
 
 /** The run consumed its step budget without a final answer — resumable, not fatal. */
 export class StepBudgetExceededError extends Error {
-  constructor(stepBudget: number) {
+  readonly isHardPause: boolean;
+  constructor(stepBudget: number, isHardPause = false) {
     super(`Step budget exhausted after ${stepBudget} model steps`);
     this.name = "StepBudgetExceededError";
+    this.isHardPause = isHardPause;
   }
 }
 
@@ -65,6 +67,10 @@ export interface RunAgentLoopOptions {
   /** Optional in-loop continuation hook: when the model stops without tool calls,
    *  returning a non-empty string injects it as a steering note and continues the loop. */
   shouldContinue?: (info: { text: string; stopReason: "stop" | "tool" | "length"; toolCallCount: number; messages: ChatMessage[] }) => string | null;
+  /** Optional hook drained after each tool turn to inject freshly loaded images as multimodal user content. */
+  consumePendingImages?: () => Array<{ path: string; dataUrl: string }>;
+  /** Optional FIFO live user steering queue drained safely after tool results or before loop exit. */
+  consumeSteeringMessages?: () => string[];
 }
 
 const SKILL_READ_LINE_LIMIT = 250;
@@ -142,6 +148,44 @@ function normalizeToolArgs(call: ToolCall, normalizeArgs?: (call: ToolCall) => v
   normalizeArgs?.(call);
 }
 
+const READ_ONLY_TOOLS = new Set([
+  "read_file",
+  "read_file_range",
+  "ls",
+  "glob",
+  "grep",
+  "grep_search",
+  "get_symbol_outline",
+  "find_symbol_definition",
+  "find_symbol_references",
+  "get_diagnostics",
+  "git_status_diff",
+  "view_image",
+  "web_search",
+  "web_image_search",
+  "web_video_search",
+  "fetch_url",
+  "browser_inspect",
+  "browser_fetch_api",
+  "search_notebook_sources",
+  "inspect_notebook_outline",
+  "read_notebook_passage",
+]);
+const PARALLEL_TOOL_CONCURRENCY = 4;
+const READ_ONLY_SUBAGENT_ROLES = new Set([
+  "research", "researcher", "explorer", "code-explorer", "code-architect", "architect",
+  "code-reviewer", "security-reviewer", "docs-lookup", "comment-analyzer",
+  "database-reviewer", "a11y-architect", "agent-evaluator",
+]);
+function isParallelReadCall(call: ToolCall): boolean {
+  if (READ_ONLY_TOOLS.has(call.name)) return true;
+  if (call.name === "delegate_task") {
+    const role = String((call.args as Record<string, unknown> | undefined)?.role ?? "").trim().toLowerCase();
+    return READ_ONLY_SUBAGENT_ROLES.has(role);
+  }
+  return false;
+}
+
 export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerator<AgentLoopEvent, { messages: ChatMessage[]; answer: string; stopReason?: "stop" | "tool" | "length" }, unknown> {
   const { client, messages, tools, middleware = [], stepBudget, signal, onEvent } = options;
   if (signal?.aborted) throw new Error("Run cancelled");
@@ -162,6 +206,7 @@ export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerato
       temperature: options.temperature ?? 0.1,
       maxOutputTokens: options.maxOutputTokens,
       reasoningEffort: options.reasoningEffort,
+      runId: options.runId,
       signal,
     };
 
@@ -170,6 +215,7 @@ export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerato
     let pendingCalls: ToolCall[] = [];
     let usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number } | undefined;
     let stopReason: "stop" | "tool" | "length" = "stop";
+    let providerMeta: Record<string, unknown> | undefined;
 
     for await (const event of client.stream(request)) {
       if (signal?.aborted) throw new Error("Run cancelled");
@@ -187,6 +233,7 @@ export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerato
       } else if (event.type === "done") {
         usage = event.usage;
         stopReason = event.stopReason;
+        providerMeta = event.providerMeta;
         if (event.toolCalls?.length && typeof event.text === "string") text = event.text;
         else if (event.text && !text) text = event.text;
         pendingCalls = event.toolCalls;
@@ -207,6 +254,7 @@ export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerato
     const assistant = assistantMsg(text || "", calls.length ? calls : undefined);
     (assistant as any).stopReason = stopReason;
     if (usage) (assistant as any).usage = usage;
+    if (providerMeta) (assistant as any).providerMeta = providerMeta;
     messages.push(assistant);
 
     if (!calls.length) {
@@ -229,6 +277,14 @@ export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerato
           continue;
         }
       }
+      const steeredAtEnd = options.consumeSteeringMessages?.() ?? [];
+      if (steeredAtEnd.length > 0 && step + 1 < maxSteps) {
+        onEvent?.({ type: "step", messages: [...messages] });
+        messages.push(
+          userMsg(`[Live User Steering — incorporate immediately and continue]:\n${steeredAtEnd.join("\n\n")}`)
+        );
+        continue;
+      }
       answer = text;
       onEvent?.({ type: "step", messages: [...messages] });
       onEvent?.({ type: "done", messages: [...messages], answer, toolCallCount, stopReason });
@@ -237,8 +293,62 @@ export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerato
     lengthContinuations = 0;
     inLoopContinuations = 0;
 
-    for (const call of calls) {
+    // Partition calls into contiguous runs: read-only runs execute concurrently
+    // (bounded concurrency) while mutating calls run strictly one-by-one, and
+    // tool_result / messages push always preserve the exact original call order.
+    let idx = 0;
+    while (idx < calls.length) {
       if (signal?.aborted) throw new Error("Run cancelled");
+      const firstReadOnly = isParallelReadCall(calls[idx]);
+      if (firstReadOnly && idx + 1 < calls.length && isParallelReadCall(calls[idx + 1])) {
+        const batch: ToolCall[] = [];
+        while (idx < calls.length && isParallelReadCall(calls[idx])) {
+          batch.push(calls[idx]);
+          idx++;
+        }
+        const results = new Array<{ content: string; isError: boolean }>(batch.length);
+        for (const call of batch) {
+          normalizeToolArgs(call, options.normalizeArgs);
+          toolCallCount++;
+          onEvent?.({ type: "tool_call", call });
+        }
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < batch.length) {
+            const slot = cursor++;
+            const call = batch[slot];
+            if (signal?.aborted) throw new Error("Run cancelled");
+            const tool = toolByName.get(call.name);
+            const request2: ToolCallRequest = { call, tool, toolCallId: call.id, runId: options.runId };
+            if (!tool) {
+              results[slot] = {
+                content: `Error: unknown tool '${call.name}'. Available tools: ${[...toolByName.keys()].join(", ") || "(none)"}. Use one of the listed tools exactly as named.`,
+                isError: true,
+              };
+            } else {
+              try {
+                results[slot] = await runToolMiddleware(middleware, request2, async (req) => {
+                  return await tool.execute(req.call.args, { signal, runId: options.runId });
+                });
+              } catch (error: any) {
+                results[slot] = { content: `Tool execution error: ${error instanceof Error ? error.message : String(error)}`, isError: true };
+              }
+            }
+          }
+        };
+        await Promise.all(
+          Array.from({ length: Math.min(PARALLEL_TOOL_CONCURRENCY, batch.length) }, () => worker()),
+        );
+        for (let b = 0; b < batch.length; b++) {
+          const call = batch[b];
+          const result = results[b];
+          messages.push(toolMsg(call.id, result.content, call.name, result.isError));
+          onEvent?.({ type: "tool_result", call, result: result.content, isError: result.isError });
+        }
+        continue;
+      }
+
+      const call = calls[idx++];
       normalizeToolArgs(call, options.normalizeArgs);
       toolCallCount++;
       const tool = toolByName.get(call.name);
@@ -262,6 +372,21 @@ export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerato
       }
       messages.push(toolMsg(call.id, result.content, call.name, result.isError));
       onEvent?.({ type: "tool_result", call, result: result.content, isError: result.isError });
+    }
+    const pendingImages = options.consumePendingImages?.();
+    if (pendingImages && pendingImages.length > 0) {
+      messages.push(
+        userMsg([
+          { type: "text", text: `[Loaded image(s) for visual inspection: ${pendingImages.map((img) => img.path).join(", ")}]` },
+          ...pendingImages.map((img) => ({ type: "image" as const, url: img.dataUrl })),
+        ])
+      );
+    }
+    const steeredAfterTools = options.consumeSteeringMessages?.() ?? [];
+    if (steeredAfterTools.length > 0) {
+      messages.push(
+        userMsg(`[Live User Steering — incorporate immediately without restarting completed work]:\n${steeredAfterTools.join("\n\n")}`)
+      );
     }
     onEvent?.({ type: "step", messages: [...messages] });
   }

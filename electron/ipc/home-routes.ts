@@ -3,17 +3,26 @@
 import { ipcMain } from "electron";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { getHomeMemory, getHomeSession, listHomeSessions, createHomeSession, deleteHomeSession, updateHomeMemory, updateHomeSession, truncateHomeSessionFromMessage, forkHomeSessionAtMessage } from "../store.js";
-import { removeSessionFromManifest, downloadHomeFile, ensureHomeDir, listHomeFiles, listHomeSessionFiles, listHomeSessionFilesForDeletion, openHomeFolder, openHomeFile, readHomeFile } from "../home-service.js";
+import { getHomeMemory, getHomeSession, listHomeSessions, createHomeSession, deleteHomeSession, updateHomeMemory, updateHomeSession, truncateHomeSessionFromMessage, forkHomeSessionAtMessage, switchSessionBranch } from "../store.js";
+import { removeSessionFromManifest, downloadHomeFile, ensureHomeDir, listHomeFiles, listHomeSessionFiles, listHomeSessionFilesForDeletion, openHomeFolder, openHomeFile, readHomeFile, writeHomeFile } from "../home-service.js";
 import { homeTaskJournalPath } from "../home-task-service.js";
 import { codeTaskJournalPath } from "../code-task-service.js";
 import { deleteSessionTelemetry } from "../artifacts-service.js";
 import { parseHomeMemory, removeMemoryFact } from "../home-memory-service.js";
-import { getArtifactVersions, restoreArtifactVersion, snapshotArtifactVersion } from "../home-artifact-service.js";
+import { getArtifactVersions, readArtifactVersionContent, restoreArtifactVersion, snapshotArtifactVersion } from "../home-artifact-service.js";
+import { synthesizeSpeech, transcribeAudio } from "../voice-service.js";
 import type { MainIpcContext } from "./context.js";
-import { assertPayload, HomeSessionUpdateSchema } from "./schemas.js";
+import { assertPayload, HomeSessionUpdateSchema, HomeWriteFileSchema, VoiceSpeakSchema, VoiceTranscribeSchema } from "./schemas.js";
 
-export function registerHomeRoutes(_ctx: MainIpcContext): void {
+async function resolveArtifactRoot(ctx: MainIpcContext, scope?: "home" | "code"): Promise<string> {
+  if (scope === "code") {
+    const activeRoot = ctx.active().projectRoot;
+    if (activeRoot) return activeRoot;
+  }
+  return ensureHomeDir();
+}
+
+export function registerHomeRoutes(ctx: MainIpcContext): void {
   ipcMain.handle("home:get", async () => {
     const homeRoot = await ensureHomeDir();
     return { project: { id: "home", name: "Home", root: homeRoot }, root: homeRoot };
@@ -73,6 +82,10 @@ export function registerHomeRoutes(_ctx: MainIpcContext): void {
     return listHomeSessionFilesForDeletion(sessionId, sessions);
   });
   ipcMain.handle("home:readFile", (_event, relativePath: string) => readHomeFile(relativePath));
+  ipcMain.handle("home:writeFile", (_event, payload: { relPath: string; content: string; sessionId?: string }) => {
+    assertPayload(HomeWriteFileSchema, payload ?? {}, "home:writeFile");
+    return writeHomeFile(payload.relPath, payload.content, payload.sessionId);
+  });
   ipcMain.handle("home:download", (_event, relativePath: string) => downloadHomeFile(relativePath));
   ipcMain.handle("home:openFolder", () => openHomeFolder());
   ipcMain.handle("home:openFile", (_event, relativePath: string) => openHomeFile(relativePath));
@@ -89,16 +102,20 @@ export function registerHomeRoutes(_ctx: MainIpcContext): void {
   });
 
   // ── Canvas Artifact Version History IPC ──
-  ipcMain.handle("home:artifact:versions", async (_event, relPath: string) => {
-    const root = await ensureHomeDir();
+  ipcMain.handle("home:artifact:versions", async (_event, relPath: string, scope?: "home" | "code") => {
+    const root = await resolveArtifactRoot(ctx, scope);
     return getArtifactVersions(root, relPath);
   });
-  ipcMain.handle("home:artifact:restoreVersion", async (_event, relPath: string, version: number) => {
-    const root = await ensureHomeDir();
+  ipcMain.handle("home:artifact:readVersion", async (_event, relPath: string, version: number, scope?: "home" | "code") => {
+    const root = await resolveArtifactRoot(ctx, scope);
+    return readArtifactVersionContent(root, relPath, version);
+  });
+  ipcMain.handle("home:artifact:restoreVersion", async (_event, relPath: string, version: number, scope?: "home" | "code") => {
+    const root = await resolveArtifactRoot(ctx, scope);
     return restoreArtifactVersion(root, relPath, version);
   });
-  ipcMain.handle("home:artifact:snapshot", async (_event, relPath: string) => {
-    const root = await ensureHomeDir();
+  ipcMain.handle("home:artifact:snapshot", async (_event, relPath: string, scope?: "home" | "code") => {
+    const root = await resolveArtifactRoot(ctx, scope);
     return snapshotArtifactVersion(root, relPath);
   });
 
@@ -108,5 +125,18 @@ export function registerHomeRoutes(_ctx: MainIpcContext): void {
   });
   ipcMain.handle("home:session:fork", async (_event, sessionId: string, messageIndex: number, newTitle?: string) => {
     return forkHomeSessionAtMessage(sessionId, messageIndex, newTitle);
+  });
+  ipcMain.handle("home:session:switchBranch", async (_event, sessionId: string, forkIndex: number, targetIndex: number) => {
+    return switchSessionBranch(null, sessionId, forkIndex, targetIndex);
+  });
+
+  // ── Voice Dictation & Speech Synthesis IPC ──
+  ipcMain.handle("voice:transcribe", async (_event, payload: { audioBase64: string; mimeType?: string; providerId?: string; language?: string }) => {
+    assertPayload(VoiceTranscribeSchema, payload ?? {}, "voice:transcribe");
+    return transcribeAudio(payload);
+  });
+  ipcMain.handle("voice:speak", async (_event, payload: { text: string; providerId?: string; voice?: string }) => {
+    assertPayload(VoiceSpeakSchema, payload ?? {}, "voice:speak");
+    return synthesizeSpeech(payload);
   });
 }

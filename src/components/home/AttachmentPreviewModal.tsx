@@ -4,6 +4,7 @@ import { safeMarkdown } from "../../markdown.js";
 import { sanitizeHtml } from "../../utils/sanitizeHtml.js";
 import { attachmentKind, formatAttachmentSize, loadAttachmentBytes } from "../../utils/attachments.js";
 import { fixPptxRenderedSlide } from "../../utils/pptx-preview.js";
+import { renderSpreadsheetToSheets } from "../../utils/spreadsheetPreview.js";
 import type { ChatAttachment } from "../../types.js";
 
 export function AttachmentPreviewModal({
@@ -58,17 +59,7 @@ export function AttachmentPreviewModal({
             throw new Error("This Word file can't be previewed in-app (legacy .doc?). Download to open it.");
           }
         } else if (kind === "xlsx") {
-          const XLSX = await import("xlsx");
-          if (cancelled) return;
-          const ext = attachment.name.split(".").pop()?.toLowerCase();
-          const workbook =
-            ext === "csv" || ext === "tsv"
-              ? XLSX.read(new TextDecoder().decode(bytes), { type: "string" })
-              : XLSX.read(bytes, { type: "array" });
-          const rendered = workbook.SheetNames.map((name) => ({
-            name,
-            html: XLSX.utils.sheet_to_html(workbook.Sheets[name] || {}),
-          }));
+          const rendered = await renderSpreadsheetToSheets(bytes, attachment.name);
           if (cancelled) return;
           setSheets(rendered);
           setActiveSheet(0);

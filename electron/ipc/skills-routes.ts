@@ -16,7 +16,9 @@ import {
   readSkillContent, setSkillModes,
 } from "../skills-service.js";
 import type { MainIpcContext } from "./context.js";
-import { assertPayload, ConfigToggleSchema, SkillsImportSchema, SkillCreateSchema, SkillSetModesSchema, SkillChangeScopeSchema } from "./schemas.js";
+import { assertPayload, ConfigToggleSchema, SkillsImportSchema, SkillCreateSchema, SkillSetModesSchema, SkillChangeScopeSchema, SelfImproveLessonDeleteSchema, SelfImproveSkillPromoteSchema } from "./schemas.js";
+import { deleteLesson, loadLessons, promoteDraftSkill } from "../agent/self-improvement.js";
+import { summarizeTelemetry } from "../agent/run-telemetry.js";
 
 export function registerSkillsRoutes(ctx: MainIpcContext): void {
   ipcMain.handle("hooks:config:get", () => getHooksConfig());
@@ -97,5 +99,38 @@ export function registerSkillsRoutes(ctx: MainIpcContext): void {
   ipcMain.handle("skills:open-folder", async (_event, scope: "global" | "project") => {
     const root = scope === "project" ? ctx.requireRoot() : (ctx.active().projectRoot || "");
     return openSkillsFolder(scope, root);
+  });
+  ipcMain.handle("self-improve:lessons:list", () => {
+    const root = ctx.active().projectRoot;
+    return root ? loadLessons(root) : [];
+  });
+  ipcMain.handle("self-improve:lessons:delete", (_event, input: { lessonId: string }) => {
+    assertPayload(SelfImproveLessonDeleteSchema, input, "self-improve:lessons:delete");
+    return deleteLesson(ctx.requireRoot(), input.lessonId);
+  });
+  ipcMain.handle("self-improve:telemetry:summary", () => {
+    const root = ctx.active().projectRoot;
+    return root
+      ? summarizeTelemetry(root)
+      : {
+          totalRuns: 0,
+          passedRuns: 0,
+          failedRuns: 0,
+          interruptedRuns: 0,
+          undoneRuns: 0,
+          totalRepairs: 0,
+          totalCost: 0,
+          totalTokens: 0,
+          avgDurationMs: 0,
+          avgToolCalls: 0,
+          passRate: null,
+          recent: [],
+        };
+  });
+  ipcMain.handle("self-improve:skills:promote", async (_event, input: { skillPath: string }) => {
+    assertPayload(SelfImproveSkillPromoteSchema, input, "self-improve:skills:promote");
+    const res = await promoteDraftSkill(input.skillPath, ctx.active().projectRoot);
+    ctx.window()?.webContents.send("skills:changed");
+    return res;
   });
 }

@@ -625,12 +625,18 @@ export function ModelSelect({
 
   const supportedEfforts = resolveModelEfforts(selectedProviderId, selectedModel, provider, def);
 
-  // Display detected efforts if available, else standard reasoning levels
+  // Display detected efforts only when the model actually supports reasoning effort
   const displayEfforts = useMemo(() => {
     if (supportedEfforts.length > 0) return supportedEfforts;
     if (discoveredEfforts && discoveredEfforts.length > 0) return discoveredEfforts;
-    return ["low", "medium", "high", "max"];
+    return [];
   }, [supportedEfforts, discoveredEfforts]);
+
+  useEffect(() => {
+    if (displayEfforts.length === 0 && isEffortOpen) {
+      setIsEffortOpen(false);
+    }
+  }, [displayEfforts.length, isEffortOpen]);
 
   const hasSelectedModel = Boolean(selectedModel);
 
@@ -776,86 +782,88 @@ export function ModelSelect({
         document.body
       )}
 
-      <button
-        ref={effortBtnRef}
-        type="button"
-        disabled={!hasSelectedModel}
-        className={`effort-select${isEffortOpen ? " active" : ""}${!hasSelectedModel ? " disabled" : ""}`}
-        onClick={() => {
-          if (!hasSelectedModel) return;
-          if (!isEffortOpen) {
-            updateEffortMenuPos();
-            setIsModelOpen(false);
-            setIsEffortOpen(true);
-          } else {
-            setIsEffortOpen(false);
-          }
-        }}
-        title={hasSelectedModel ? `Reasoning effort for ${selectedModel}` : "Select a model to set reasoning effort"}
-        aria-haspopup="dialog"
-        aria-expanded={isEffortOpen}
-      >
-        <span className="effort-badge">EFFORT</span>
-        <span className="effort-select-text">{formatEffortLabel(selectedEffort || "auto")}</span>
-        <ChevronDown size={11} className={`effort-select-chevron${isEffortOpen ? " open" : ""}`} />
-      </button>
-
-      {isEffortOpen && effortMenuPos && typeof document !== "undefined" && createPortal(
-        <div
-          ref={effortMenuRef}
-          className={`effort-menu-popover placement-${effortMenuPos.placement}`}
-          style={{
-            position: "fixed",
-            left: `${effortMenuPos.left}px`,
-            top: effortMenuPos.top !== undefined ? `${effortMenuPos.top}px` : undefined,
-            bottom: effortMenuPos.bottom !== undefined ? `${effortMenuPos.bottom}px` : undefined,
-            zIndex: 99999,
-          }}
-          role="dialog"
-          aria-label="Reasoning Effort"
-        >
-          <div className="effort-menu-header">
-            <span>Reasoning Effort</span>
-          </div>
-
-          <div className="effort-menu-list">
-            <button
-              type="button"
-              className={`effort-menu-item${!selectedEffort ? " selected" : ""}`}
-              onClick={() => {
-                if (switchEffort) switchEffort("");
-                else switchModel(selectedProviderId, selectedModel, "");
+      {hasSelectedModel && displayEfforts.length > 0 && (
+        <>
+          <button
+            ref={effortBtnRef}
+            type="button"
+            className={`effort-select${isEffortOpen ? " active" : ""}`}
+            onClick={() => {
+              if (!isEffortOpen) {
+                updateEffortMenuPos();
+                setIsModelOpen(false);
+                setIsEffortOpen(true);
+              } else {
                 setIsEffortOpen(false);
-              }}
-            >
-              <div className="effort-item-text">
-                <span className="effort-item-name">Auto</span>
-                <span className="effort-item-badge">Default</span>
-              </div>
-              {!selectedEffort && <Check size={12} className="effort-item-check" />}
-            </button>
+              }
+            }}
+            title={`Reasoning effort for ${selectedModel}`}
+            aria-haspopup="dialog"
+            aria-expanded={isEffortOpen}
+          >
+            <span className="effort-badge">EFFORT</span>
+            <span className="effort-select-text">{formatEffortLabel(selectedEffort || "auto")}</span>
+            <ChevronDown size={11} className={`effort-select-chevron${isEffortOpen ? " open" : ""}`} />
+          </button>
 
-            {displayEfforts.map((eff) => {
-              const isSelected = selectedEffort?.toLowerCase() === eff.toLowerCase();
-              return (
+          {isEffortOpen && effortMenuPos && typeof document !== "undefined" && createPortal(
+            <div
+              ref={effortMenuRef}
+              className={`effort-menu-popover placement-${effortMenuPos.placement}`}
+              style={{
+                position: "fixed",
+                left: `${effortMenuPos.left}px`,
+                top: effortMenuPos.top !== undefined ? `${effortMenuPos.top}px` : undefined,
+                bottom: effortMenuPos.bottom !== undefined ? `${effortMenuPos.bottom}px` : undefined,
+                zIndex: 99999,
+              }}
+              role="dialog"
+              aria-label="Reasoning Effort"
+            >
+              <div className="effort-menu-header">
+                <span>Reasoning Effort</span>
+              </div>
+
+              <div className="effort-menu-list">
                 <button
-                  key={eff}
                   type="button"
-                  className={`effort-menu-item${isSelected ? " selected" : ""}`}
+                  className={`effort-menu-item${!selectedEffort ? " selected" : ""}`}
                   onClick={() => {
-                    if (switchEffort) switchEffort(eff);
-                    else switchModel(selectedProviderId, selectedModel, eff);
+                    if (switchEffort) switchEffort("");
+                    else switchModel(selectedProviderId, selectedModel, "");
                     setIsEffortOpen(false);
                   }}
                 >
-                  <span className="effort-item-name">{formatEffortLabel(eff)}</span>
-                  {isSelected && <Check size={12} className="effort-item-check" />}
+                  <div className="effort-item-text">
+                    <span className="effort-item-name">Auto</span>
+                    <span className="effort-item-badge">Default</span>
+                  </div>
+                  {!selectedEffort && <Check size={12} className="effort-item-check" />}
                 </button>
-              );
-            })}
-          </div>
-        </div>,
-        document.body
+
+                {displayEfforts.map((eff) => {
+                  const isSelected = selectedEffort?.toLowerCase() === eff.toLowerCase();
+                  return (
+                    <button
+                      key={eff}
+                      type="button"
+                      className={`effort-menu-item${isSelected ? " selected" : ""}`}
+                      onClick={() => {
+                        if (switchEffort) switchEffort(eff);
+                        else switchModel(selectedProviderId, selectedModel, eff);
+                        setIsEffortOpen(false);
+                      }}
+                    >
+                      <span className="effort-item-name">{formatEffortLabel(eff)}</span>
+                      {isSelected && <Check size={12} className="effort-item-check" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>,
+            document.body
+          )}
+        </>
       )}
 
       {hasSelectedModel && (
@@ -910,9 +918,11 @@ export function AgentView({
   onOpenArtifact,
   onOpenImage,
   onOpenAttachment,
+  onOpenFile,
   onOpenDiff,
   onMergeSuccess,
   onDiscardSuccess,
+  onCreateWorktree,
   attachedImages,
   setAttachedImages,
   attachments,
@@ -922,6 +932,12 @@ export function AgentView({
   onRefreshSkills,
   onTruncateSession,
   onForkSession,
+  onSwitchBranch,
+  onRecordFeedback,
+  activeSession,
+  onSteer,
+  isolateWorktree = false,
+  onToggleIsolateWorktree,
   codeRightSidebarOpen,
   onOpenInspector,
   onOpenEditor,
@@ -938,6 +954,9 @@ export function AgentView({
   submit: (override?: string) => void;
   running: boolean;
   onStop: () => void;
+  onSteer?: (message?: string) => void;
+  isolateWorktree?: boolean;
+  onToggleIsolateWorktree?: (next: boolean) => void;
   streamingText: string;
   liveEvents: ChatItem[];
   mode: string;
@@ -966,9 +985,11 @@ export function AgentView({
   onOpenArtifact?: (artifact: ArtifactItem) => void;
   onOpenImage?: (src: string) => void;
   onOpenAttachment?: (attachment: ChatAttachment) => void;
+  onOpenFile?: (filePath: string) => void;
   onOpenDiff?: () => void;
   onMergeSuccess?: () => void;
   onDiscardSuccess?: () => void;
+  onCreateWorktree?: () => void;
   attachedImages: string[];
   setAttachedImages: React.Dispatch<React.SetStateAction<string[]>>;
   attachments: ChatAttachment[];
@@ -978,6 +999,9 @@ export function AgentView({
   onRefreshSkills?: () => void;
   onTruncateSession?: (fromIndex: number) => Promise<any>;
   onForkSession?: (fromIndex: number) => Promise<any>;
+  onSwitchBranch?: (forkIndex: number, targetIndex: number) => Promise<any>;
+  onRecordFeedback?: (messageIndex: number, feedback: "up" | "down" | null) => Promise<any>;
+  activeSession?: import("../types.js").SessionRecord | null;
   codeRightSidebarOpen?: boolean;
   onOpenInspector?: (section?: "tasks" | "goals") => void;
   onOpenEditor?: () => void;
@@ -1028,10 +1052,22 @@ export function AgentView({
   const [mentionIndex, setMentionIndex] = useState(0);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
+  const lastSkillsFetchRef = useRef<number>(0);
+
+  useEffect(() => {
+    const onWidgetAsk = (event: Event) => {
+      const prompt = (event as CustomEvent<string>).detail;
+      if (typeof prompt !== "string" || !prompt.trim()) return;
+      if (!running) submit(prompt);
+      else setDraft(prompt);
+    };
+    window.addEventListener("nexus:widget-ask", onWidgetAsk);
+    return () => window.removeEventListener("nexus:widget-ask", onWidgetAsk);
+  }, [running, submit, setDraft]);
 
   const matchingCommands = useMemo(() => {
     if (slashQuery === null) return [];
-    return filterSlashCommands(slashQuery, customCommands, DEFAULT_SLASH_COMMANDS);
+    return filterSlashCommands(slashQuery, customCommands, DEFAULT_SLASH_COMMANDS, "code");
   }, [slashQuery, customCommands]);
 
   const latestPlan = useMemo(() => extractLatestPlan(liveEvents, messages, running), [liveEvents, messages, running]);
@@ -1049,6 +1085,7 @@ export function AgentView({
           onOpenArtifact={onOpenArtifact}
           onOpenImage={onOpenImage}
           onOpenAttachment={onOpenAttachment}
+          onOpenFile={onOpenFile}
         />
       );
       pendingActivity = [];
@@ -1067,15 +1104,29 @@ export function AgentView({
       flushActivity();
       const turnArtifacts = message.role === "assistant" && pendingArtifacts.length > 0 ? [...pendingArtifacts] : undefined;
       pendingArtifacts = [];
+      const bGroup = activeSession?.branches?.[String(index)];
+      const branchTotal = bGroup?.allVariants?.length
+        ? bGroup.allVariants.length + (bGroup.activeIdx >= bGroup.allVariants.length && index < messages.length ? 1 : 0)
+        : 0;
+      const branchInfo = branchTotal > 1 && bGroup
+        ? { forkIndex: index, current: Math.min(bGroup.activeIdx, branchTotal - 1) + 1, total: branchTotal }
+        : undefined;
       transcriptNodes.push(
         <ChatItemView
           key={`${message.createdAt}-${index}`}
           message={message}
           index={index}
+          sessionId={activeSessionId}
           artifacts={turnArtifacts}
           onOpenArtifact={onOpenArtifact}
           onOpenImage={onOpenImage}
           onOpenAttachment={onOpenAttachment}
+          branchInfo={branchInfo}
+          onSwitchBranch={running || !onSwitchBranch ? undefined : (forkIdx, targetIdx) => void onSwitchBranch(forkIdx, targetIdx)}
+          onFeedback={!onRecordFeedback ? undefined : (idx, fb) => void onRecordFeedback(idx, fb)}
+          onEditAndSubmit={running || !onTruncateSession ? undefined : (idx, nextText) => {
+            void Promise.resolve(onTruncateSession(idx)).then(() => submit(nextText));
+          }}
           onEditMessage={running ? undefined : (idx, text) => {
             setDraft(text);
             void onTruncateSession?.(idx);
@@ -1136,10 +1187,14 @@ export function AgentView({
       setMentionQuery(mentionMatch[1]);
       setMentionIndex(0);
       setSlashQuery(null);
-      onRefreshSkills?.();
-      api?.listSkills?.().then((list) => {
-        if (Array.isArray(list)) setLocalSkills(list);
-      }).catch(() => {});
+      const now = Date.now();
+      if (now - lastSkillsFetchRef.current > 5000) {
+        lastSkillsFetchRef.current = now;
+        onRefreshSkills?.();
+        api?.listSkills?.().then((list) => {
+          if (Array.isArray(list)) setLocalSkills(list);
+        }).catch(() => {});
+      }
       return;
     } else {
       setMentionQuery(null);
@@ -1354,6 +1409,11 @@ export function AgentView({
         return;
       }
       event.preventDefault();
+      if (running && onSteer && draft.trim()) {
+        onSteer(draft.trim());
+        setDraft("");
+        return;
+      }
       const pillObj = CODE_ACTION_PILLS.find((p) => p.id === activeCodePill);
       if (pillObj && draft.trim() && !draft.startsWith(pillObj.prefix)) {
         handleSendMessage(`${pillObj.prefix}${draft.trim()}`);
@@ -1407,7 +1467,7 @@ export function AgentView({
             <div className="empty-agent-icon codex-hero-icon">
               <Terminal size={22} />
             </div>
-            <div className="codex-hero-badge">OPENAI CODEX ENGINE · {mode.toUpperCase()} MODE</div>
+            <div className="codex-hero-badge">NEXUS CODE ENGINE · {mode.toUpperCase()} MODE</div>
             <h2>What should we build or fix today?</h2>
             <p>
               Autonomous software engineering with live diffs, sandboxed terminal execution, and instant checkpoints. Reference files with <code>@</code> or run commands with <code>/</code>.
@@ -1442,6 +1502,7 @@ export function AgentView({
             onOpenArtifact={onOpenArtifact}
             onOpenImage={onOpenImage}
             onOpenAttachment={openAttachment}
+            onOpenFile={onOpenFile}
           />
         )}
         {running && streamingText && (
@@ -1556,6 +1617,7 @@ export function AgentView({
               filter={slashQuery}
               items={matchingCommands}
               customCommands={customCommands}
+              scope="code"
               selectedIndex={slashIndex}
               onSelect={handleSlashSelect}
             />
@@ -1614,8 +1676,10 @@ export function AgentView({
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             placeholder={
-              CODE_ACTION_PILLS.find((p) => p.id === activeCodePill)?.placeholder ||
-              (messages.length ? "Ask for follow-up changes…" : "Ask Nexus to inspect, edit, test, or review your project… (Ctrl+V images, @ files, / commands)")
+              running
+                ? "Steer the running agent… (Enter to inject guidance)"
+                : CODE_ACTION_PILLS.find((p) => p.id === activeCodePill)?.placeholder ||
+                  (messages.length ? "Ask for follow-up changes…" : "Ask Nexus to inspect, edit, test, or review your project… (Ctrl+V images, @ files, / commands)")
             }
           />
           <div className="code-composer-toolbar home-composer-toolbar">
@@ -1683,23 +1747,39 @@ export function AgentView({
                 activeSessionId={activeSessionId}
               />
             </div>
-            <button
-              type="button"
-              className={`composer-send-btn ${running ? "composer-stop-btn" : ""}`}
-              disabled={!running && !draft.trim() && attachments.length === 0}
-              onClick={running ? onStop : () => {
-                const pillObj = CODE_ACTION_PILLS.find((p) => p.id === activeCodePill);
-                if (pillObj && draft.trim() && !draft.startsWith(pillObj.prefix)) {
-                  handleSendMessage(`${pillObj.prefix}${draft.trim()}`);
-                } else {
-                  handleSendMessage();
-                }
-                setActiveCodePill(null);
-              }}
-              title={running ? "Stop agent execution" : "Send message (Enter)"}
-            >
-              {running ? <Square size={13} fill="currentColor" /> : <ArrowUp size={16} />}
-            </button>
+            <div className="code-composer-send-group">
+              {running && onSteer && draft.trim() && (
+                <button
+                  type="button"
+                  className="composer-steer-btn"
+                  onClick={() => {
+                    onSteer(draft.trim());
+                    setDraft("");
+                  }}
+                  title="Send live steering guidance to the running agent (Enter)"
+                >
+                  <ArrowUp size={13} />
+                  <span>Steer</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className={`composer-send-btn ${running ? "composer-stop-btn" : ""}`}
+                disabled={!running && !draft.trim() && attachments.length === 0}
+                onClick={running ? onStop : () => {
+                  const pillObj = CODE_ACTION_PILLS.find((p) => p.id === activeCodePill);
+                  if (pillObj && draft.trim() && !draft.startsWith(pillObj.prefix)) {
+                    handleSendMessage(`${pillObj.prefix}${draft.trim()}`);
+                  } else {
+                    handleSendMessage();
+                  }
+                  setActiveCodePill(null);
+                }}
+                title={running ? "Stop agent execution" : "Send message (Enter)"}
+              >
+                {running ? <Square size={13} fill="currentColor" /> : <ArrowUp size={16} />}
+              </button>
+            </div>
           </div>
           <div className="code-quick-links">
             {CODE_ACTION_PILLS.map((pill) => (
@@ -1721,6 +1801,28 @@ export function AgentView({
                 <span>{pill.label}</span>
               </button>
             ))}
+            {worktreeStatus?.isGit && !worktreeStatus.worktree && onToggleIsolateWorktree && (
+              <button
+                type="button"
+                className={`composer-tool-btn ${isolateWorktree ? "worktree-active" : ""}`}
+                onClick={() => onToggleIsolateWorktree(!isolateWorktree)}
+                title="Automatically isolate new runs in a separate Git worktree branch"
+              >
+                <GitBranch size={13} />
+                <span>{isolateWorktree ? "Worktree: Auto-Isolate ✓" : "Worktree: Shared"}</span>
+              </button>
+            )}
+            {activeSessionId && worktreeStatus?.isGit && !worktreeStatus.worktree && onCreateWorktree && (
+              <button
+                type="button"
+                className="composer-tool-btn"
+                onClick={onCreateWorktree}
+                title="Create an isolated git worktree branch for this coding session"
+              >
+                <GitBranch size={13} />
+                <span>Isolate in Worktree</span>
+              </button>
+            )}
           </div>
         </div>
         <div className="input-note">

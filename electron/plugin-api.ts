@@ -1,18 +1,24 @@
 // Public plugin SDK (v1) — the ONLY module third-party plugins may import.
 //
 // A plugin's entry file receives a frozen `nexus` object with exactly these
-// methods. Plugins MUST NOT import agent-service, store, providers, or any
-// other internal file: those paths are unstable and privileged. Everything
-// a plugin can do goes through this file + the manifest.
+// methods. Plugins MUST NOT import agent-service, store, or any other internal
+// file: those paths are unstable and privileged. Everything a plugin can do goes
+// through this contract + the manifest.
 //
 // ```js
 // // my-plugin/dist/index.js
 // nexus.registerTool({
 //   name: "greet",
 //   description: "Greet someone by name",
+//   parameters: {
+//     type: "object",
+//     properties: { name: { type: "string", description: "Person to greet" } },
+//     required: ["name"],
+//   },
 //   requiresApproval: false,
+//   handler: (args) => `Hello, ${args.name}!`,
 // });
-// nexus.registerCommand({ name: "hello", description: "Say hello" });
+// nexus.registerCommand({ name: "hello", description: "Say hello", promptTemplate: "Say hi to {{input}}" });
 // nexus.on("run:start", () => nexus.log("run started"));
 // ```
 //
@@ -26,17 +32,22 @@ export const PLUGIN_SDK_VERSION = "1";
 export type SdkToolDefinition = {
   name: string;
   description: string;
+  /** JSON Schema (type: "object") describing the tool arguments for the model. */
+  parameters?: Record<string, unknown>;
   modes?: PluginMode[];
   /** Must be a subset of the manifest's approved permissions. */
   permissions?: PluginPermission[];
   /** Default true: sensitive tools ask the user on every call. */
   requiresApproval?: boolean;
   timeoutMs?: number;
+  handler?: (args: Record<string, unknown>, context: { mode: string }) => unknown | Promise<unknown>;
 };
 
 export type SdkCommandDefinition = {
   name: string;
   description: string;
+  /** Template used when invoked as `/<name> [input]`. Supports `{{input}}`. */
+  promptTemplate?: string;
   modes?: PluginMode[];
 };
 
@@ -54,6 +65,21 @@ export type SdkEventName =
   | "task:completed"
   | "task:failed";
 
+export type PluginFetchInit = {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs?: number;
+};
+
+export type PluginFetchResponse = {
+  ok: boolean;
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+  text: string;
+};
+
 export type ExtensionAPI = {
   registerTool(def: SdkToolDefinition): void;
   registerCommand(def: SdkCommandDefinition): void;
@@ -63,10 +89,24 @@ export type ExtensionAPI = {
   ): void;
   on(event: SdkEventName, handler: (...args: unknown[]) => unknown): void;
   log(message: string): void;
+  storage: {
+    get(key: string): Promise<unknown>;
+    set(key: string, value: unknown): Promise<void>;
+    delete(key: string): Promise<boolean>;
+    list(): Promise<string[]>;
+  };
+  fetch(url: string, init?: PluginFetchInit): Promise<PluginFetchResponse>;
+  workspace: {
+    readFile(relPath: string): Promise<string>;
+    listFiles(relDir?: string): Promise<string[]>;
+  };
+  config: {
+    get(key: string): Promise<string | undefined>;
+  };
 };
 
 /**
- * Type helper for plugin authors (and for in-repo sample plugins):
+ * Type helper for plugin authors (and for bundled sample plugins):
  * `export default definePlugin((nexus) => { ... })`.
  */
 export function definePlugin(setup: (api: ExtensionAPI) => void): (api: ExtensionAPI) => void {

@@ -336,15 +336,23 @@ export async function synthesizeAudioEpisode(
     return overview;
   }
 
-  // Concatenate + timestamp.
-  const chunks = buffers.map((b) => b!);
-  const mp3 = Buffer.concat(chunks);
+  // Concatenate + timestamp (skip silent/citation-only turns that produced null buffers).
+  const chunks: Buffer[] = [];
   const timestamps: number[] = [];
   let cursorMs = 0;
-  for (const chunk of chunks) {
+  for (let i = 0; i < overview.turns.length; i++) {
     timestamps.push(Math.round(cursorMs));
-    cursorMs += mp3DurationMs(chunk);
+    const chunk = buffers[i];
+    if (chunk && chunk.length > 0) {
+      chunks.push(chunk);
+      cursorMs += mp3DurationMs(chunk);
+    }
   }
+  if (!chunks.length) {
+    onStatus("No spoken turns available for audio synthesis — falling back to browser voices.");
+    return overview;
+  }
+  const mp3 = Buffer.concat(chunks);
   const fileName = `${overview.id}.mp3`;
   const filePath = path.join(audioDirPath(notebookId), fileName);
   await fs.mkdir(audioDirPath(notebookId), { recursive: true });

@@ -7,6 +7,7 @@ import { ipcMain } from "electron";
 import path from "node:path";
 import { terminalService } from "../terminal-service.js";
 import { discoverCustomCommands } from "../custom-commands-service.js";
+import { ensureHomeDir } from "../home-service.js";
 import { daemonService } from "../daemon-service.js";
 import { safePath } from "../project-tools.js";
 import { classifyCommand } from "../permissions.js";
@@ -67,7 +68,13 @@ export function registerTerminalRoutes(ctx: MainIpcContext): void {
 
   // Custom Slash Commands (optional scope: "home" | "code" | "notebook" — omit for all)
   ipcMain.handle("commands:listCustom", async (_event, scope?: "home" | "code" | "notebook") => {
-    return await discoverCustomCommands(ctx.active().projectRoot || undefined, scope);
+    const projectRoot =
+      scope === "home"
+        ? await ensureHomeDir().catch(() => undefined)
+        : scope === "notebook"
+          ? undefined
+          : ctx.active().projectRoot || undefined;
+    return await discoverCustomCommands(projectRoot, scope);
   });
 
   // Background Daemons & Services

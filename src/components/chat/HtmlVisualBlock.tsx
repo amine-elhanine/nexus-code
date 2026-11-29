@@ -6,6 +6,7 @@ import {
   clampVisualHeight,
   extractVisualTitle,
 } from "../../utils/html-visual.js";
+import { clearWidgetState, loadWidgetState, saveWidgetState } from "../../utils/widget-state.js";
 import { openVisualFullscreen } from "../common/VisualFullscreen.js";
 
 function readIsLightTheme(): boolean {
@@ -28,9 +29,11 @@ function makeVisualToken(): string {
 export function HtmlVisualBlock({
   source,
   fullscreen = false,
+  persistKey,
 }: {
   source: string;
   fullscreen?: boolean;
+  persistKey?: string;
 }) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const token = useMemo(() => makeVisualToken(), []);
@@ -41,6 +44,11 @@ export function HtmlVisualBlock({
   const [showSource, setShowSource] = useState<boolean>(false);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [initialState, setInitialState] = useState<unknown>(() => loadWidgetState(persistKey));
+
+  useEffect(() => {
+    setInitialState(loadWidgetState(persistKey));
+  }, [persistKey]);
 
   useEffect(() => {
     if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
@@ -59,21 +67,37 @@ export function HtmlVisualBlock({
     const onMessage = (event: MessageEvent) => {
       const frame = frameRef.current;
       if (!frame || event.source !== frame.contentWindow) return;
-      const data = event.data as { type?: string; token?: string; height?: unknown; message?: unknown } | null;
+      const data = event.data as {
+        type?: string;
+        token?: string;
+        height?: unknown;
+        message?: unknown;
+        prompt?: unknown;
+        state?: unknown;
+      } | null;
       if (!data || data.token !== token) return;
       if (data.type === "nexus-visual-height") {
         setHeight(clampVisualHeight(data.height));
       } else if (data.type === "nexus-visual-error" && typeof data.message === "string") {
         setRuntimeError(data.message);
+      } else if (data.type === "nexus-visual-ask" && typeof data.prompt === "string" && data.prompt.trim()) {
+        window.dispatchEvent(new CustomEvent("nexus:widget-ask", { detail: data.prompt.trim().slice(0, 600) }));
+      } else if (data.type === "nexus-visual-state" && persistKey) {
+        try {
+          const encoded = JSON.stringify(data.state);
+          if (encoded && encoded.length <= 16_384) saveWidgetState(persistKey, data.state);
+        } catch {
+          // Ignore non-serializable sandbox payloads.
+        }
       }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [token]);
+  }, [token, persistKey]);
 
   const srcDoc = useMemo(
-    () => buildVisualSrcDoc(source, { token, isLight }),
-    [source, token, isLight]
+    () => buildVisualSrcDoc(source, { token, isLight, initialState }),
+    [source, token, isLight, initialState]
   );
 
   return (
@@ -105,7 +129,11 @@ export function HtmlVisualBlock({
           <button
             type="button"
             className="html-visual-icon-btn"
-            onClick={() => setReloadNonce((n) => n + 1)}
+            onClick={() => {
+              clearWidgetState(persistKey);
+              setInitialState(null);
+              setReloadNonce((n) => n + 1);
+            }}
             title="Reset visual"
             aria-label="Reset visual"
           >

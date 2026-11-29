@@ -59,12 +59,16 @@ type ReportPlan = {
 };
 
 type SlideCallout = { title: string; text: string };
+type KpiItem = { label: string; value: string; sub?: string };
 
 type SlidePlan = {
   title: string;
   subtitle?: string;
   paragraphs?: string[];
   bullets: string[];
+  steps?: string[];
+  kpis?: KpiItem[];
+  layout?: "section" | "steps" | "default";
   table?: { headers: string[]; rows: string[][] };
   code?: string;
   callouts?: SlideCallout[];
@@ -73,6 +77,31 @@ type SlidePlan = {
   image?: string;
   imageAlt?: string;
 };
+
+function parseKpiLine(text: string): KpiItem | null {
+  const m = text.trim().match(/^kpi\s*:\s*([^|]+?)\s*\|\s*([^|]+?)(?:\s*\|\s*(.+))?$/i);
+  if (!m) return null;
+  const label = m[1].trim();
+  const value = m[2].trim();
+  const sub = m[3]?.trim();
+  if (!label || !value) return null;
+  return sub ? { label, value, sub } : { label, value };
+}
+
+function classifyCallout(text: string): { label: string; body: string; tone: "accent" | "success" | "warn" } | null {
+  const m = text.trim().match(/^(Key Takeaway|Takeaway|Tip|Best Practice|Warning|Caution|Important|Note|Learning Objectives?|Worked Example|Summary)\s*:\s*(.+)$/i);
+  if (!m) return null;
+  const label = m[1].trim();
+  const body = m[2].trim();
+  const lower = label.toLowerCase();
+  const tone: "accent" | "success" | "warn" =
+    /^(warning|caution|important)$/.test(lower)
+      ? "warn"
+      : /^(tip|best practice|key takeaway|takeaway|learning objectives?)$/.test(lower)
+        ? "success"
+        : "accent";
+  return { label, body, tone };
+}
 
 type SlidesPlan = {
   title: string;
@@ -943,9 +972,46 @@ export function markdownToSlidesPlan(md: string, fallbackTitle: string): SlidesP
 
   const flush = () => {
     flushTable();
-    if (current && (current.title !== "Slide" || current.bullets.length || current.paragraphs?.length || current.table || current.code || current.callouts?.length || current.image)) {
+    if (
+      current &&
+      (current.title !== "Slide" ||
+        current.bullets.length ||
+        current.steps?.length ||
+        current.kpis?.length ||
+        current.paragraphs?.length ||
+        current.table ||
+        current.code ||
+        current.callouts?.length ||
+        current.image)
+    ) {
+      const secMatch = current.title.match(/^(?:section|part|module|chapter)\s*(?:\d+\s*)?[:.—–-]\s*(.+)/i);
+      const isEmptyBody =
+        !current.bullets.length &&
+        !current.table &&
+        !current.image &&
+        !current.kpis?.length &&
+        !current.steps?.length &&
+        !current.code;
+      let layout: SlidePlan["layout"] = current.layout || "default";
+      let slideTitle = current.title;
+      let bullets = current.bullets;
+      let steps = current.steps;
+      if (secMatch && isEmptyBody) {
+        layout = "section";
+        slideTitle = secMatch[1].trim() || current.title;
+      } else if ((steps?.length || 0) >= 3 && !bullets.length && !current.table && !current.image) {
+        layout = "steps";
+      } else if (steps?.length && bullets.length < 8) {
+        bullets = [...bullets, ...steps].slice(0, 8);
+        steps = undefined;
+      }
       slides.push({
         ...current,
+        title: slideTitle,
+        bullets,
+        layout,
+        steps: steps?.length ? steps : undefined,
+        kpis: current.kpis?.length ? current.kpis : undefined,
         callouts: current.callouts?.length ? current.callouts : undefined,
         paragraphs: current.paragraphs?.length ? current.paragraphs : undefined,
       });
@@ -1040,6 +1106,18 @@ export function markdownToSlidesPlan(md: string, fallbackTitle: string): SlidesP
     if (quote && current) {
       const text = quote[1].trim();
       if (!text) continue;
+      const notesMatch = text.match(/^(?:speaker\s+)?notes?\s*:\s*(.+)/i);
+      if (notesMatch) {
+        const noteText = notesMatch[1].trim();
+        current.notes = current.notes ? `${current.notes}\n${noteText}`.slice(0, 600) : noteText.slice(0, 600);
+        continue;
+      }
+      const kpi = parseKpiLine(text);
+      if (kpi) {
+        const kpis = current.kpis || (current.kpis = []);
+        if (kpis.length < 4) kpis.push(kpi);
+        continue;
+      }
       const split = text.match(/^([^:]{2,60}):\s+(.*)/);
       const callouts = current.callouts || (current.callouts = []);
       if (callouts.length < 3) {
@@ -1055,6 +1133,14 @@ export function markdownToSlidesPlan(md: string, fallbackTitle: string): SlidesP
       const residue = text.replace(/\$/g, "").replace(/\s+/g, " ").trim();
       if (!residue || /^\[S\d+\]$/.test(residue)) continue;
       current.bullets.push(text.slice(0, 260));
+      continue;
+    }
+    const step = line.match(/^\d+[.)]\s+(.*)/);
+    if (step && current) {
+      const text = step[1].trim();
+      if (!text || /```/.test(text)) continue;
+      const steps = current.steps || (current.steps = []);
+      if (steps.length < 5) steps.push(text.slice(0, 260));
       continue;
     }
     // Standalone image lines attach to the current slide (the renderer
@@ -1132,10 +1218,45 @@ export function parseInlineDocxRuns(text: string, TextRunClass: any, ShadingType
   return runs.length ? runs : [new TextRunClass({ text: "", color: "1E293B" })];
 }
 
+function parseRasterDimensions(buf: Buffer, ext: string): { width: number; height: number } {
+  const maxW = 500;
+  let w = 0;
+  let h = 0;
+  try {
+    if (ext === "png" && buf.length >= 24 && buf.readUInt32BE(0) === 0x89504e47) {
+      w = buf.readUInt32BE(16);
+      h = buf.readUInt32BE(20);
+    } else if (ext === "gif" && buf.length >= 10 && buf.subarray(0, 3).toString("ascii") === "GIF") {
+      w = buf.readUInt16LE(6);
+      h = buf.readUInt16LE(8);
+    } else if ((ext === "jpg" || ext === "jpeg") && buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+      let off = 2;
+      while (off + 8 < buf.length) {
+        if (buf[off] !== 0xff) break;
+        const marker = buf[off + 1];
+        const segLen = buf.readUInt16BE(off + 2);
+        if (marker >= 0xc0 && marker <= 0xc3 && off + 8 < buf.length) {
+          h = buf.readUInt16BE(off + 5);
+          w = buf.readUInt16BE(off + 7);
+          break;
+        }
+        if (segLen < 2) break;
+        off += 2 + segLen;
+      }
+    }
+  } catch { /* fallback to default aspect */ }
+  if (w > 0 && h > 0) {
+    const scale = Math.min(1, maxW / w);
+    return { width: Math.max(80, Math.round(w * scale)), height: Math.max(60, Math.round(h * scale)) };
+  }
+  return { width: 480, height: 300 };
+}
+
 export async function renderMarkdownToDocx(md: string, fallbackTitle = "Document"): Promise<Buffer> {
   const {
     Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell,
-    HeadingLevel, WidthType, BorderStyle, ShadingType
+    HeadingLevel, WidthType, BorderStyle, ShadingType, ImageRun, AlignmentType,
+    Footer, PageNumber
   } = await import("docx");
 
   const theme = pickDocumentTheme(fallbackTitle + " " + md.slice(0, 500));
@@ -1145,6 +1266,7 @@ export async function renderMarkdownToDocx(md: string, fallbackTitle = "Document
   const lines = md.split(/\r?\n/);
   const children: any[] = [];
   let titleFound = false;
+  let docTitleText = fallbackTitle;
 
   let inCode = false;
   let codeLang = "";
@@ -1231,24 +1353,87 @@ export async function renderMarkdownToDocx(md: string, fallbackTitle = "Document
 
   const flushQuote = () => {
     if (!quoteBuffer.length) return;
+    const kpiItems = quoteBuffer.map((q) => parseKpiLine(q));
+    if (kpiItems.every((k): k is KpiItem => Boolean(k)) && kpiItems.length >= 1) {
+      const colPct = Math.floor(100 / kpiItems.length);
+      const table = new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        rows: [
+          new TableRow({
+            children: kpiItems.map((kpi) => new TableCell({
+              width: { size: colPct, type: WidthType.PERCENTAGE },
+              shading: { fill: theme.card, type: ShadingType.CLEAR },
+              borders: {
+                top: { style: BorderStyle.SINGLE, size: 6, color: ACCENT },
+                bottom: { style: BorderStyle.SINGLE, size: 1, color: theme.light },
+                left: { style: BorderStyle.SINGLE, size: 1, color: theme.light },
+                right: { style: BorderStyle.SINGLE, size: 1, color: theme.light },
+              },
+              margins: { top: 100, bottom: 100, left: 120, right: 120 },
+              children: [
+                new Paragraph({
+                  children: [new TextRun({ text: kpi.label.toUpperCase(), bold: true, size: 16, color: theme.muted })],
+                  spacing: { after: 40 },
+                }),
+                new Paragraph({
+                  children: [new TextRun({ text: kpi.value, bold: true, size: 30, color: ACCENT })],
+                  spacing: { after: kpi.sub ? 30 : 0 },
+                }),
+                ...(kpi.sub
+                  ? [new Paragraph({
+                      children: [new TextRun({ text: kpi.sub, size: 16, color: theme.muted })],
+                    })]
+                  : []),
+              ],
+            })),
+          }),
+        ],
+      });
+      children.push(table);
+      children.push(new Paragraph({ spacing: { after: 120 } }));
+      inQuote = false;
+      quoteBuffer = [];
+      return;
+    }
+
+    const firstClassified = classifyCallout(quoteBuffer[0]);
+    const borderColor = firstClassified?.tone === "warn" ? "D97706" : firstClassified?.tone === "success" ? "059669" : ACCENT;
+    const fillColor = firstClassified?.tone === "warn" ? "FEF3C7" : firstClassified?.tone === "success" ? "D1FAE5" : theme.accentSoft;
+    const calloutParagraphs = firstClassified
+      ? [
+          new Paragraph({
+            children: [new TextRun({ text: firstClassified.label.toUpperCase(), bold: true, size: 18, color: borderColor })],
+            spacing: { after: 50 },
+          }),
+          new Paragraph({
+            children: parseInlineDocxRuns(firstClassified.body, TextRun, ShadingType),
+            spacing: { after: quoteBuffer.length > 1 ? 60 : 0 },
+          }),
+          ...quoteBuffer.slice(1).map((q) => new Paragraph({
+            children: parseInlineDocxRuns(q, TextRun, ShadingType),
+            spacing: { after: 60 },
+          })),
+        ]
+      : quoteBuffer.map((q) => new Paragraph({
+          children: parseInlineDocxRuns(q, TextRun, ShadingType),
+          spacing: { after: 60 },
+        }));
+
     const table = new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       borders: {
         top: { style: BorderStyle.NONE },
         bottom: { style: BorderStyle.NONE },
-        left: { style: BorderStyle.SINGLE, size: 4, color: ACCENT },
+        left: { style: BorderStyle.SINGLE, size: 6, color: borderColor },
         right: { style: BorderStyle.NONE },
       },
       rows: [
         new TableRow({
           children: [
             new TableCell({
-              shading: { fill: theme.accentSoft, type: ShadingType.CLEAR },
+              shading: { fill: fillColor, type: ShadingType.CLEAR },
               margins: { top: 100, bottom: 100, left: 160, right: 160 },
-              children: quoteBuffer.map((q) => new Paragraph({
-                children: parseInlineDocxRuns(q, TextRun, ShadingType),
-                spacing: { after: 60 },
-              })),
+              children: calloutParagraphs,
             }),
           ],
         }),
@@ -1315,8 +1500,10 @@ export async function renderMarkdownToDocx(md: string, fallbackTitle = "Document
     const h1 = trimmed.match(/^#\s+(.*)/);
     if (h1) {
       titleFound = true;
+      docTitleText = h1[1].trim() || fallbackTitle;
       children.push(new Paragraph({
         heading: HeadingLevel.TITLE,
+        keepNext: true,
         children: [new TextRun({ text: h1[1], color: PRIMARY, bold: true, size: 48 })],
         spacing: { before: 240, after: 160 },
       }));
@@ -1327,6 +1514,7 @@ export async function renderMarkdownToDocx(md: string, fallbackTitle = "Document
     if (h2) {
       children.push(new Paragraph({
         heading: HeadingLevel.HEADING_1,
+        keepNext: true,
         children: [new TextRun({ text: h2[1], color: PRIMARY, bold: true, size: 32 })],
         spacing: { before: 320, after: 120 },
       }));
@@ -1337,6 +1525,7 @@ export async function renderMarkdownToDocx(md: string, fallbackTitle = "Document
     if (h3) {
       children.push(new Paragraph({
         heading: HeadingLevel.HEADING_2,
+        keepNext: true,
         children: [new TextRun({ text: h3[1], color: ACCENT, bold: true, size: 26 })],
         spacing: { before: 240, after: 80 },
       }));
@@ -1347,6 +1536,7 @@ export async function renderMarkdownToDocx(md: string, fallbackTitle = "Document
     if (h4) {
       children.push(new Paragraph({
         heading: HeadingLevel.HEADING_3,
+        keepNext: true,
         children: [new TextRun({ text: h4[1], color: theme.muted, bold: true, size: 22 })],
         spacing: { before: 180, after: 60 },
       }));
@@ -1375,6 +1565,54 @@ export async function renderMarkdownToDocx(md: string, fallbackTitle = "Document
       continue;
     }
 
+    const svgImgMatch = trimmed.match(/^!\[([^\]]*)\]\(data:image\/svg\+xml;base64,[^)]+\)$/i);
+    if (svgImgMatch) {
+      const label = svgImgMatch[1].trim() || "Chart";
+      children.push(new Paragraph({
+        alignment: AlignmentType.CENTER,
+        children: [new TextRun({ text: `[Figure: ${label}]`, italics: true, color: theme.muted })],
+        spacing: { before: 80, after: 120 },
+      }));
+      continue;
+    }
+
+    const dataImgMatch = trimmed.match(/^!\[([^\]]*)\]\((data:image\/(png|jpeg|jpg|gif);base64,([^)]+))\)$/i);
+    if (dataImgMatch) {
+      const alt = dataImgMatch[1].trim();
+      const fmtRaw = dataImgMatch[3].toLowerCase();
+      const imgType = fmtRaw === "png" ? "png" : fmtRaw === "gif" ? "gif" : "jpg";
+      try {
+        const imgBuf = Buffer.from(dataImgMatch[4], "base64");
+        if (imgBuf.length > 0) {
+          const dims = parseRasterDimensions(imgBuf, imgType);
+          children.push(new Paragraph({
+            alignment: AlignmentType.CENTER,
+            children: [new ImageRun({ data: imgBuf, transformation: dims, type: imgType })],
+            spacing: { before: 120, after: alt ? 40 : 140 },
+          }));
+          if (alt) {
+            children.push(new Paragraph({
+              alignment: AlignmentType.CENTER,
+              children: [new TextRun({ text: alt, italics: true, size: 18, color: theme.muted })],
+              spacing: { after: 140 },
+            }));
+          }
+          continue;
+        }
+      } catch { /* fall through if base64 decode fails */ }
+    }
+
+    const linkImgMatch = trimmed.match(/^!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)$/i);
+    if (linkImgMatch) {
+      const label = linkImgMatch[1].trim() || linkImgMatch[2];
+      children.push(new Paragraph({
+        alignment: AlignmentType.CENTER,
+        children: [new TextRun({ text: `[Figure: ${label}]`, italics: true, color: theme.muted })],
+        spacing: { after: 120 },
+      }));
+      continue;
+    }
+
     children.push(new Paragraph({
       children: parseInlineDocxRuns(trimmed, TextRun, ShadingType),
       spacing: { after: 120, line: 276 },
@@ -1388,12 +1626,33 @@ export async function renderMarkdownToDocx(md: string, fallbackTitle = "Document
   if (!titleFound && fallbackTitle) {
     children.unshift(new Paragraph({
       heading: HeadingLevel.TITLE,
+      keepNext: true,
       children: [new TextRun({ text: fallbackTitle, color: PRIMARY, bold: true, size: 48 })],
       spacing: { before: 240, after: 160 },
     }));
   }
 
-  const doc = new Document({ sections: [{ children }] });
+  const footer = new Footer({
+    children: [
+      new Paragraph({
+        alignment: AlignmentType.RIGHT,
+        children: [
+          new TextRun({ text: `${docTitleText.slice(0, 70)}  ·  Page `, size: 16, color: theme.muted }),
+          new TextRun({ children: [PageNumber.CURRENT], size: 16, color: theme.muted }),
+          new TextRun({ text: " of ", size: 16, color: theme.muted }),
+          new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 16, color: theme.muted }),
+        ],
+      }),
+    ],
+  });
+
+  const doc = new Document({
+    sections: [{
+      properties: { page: { margin: { top: 1080, bottom: 1080, left: 1152, right: 1152 } } },
+      footers: { default: footer },
+      children,
+    }],
+  });
   return Buffer.from(await Packer.toBuffer(doc));
 }
 
@@ -1439,6 +1698,7 @@ export async function renderDocx(plan: ReportPlan, citations: NotebookSourceCita
 
 function parseInlineHtml(text: string): string {
   let out = escapeHtml(text);
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" class="doc-link">$1</a>');
   out = out.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
@@ -1450,7 +1710,9 @@ export function markdownToDocumentHtml(markdown: string, fallbackTitle = "Docume
   const lines = markdown.split(/\r?\n/);
   const bodyParts: string[] = [];
   let title = fallbackTitle;
+  const today = new Date().toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 
+  let heroRendered = false;
   let inCode = false;
   let codeLang = "";
   let codeBuffer: string[] = [];
@@ -1458,7 +1720,8 @@ export function markdownToDocumentHtml(markdown: string, fallbackTitle = "Docume
   let inTable = false;
   let tableRows: string[][] = [];
 
-  let inList = false;
+  let listKind: "ul" | "ol" | null = null;
+  let quoteBuffer: string[] = [];
 
   const flushCode = () => {
     if (!codeBuffer.length && !inCode) return;
@@ -1481,10 +1744,33 @@ export function markdownToDocumentHtml(markdown: string, fallbackTitle = "Docume
   };
 
   const flushList = () => {
-    if (inList) {
-      bodyParts.push("</ul>");
-      inList = false;
+    if (listKind) {
+      bodyParts.push(listKind === "ol" ? "</ol>" : "</ul>");
+      listKind = null;
     }
+  };
+
+  const flushQuote = () => {
+    if (!quoteBuffer.length) return;
+    const kpiItems = quoteBuffer.map((q) => parseKpiLine(q));
+    if (kpiItems.every((k): k is KpiItem => Boolean(k))) {
+      const cards = kpiItems
+        .map((k) => `<div class="kpi-card"><div class="kpi-label">${escapeHtml(k.label)}</div><div class="kpi-value">${escapeHtml(k.value)}</div>${k.sub ? `<div class="kpi-sub">${escapeHtml(k.sub)}</div>` : ""}</div>`)
+        .join("");
+      bodyParts.push(`<div class="kpi-grid">${cards}</div>`);
+      quoteBuffer = [];
+      return;
+    }
+    const firstClassified = classifyCallout(quoteBuffer[0]);
+    if (firstClassified) {
+      const extra = quoteBuffer.slice(1).map((q) => `<p>${parseInlineHtml(q)}</p>`).join("");
+      bodyParts.push(
+        `<blockquote class="callout callout-${firstClassified.tone}"><div class="callout-label">${escapeHtml(firstClassified.label)}</div><p>${parseInlineHtml(firstClassified.body)}</p>${extra}</blockquote>`
+      );
+    } else {
+      bodyParts.push(`<blockquote class="callout">${quoteBuffer.map((q) => `<p>${parseInlineHtml(q)}</p>`).join("")}</blockquote>`);
+    }
+    quoteBuffer = [];
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -1496,6 +1782,7 @@ export function markdownToDocumentHtml(markdown: string, fallbackTitle = "Docume
         flushCode();
       } else {
         flushList();
+        flushQuote();
         if (inTable) flushTable();
         inCode = true;
         codeLang = trimmed.slice(3).trim();
@@ -1510,6 +1797,7 @@ export function markdownToDocumentHtml(markdown: string, fallbackTitle = "Docume
 
     if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
       flushList();
+      flushQuote();
       const cells = trimmed.slice(1, -1).split("|").map((c) => c.trim());
       if (cells.every((c) => /^:?-+:?$/.test(c))) continue;
       inTable = true;
@@ -1519,15 +1807,16 @@ export function markdownToDocumentHtml(markdown: string, fallbackTitle = "Docume
       flushTable();
     }
 
-    if (!trimmed) {
-      flushList();
-      continue;
-    }
-
     if (trimmed.startsWith(">")) {
       flushList();
-      const quoteText = trimmed.replace(/^>\s?/, "");
-      bodyParts.push(`<blockquote class="callout"><p>${parseInlineHtml(quoteText)}</p></blockquote>`);
+      quoteBuffer.push(trimmed.replace(/^>\s?/, ""));
+      continue;
+    } else if (quoteBuffer.length) {
+      flushQuote();
+    }
+
+    if (!trimmed) {
+      flushList();
       continue;
     }
 
@@ -1541,7 +1830,26 @@ export function markdownToDocumentHtml(markdown: string, fallbackTitle = "Docume
     if (h1) {
       flushList();
       title = h1[1].trim();
-      bodyParts.push(`<h1>${parseInlineHtml(h1[1])}</h1>`);
+      if (!heroRendered) {
+        heroRendered = true;
+        let subtitle = "";
+        let nextIdx = i + 1;
+        while (nextIdx < lines.length && !lines[nextIdx].trim()) nextIdx++;
+        const candidate = lines[nextIdx]?.trim() || "";
+        if (
+          candidate &&
+          candidate.length <= 240 &&
+          !/^(?:#|>|[-*•]\s|\d+[.)]\s|\||```|---|\*\*\*|!\[)/.test(candidate)
+        ) {
+          subtitle = candidate;
+          i = nextIdx;
+        }
+        bodyParts.push(
+          `<header class="doc-hero"><h1>${parseInlineHtml(h1[1])}</h1>${subtitle ? `<p class="doc-subtitle">${parseInlineHtml(subtitle)}</p>` : ""}<div class="doc-meta">${today}</div></header>`
+        );
+      } else {
+        bodyParts.push(`<h1>${parseInlineHtml(h1[1])}</h1>`);
+      }
       continue;
     }
 
@@ -1568,14 +1876,35 @@ export function markdownToDocumentHtml(markdown: string, fallbackTitle = "Docume
 
     const bulletMatch = trimmed.match(/^[-*•]\s+(.*)/);
     if (bulletMatch) {
-      if (!inList) {
+      if (listKind === "ol") flushList();
+      if (!listKind) {
         bodyParts.push('<ul class="bullet-list">');
-        inList = true;
+        listKind = "ul";
       }
       bodyParts.push(`<li>${parseInlineHtml(bulletMatch[1])}</li>`);
       continue;
-    } else {
-      flushList();
+    }
+
+    const numMatch = trimmed.match(/^(\d+)[.)]\s+(.*)/);
+    if (numMatch) {
+      if (listKind === "ul") flushList();
+      if (!listKind) {
+        bodyParts.push('<ol class="ordered-list">');
+        listKind = "ol";
+      }
+      bodyParts.push(`<li>${parseInlineHtml(numMatch[2])}</li>`);
+      continue;
+    }
+    flushList();
+
+    const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(((?:https?:\/\/|data:image\/(?:png|jpeg|jpg|gif|webp|svg\+xml);base64,)[^)\s]+)\)$/i);
+    if (imgMatch) {
+      const alt = imgMatch[1].trim();
+      const src = escapeHtml(imgMatch[2]);
+      bodyParts.push(
+        `<figure class="doc-figure"><img src="${src}" alt="${escapeHtml(alt)}"/>${alt ? `<figcaption>${escapeHtml(alt)}</figcaption>` : ""}</figure>`
+      );
+      continue;
     }
 
     bodyParts.push(`<p>${parseInlineHtml(trimmed)}</p>`);
@@ -1583,7 +1912,10 @@ export function markdownToDocumentHtml(markdown: string, fallbackTitle = "Docume
 
   if (inCode) flushCode();
   if (inTable) flushTable();
+  if (quoteBuffer.length) flushQuote();
   flushList();
+
+  const cssTitle = title.replace(/\\/g, "\\\\").replace(/"/g, '\\"').slice(0, 80);
 
   return `<!doctype html>
 <html>
@@ -1591,26 +1923,51 @@ export function markdownToDocumentHtml(markdown: string, fallbackTitle = "Docume
   <meta charset="utf-8"/>
   <title>${escapeHtml(title)}</title>
   <style>
+    @page {
+      size: A4;
+      margin: 16mm 16mm 18mm 16mm;
+      @bottom-left { content: "${cssTitle}"; font-size: 9pt; color: #${theme.muted}; }
+      @bottom-right { content: counter(page) " / " counter(pages); font-size: 9pt; color: #${theme.muted}; }
+    }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Georgia, serif; max-width: 820px; margin: 36px auto; padding: 0 28px; color: #${theme.body}; line-height: 1.65; }
+    .doc-hero { background: linear-gradient(135deg, #${theme.card} 0%, #ffffff 100%); border: 1px solid #${theme.light}; border-top: 4px solid #${theme.accent}; border-radius: 10px; padding: 22px 24px 18px; margin-bottom: 24px; break-inside: avoid; page-break-inside: avoid; }
+    .doc-hero h1 { border-bottom: none; padding-bottom: 0; margin: 0 0 8px; font-size: 28px; color: #${theme.ink}; }
+    .doc-subtitle { margin: 0 0 10px; font-size: 15px; color: #${theme.muted}; line-height: 1.5; }
+    .doc-meta { font-size: 11.5px; color: #${theme.accent}; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; }
+    h1, h2, h3, h4 { break-after: avoid; page-break-after: avoid; }
     h1 { font-size: 28px; color: #${theme.ink}; margin-bottom: 20px; border-bottom: 2px solid #${theme.accent}; padding-bottom: 8px; }
-    h2 { font-size: 20px; color: #${theme.ink}; margin-top: 32px; margin-bottom: 12px; }
-    h3 { font-size: 16px; color: #${theme.accent}; margin-top: 24px; margin-bottom: 8px; }
-    h4 { font-size: 14px; color: #${theme.muted}; margin-top: 18px; margin-bottom: 6px; }
+    h2 { font-size: 20px; color: #${theme.ink}; margin-top: 30px; margin-bottom: 12px; border-bottom: 1px solid #${theme.light}; padding-bottom: 4px; }
+    h3 { font-size: 16px; color: #${theme.accent}; margin-top: 22px; margin-bottom: 8px; }
+    h4 { font-size: 14px; color: #${theme.muted}; margin-top: 16px; margin-bottom: 6px; }
     p { margin: 8px 0 12px; }
-    .code-card { background: #${theme.card}; border: 1px solid #${theme.light}; border-left: 4px solid #${theme.accent}; border-radius: 6px; padding: 12px 16px; margin: 16px 0; overflow-x: auto; }
+    .doc-link { color: #${theme.accent}; text-decoration: none; border-bottom: 1px solid #${theme.light}; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 18px 0; break-inside: avoid; page-break-inside: avoid; }
+    .kpi-card { background: #${theme.card}; border: 1px solid #${theme.light}; border-top: 3px solid #${theme.accent}; border-radius: 8px; padding: 12px 14px; }
+    .kpi-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: #${theme.muted}; margin-bottom: 4px; }
+    .kpi-value { font-size: 22px; font-weight: 700; color: #${theme.ink}; line-height: 1.2; }
+    .kpi-sub { font-size: 11.5px; color: #${theme.muted}; margin-top: 4px; }
+    .code-card { background: #${theme.card}; border: 1px solid #${theme.light}; border-left: 4px solid #${theme.accent}; border-radius: 6px; padding: 12px 16px; margin: 16px 0; overflow-x: auto; break-inside: avoid; page-break-inside: avoid; }
     .code-lang { font-family: Consolas, monospace; font-size: 11px; font-weight: bold; color: #${theme.accent}; margin-bottom: 6px; letter-spacing: 0.5px; }
     pre { margin: 0; }
     code { font-family: Consolas, "Courier New", monospace; font-size: 13.5px; color: #${theme.ink}; line-height: 1.5; }
     .inline-code { background: #${theme.card}; color: #${theme.accent}; padding: 2px 5px; border-radius: 4px; font-size: 13px; }
-    .doc-table { width: 100%; border-collapse: collapse; margin: 18px 0; font-size: 13.5px; }
+    .doc-table { width: 100%; border-collapse: collapse; margin: 18px 0; font-size: 13.5px; break-inside: avoid; page-break-inside: avoid; }
     .doc-table th { background: #${theme.ink}; color: #ffffff; text-align: left; padding: 10px 12px; font-weight: 600; }
     .doc-table td { padding: 9px 12px; border-bottom: 1px solid #${theme.light}; }
     .doc-table tr:nth-child(even) td { background: #${theme.card}; }
-    .callout { border-left: 4px solid #${theme.accent}; background: #${theme.accentSoft}; margin: 16px 0; padding: 10px 16px; border-radius: 0 6px 6px 0; color: #${theme.body}; }
+    .callout { border-left: 4px solid #${theme.accent}; background: #${theme.accentSoft}; margin: 16px 0; padding: 11px 16px; border-radius: 0 6px 6px 0; color: #${theme.body}; break-inside: avoid; page-break-inside: avoid; }
+    .callout-success { border-left-color: #059669; background: #ECFDF5; }
+    .callout-success .callout-label { color: #059669; }
+    .callout-warn { border-left-color: #D97706; background: #FFFBEB; }
+    .callout-warn .callout-label { color: #D97706; }
+    .callout-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; color: #${theme.accent}; margin-bottom: 4px; }
     .callout p { margin: 4px 0; }
-    .bullet-list { padding-left: 24px; margin: 8px 0 14px; }
-    .bullet-list li { margin: 4px 0; }
+    .bullet-list, .ordered-list { padding-left: 24px; margin: 8px 0 14px; }
+    .bullet-list li, .ordered-list li { margin: 4px 0; }
     .divider { border: 0; border-top: 1px solid #${theme.light}; margin: 28px 0; }
+    .doc-figure { margin: 18px 0; text-align: center; break-inside: avoid; page-break-inside: avoid; }
+    .doc-figure img { max-width: 100%; max-height: 460px; height: auto; border-radius: 6px; border: 1px solid #${theme.light}; }
+    .doc-figure figcaption { margin-top: 6px; font-size: 12px; color: #${theme.muted}; font-style: italic; }
   </style>
 </head>
 <body>
@@ -1621,7 +1978,7 @@ export function markdownToDocumentHtml(markdown: string, fallbackTitle = "Docume
 
 export async function renderMarkdownToPdf(md: string, fallbackTitle = "Document"): Promise<Buffer> {
   const electronRequire = createRequire(import.meta.url);
-  type Win = { loadURL: (url: string) => Promise<void>; webContents: { printToPDF: (opts: unknown) => Promise<Uint8Array> }; destroy: () => void };
+  type Win = { loadFile: (filePath: string) => Promise<void>; loadURL: (url: string) => Promise<void>; webContents: { printToPDF: (opts: unknown) => Promise<Uint8Array> }; destroy: () => void };
   let BrowserWindow: (new (opts: unknown) => Win) | null = null;
   try {
     const mod = electronRequire("electron") as unknown as { BrowserWindow?: new (opts: unknown) => Win };
@@ -1629,13 +1986,17 @@ export async function renderMarkdownToPdf(md: string, fallbackTitle = "Document"
   } catch { /* plain node */ }
   if (!BrowserWindow) throw new Error("PDF export needs the desktop app — pick DOCX instead.");
   const html = markdownToDocumentHtml(md, fallbackTitle);
-  const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
+  const os = await import("node:os");
+  const tmpHtml = path.join(os.tmpdir(), `nexus-pdf-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.html`);
+  await fs.writeFile(tmpHtml, html, "utf8");
+  const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true, sandbox: true } });
   try {
-    await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    await win.loadFile(tmpHtml);
     const data = await win.webContents.printToPDF({ printBackground: true });
     return Buffer.from(data);
   } finally {
     try { win.destroy(); } catch { /* ignore */ }
+    await fs.unlink(tmpHtml).catch(() => {});
   }
 }
 
@@ -1729,6 +2090,7 @@ export async function renderPptx(
     addImage: (o: unknown) => void;
     addShape: (shape: unknown, o?: unknown) => void;
     addTable: (rows: unknown, o?: unknown) => void;
+    addNotes?: (notes: string) => void;
   };
   const PptxGenJS = (mod.default || mod) as unknown as new () => {
     title: string;
@@ -1755,6 +2117,10 @@ export async function renderPptx(
     if (hit !== undefined) return hit;
     let result: { ext: string; b64: string } | null = null;
     try {
+      if (/^data:image\/svg\+xml/i.test(url)) {
+        imageCache.set(url, null);
+        return null;
+      }
       if (/^data:image\/(png|jpe?g|gif);base64,/i.test(url)) {
         const ext = /png/i.test(url) ? "png" : /gif/i.test(url) ? "gif" : "jpg";
         result = { ext, b64: url.replace(/^data:image\/[a-z]+;base64,/i, "") };
@@ -1786,7 +2152,7 @@ export async function renderPptx(
 
   const bulletTextRuns = (bullets: string[]): Array<{ text: string; options: Record<string, unknown> }> => {
     const all: Array<{ text: string; options: Record<string, unknown> }> = [];
-    bullets.forEach((b, i) => {
+    bullets.forEach((b) => {
       all.push(...bulletRuns(b, true));
     });
     return all;
@@ -1795,14 +2161,31 @@ export async function renderPptx(
   const addContentSlide = async (s: SlidePlan, index: number) => {
     const title = cleanSlideTitle(s.title);
     const bullets = cleanBullets(s.bullets).slice(0, 8);
+    const steps = cleanBullets(s.steps || []).slice(0, 5);
+    const kpis = (s.kpis || []).slice(0, 4);
     const code = s.code && !/mermaid|graph\s+(LR|TD|TB|BT)/i.test(s.code) ? s.code.slice(0, 1500) : undefined;
     const callouts = (s.callouts || []).filter((c) => c.title || c.text).slice(0, 2);
     const image = s.image ? await fetchSlideImage(s.image) : null;
     const hasTable = Boolean(s.table && s.table.headers.length);
     const hasParas = Boolean(s.paragraphs?.length);
-    if ((!title || title === "Slide") && !bullets.length && !code && !callouts.length && !image && !hasTable && !hasParas) return;
+    if ((!title || title === "Slide") && !bullets.length && !steps.length && !kpis.length && !code && !callouts.length && !image && !hasTable && !hasParas) return;
 
     const slide = pres.addSlide();
+
+    if (s.layout === "section") {
+      slide.addShape("rect", { x: 0, y: 0, w: 13.33, h: 7.5, fill: { color: INK } });
+      slide.addShape("rect", { x: 0, y: 0, w: 0.18, h: 7.5, fill: { color: ACCENT } });
+      slide.addText(`SECTION ${String(index).padStart(2, "0")}`, { x: 0.85, y: 2.15, w: 8, h: 0.4, fontSize: 12, bold: true, color: ACCENT, charSpacing: 3, fontFace: FONT_BODY });
+      slide.addText(title || "Section", { x: 0.85, y: 2.65, w: 11.4, h: 1.4, fontSize: 34, bold: true, color: "FFFFFF", fontFace: FONT_TITLE });
+      slide.addShape("rect", { x: 0.85, y: 4.15, w: 2.2, h: 0.06, fill: { color: ACCENT } });
+      const secSub = s.subtitle || s.paragraphs?.[0];
+      if (secSub) {
+        slide.addText(cleanSlideText(secSub), { x: 0.85, y: 4.4, w: 10.8, h: 0.9, fontSize: 16, color: ACCENT_SOFT, fontFace: FONT_BODY });
+      }
+      if (s.notes?.trim()) slide.addNotes?.(cleanSlideText(s.notes));
+      return;
+    }
+
     slide.addShape("rect", { x: 0, y: 0, w: 13.33, h: 7.5, fill: { color: BG_LIGHT } });
 
     // Kicker + Title
@@ -1824,6 +2207,23 @@ export async function renderPptx(
         slide.addText(cleanSlideText(p), { x: 0.6, y: bodyY, w: contentW, h: 0.45, fontSize: 13, color: BODY, italic: true, fontFace: FONT_BODY });
         bodyY += 0.48;
       }
+    }
+
+    if (kpis.length) {
+      const gap = 0.2;
+      const kpiW = (contentW - gap * (kpis.length - 1)) / kpis.length;
+      const kpiH = 1.25;
+      kpis.forEach((kpi, idx) => {
+        const kx = 0.6 + idx * (kpiW + gap);
+        slide.addShape("roundRect", { x: kx, y: bodyY, w: kpiW, h: kpiH, fill: { color: CARD }, line: { color: LIGHT, width: 1 }, rectRadius: 0.05 });
+        slide.addShape("rect", { x: kx, y: bodyY, w: kpiW, h: 0.06, fill: { color: ACCENT } });
+        slide.addText(kpi.label.toUpperCase().slice(0, 40), { x: kx + 0.14, y: bodyY + 0.14, w: kpiW - 0.28, h: 0.24, fontSize: 10, bold: true, color: MUTED, fontFace: FONT_BODY });
+        slide.addText(kpi.value.slice(0, 28), { x: kx + 0.14, y: bodyY + 0.38, w: kpiW - 0.28, h: 0.46, fontSize: 24, bold: true, color: ACCENT, fontFace: FONT_TITLE });
+        if (kpi.sub) {
+          slide.addText(cleanSlideText(kpi.sub).slice(0, 60), { x: kx + 0.14, y: bodyY + 0.88, w: kpiW - 0.28, h: 0.28, fontSize: 9, color: MUTED, fontFace: FONT_BODY });
+        }
+      });
+      bodyY += kpiH + 0.2;
     }
 
     if (hasTable && s.table) {
@@ -1858,8 +2258,27 @@ export async function renderPptx(
       bodyY += tableH + 0.25;
     }
 
-    // Bullets rendering: If 2-4 bullets and no image/table, use Card Block layout
-    if (bullets.length >= 2 && bullets.length <= 4 && !withImage && !hasTable) {
+    if (s.layout === "steps" && steps.length >= 2) {
+      const gap = 0.22;
+      const stepW = (contentW - gap * (steps.length - 1)) / steps.length;
+      const stepCardH = Math.min(3.5, Math.max(2.3, 6.25 - bodyY));
+      slide.addShape("rect", { x: 0.6 + stepW / 2, y: bodyY + 0.28, w: Math.max(0.5, contentW - stepW), h: 0.04, fill: { color: ACCENT } });
+      steps.forEach((stepText, idx) => {
+        const sx = 0.6 + idx * (stepW + gap);
+        slide.addShape("roundRect", { x: sx, y: bodyY + 0.55, w: stepW, h: stepCardH - 0.55, fill: { color: CARD }, line: { color: LIGHT, width: 1 }, rectRadius: 0.06 });
+        slide.addShape("roundRect", { x: sx + stepW / 2 - 0.34, y: bodyY + 0.04, w: 0.68, h: 0.44, fill: { color: ACCENT }, rectRadius: 0.2 });
+        slide.addText(String(idx + 1).padStart(2, "0"), { x: sx + stepW / 2 - 0.34, y: bodyY + 0.04, w: 0.68, h: 0.44, fontSize: 12, bold: true, color: "FFFFFF", align: "center", valign: "middle", fontFace: FONT_TITLE });
+        const split = stepText.match(/^(.{2,60}?)\s+(?:—|–|-|:)\s+(.+)$/);
+        if (split) {
+          slide.addText(split[1], { x: sx + 0.14, y: bodyY + 0.72, w: stepW - 0.28, h: 0.55, fontSize: 13, bold: true, color: INK, valign: "top", fontFace: FONT_TITLE });
+          slide.addText(split[2], { x: sx + 0.14, y: bodyY + 1.32, w: stepW - 0.28, h: stepCardH - 1.45, fontSize: 11.5, color: BODY, valign: "top", fontFace: FONT_BODY });
+        } else {
+          slide.addText(stepText, { x: sx + 0.14, y: bodyY + 0.72, w: stepW - 0.28, h: stepCardH - 0.85, fontSize: 12, color: BODY, valign: "top", fontFace: FONT_BODY });
+        }
+      });
+      bodyY += stepCardH + 0.2;
+    } else if (bullets.length >= 2 && bullets.length <= 4 && !withImage && !hasTable && !kpis.length) {
+      // Bullets rendering: If 2-4 bullets and no image/table/kpis, use Card Block layout
       const availableH = Math.max(2.6, 6.7 - bodyY);
       const gap = 0.16;
       const cardH = Math.min((availableH - gap * (bullets.length - 1)) / bullets.length, 1.25);
@@ -1892,8 +2311,8 @@ export async function renderPptx(
       const bulletH = Math.min(bullets.length * 0.48 + 0.2, 4.2);
       if (twoColumn) {
         const half = Math.ceil(bullets.length / 2);
-        slide.addText(bulletTextRuns(bullets.slice(0, half)), { ...paraOpts, x: 0.6, y: bodyY, w: 5.85, h: 4.6 });
-        slide.addText(bulletTextRuns(bullets.slice(half)), { ...paraOpts, x: 6.85, y: bodyY, w: 5.85, h: 4.6 });
+        slide.addText(bulletTextRuns(bullets.slice(0, half)), { ...paraOpts, x: 0.6, y: bodyY, w: 5.85, h: Math.min(4.6, 6.7 - bodyY) });
+        slide.addText(bulletTextRuns(bullets.slice(half)), { ...paraOpts, x: 6.85, y: bodyY, w: 5.85, h: Math.min(4.6, 6.7 - bodyY) });
       } else {
         slide.addText(bulletTextRuns(bullets), { ...paraOpts, x: 0.6, y: bodyY, w: contentW, h: Math.min(4.8, 6.6 - bodyY) });
       }
@@ -1933,12 +2352,17 @@ export async function renderPptx(
       slide.addText(code, { x: 0.85, y: calloutY + 0.08, w: contentW - 0.45, h: codeH - 0.16, fontSize: 10.5, fontFace: "Consolas", color: LIGHT, valign: "top" });
     }
 
+    if (s.notes?.trim()) {
+      slide.addNotes?.(cleanSlideText(s.notes));
+    }
+
     footer(slide, index);
   };
 
   // ---- Cover Slide ----
   const cover = pres.addSlide();
   cover.addShape("rect", { x: 0, y: 0, w: 13.33, h: 7.5, fill: { color: INK } });
+  cover.addShape("rect", { x: 0, y: 0, w: 0.18, h: 7.5, fill: { color: ACCENT } });
 
   const coverImageUrl = plan.coverImage;
   const coverImage = coverImageUrl ? await fetchSlideImage(coverImageUrl) : null;

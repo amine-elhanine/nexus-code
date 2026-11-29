@@ -254,7 +254,8 @@ export const SidebarBrowser: React.FC<{
       const packageFiles = files.filter((file) => file.kind === "file" && /(^|\/)package\.json$/i.test(file.path));
       const rootPackage = packageFiles.find((file) => file.path === "package.json");
       const packagePath = rootPackage?.path || packageFiles.sort((a, b) => a.path.split("/").length - b.path.split("/").length)[0]?.path;
-      const packageDir = packagePath ? packagePath.slice(0, packagePath.lastIndexOf("/")) : "";
+      const lastSlash = packagePath ? packagePath.lastIndexOf("/") : -1;
+      const packageDir = lastSlash > 0 ? packagePath!.slice(0, lastSlash) : "";
       const command = packageDir
         ? `npm --prefix "${packageDir}" run dev`
         : "npm run dev";
@@ -337,7 +338,7 @@ export const SidebarBrowser: React.FC<{
           );
           onTitleChange?.(shortHost(payload.url), payload.url);
         }
-        if (payload.forceFollow || payload.autoFollow || !headlessRef.current) {
+        if (payload.forceFollow || !headlessRef.current) {
           // Watching mode follows all agent browsing. Explicit preview requests
           // also open the Browser pane even when headless browsing is enabled.
           setActiveTabId(AGENT_TAB_ID);

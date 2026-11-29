@@ -1,4 +1,4 @@
-// Central capability registry: tools, commands, providers, UI contributions.
+// Central capability registry: tools, commands, MCP servers, UI contributions.
 // Agent runtime consumes capabilities through here instead of scattered
 // hardcoded lists. Built-in and plugin contributions share the invocation
 // pipeline shape, but privileged internals stay protected: registration is
@@ -14,7 +14,7 @@
 
 import type { PluginMode, PluginPermission } from "./plugin-manifest.js";
 
-export type CapabilityKind = "tool" | "command" | "provider" | "ui" | "service";
+export type CapabilityKind = "tool" | "command" | "mcp" | "ui" | "service";
 
 export type CapabilityRecord<T = unknown> = {
   /** Fully qualified id, e.g. "builtin:web_search" or "my-plugin:greet". */

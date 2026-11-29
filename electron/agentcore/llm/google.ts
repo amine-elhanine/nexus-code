@@ -12,6 +12,7 @@ export interface GoogleOptions {
   label: string;
   model: string;
   baseUrl?: string;
+  defaultReasoningEffort?: string;
 }
 
 const THINKING_BUDGET: Record<string, number> = {
@@ -29,9 +30,25 @@ function sanitizeSchema(schema: unknown): Record<string, unknown> | undefined {
   const src = schema as Record<string, unknown>;
   if (Object.keys(src).length === 0) return undefined;
   const out: Record<string, unknown> = {};
-  const type = src.type;
+  let type = src.type;
+  // Unwrap nullable anyOf/oneOf unions (e.g. Zod `.optional()`/`.nullable()` -> anyOf: [{ type: "string" }, { type: "null" }])
+  const variants = Array.isArray(src.anyOf) ? src.anyOf : Array.isArray(src.oneOf) ? src.oneOf : null;
+  if (!type && variants) {
+    const nonNull = variants.find((v: any) => v && typeof v === "object" && v.type !== "null" && !(Array.isArray(v.type) && v.type.length === 1 && v.type[0] === "null"));
+    const merged = nonNull ? sanitizeSchema(nonNull) : undefined;
+    if (merged) {
+      if (src.description && !merged.description) merged.description = src.description;
+      return merged;
+    }
+  }
+  if (Array.isArray(type)) {
+    const rawTypes: unknown[] = type;
+    const nonNullTypes = rawTypes.filter((t) => String(t).toLowerCase() !== "null");
+    if (nonNullTypes.length < rawTypes.length) out.nullable = true;
+    type = nonNullTypes.length === 1 ? nonNullTypes[0] : nonNullTypes;
+  }
   if (typeof type === "string") out.type = type.toUpperCase();
-  else if (Array.isArray(type)) out.type = type.map((t) => String(t).toUpperCase());
+  else if (Array.isArray(type) && type.length) out.type = type.map((t) => String(t).toUpperCase());
   if (src.description) out.description = src.description;
   if (src.enum) out.enum = src.enum;
   if (src.format && (out.type === "STRING" || out.type === "NUMBER" || out.type === "INTEGER")) out.format = src.format;
@@ -83,9 +100,12 @@ function toWireContents(messages: ChatMessage[]): { systemText: string; contents
       const text = typeof message.content === "string" ? message.content : message.content.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("");
       const parts: Array<Record<string, unknown>> = [];
       if (text) parts.push({ text });
-      for (const call of message.toolCalls ?? []) {
-        parts.push({ functionCall: { name: call.name, args: (call.args ?? {}) as Record<string, unknown> } });
-      }
+      const thoughtSignatures = (message.providerMeta?.thoughtSignatures as string[] | undefined) ?? [];
+      (message.toolCalls ?? []).forEach((call, idx) => {
+        const part: Record<string, unknown> = { functionCall: { name: call.name, args: (call.args ?? {}) as Record<string, unknown> } };
+        if (thoughtSignatures[idx]) part.thoughtSignature = thoughtSignatures[idx];
+        parts.push(part);
+      });
       if (parts.length) pushParts("model", parts);
     } else {
       // Tool result → functionResponse part.
@@ -110,13 +130,15 @@ export function createGoogleClient(options: GoogleOptions): ChatClient {
     const contents = bundle.contents;
     let systemText = bundle.systemText;
     if (request.system !== undefined) systemText = systemText ? `${request.system}\n\n${systemText}` : request.system;
+    const effort = request.reasoningEffort ?? options.defaultReasoningEffort;
+    const budget = effort ? (effort.toLowerCase() === "none" ? 0 : (THINKING_BUDGET[effort.toLowerCase()] ?? 8192)) : undefined;
     const body: Record<string, unknown> = {
       contents,
       generationConfig: {
         temperature: request.temperature ?? 0.1,
         ...(request.maxOutputTokens ? { maxOutputTokens: request.maxOutputTokens } : {}),
-        ...(request.reasoningEffort ? {
-          thinkingConfig: { thinkingBudget: request.reasoningEffort === "none" ? 0 : (THINKING_BUDGET[request.reasoningEffort.toLowerCase()] ?? 8192) },
+        ...(budget !== undefined ? {
+          thinkingConfig: budget > 0 ? { thinkingBudget: budget, includeThoughts: true } : { thinkingBudget: 0 },
         } : {}),
       },
       ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
@@ -138,6 +160,7 @@ export function createGoogleClient(options: GoogleOptions): ChatClient {
     let usage: Usage | undefined;
     let stopReason: "stop" | "tool" | "length" = "stop";
 
+    const thoughtSignatures: string[] = [];
     for await (const payload of sse.events()) {
       let data: any;
       try { data = JSON.parse(payload); } catch { continue; }
@@ -152,6 +175,7 @@ export function createGoogleClient(options: GoogleOptions): ChatClient {
           }
         }
         if (part.functionCall?.name) {
+          thoughtSignatures.push(typeof part.thoughtSignature === "string" ? part.thoughtSignature : "");
           pendingCalls.push({
             id: `call_${part.functionCall.name}_${pendingCalls.length}`,
             name: String(part.functionCall.name),
@@ -163,14 +187,17 @@ export function createGoogleClient(options: GoogleOptions): ChatClient {
       else if (candidate?.finishReason === "STOP") stopReason = pendingCalls.length ? "tool" : "stop";
       if (data?.usageMetadata) {
         const u = data.usageMetadata;
+        const cached = Number(u.cachedContentTokenCount ?? 0);
         usage = {
           inputTokens: Number(u.promptTokenCount ?? 0),
           outputTokens: Number(u.candidatesTokenCount ?? 0) + Number(u.thoughtsTokenCount ?? 0),
+          ...(cached > 0 ? { cacheReadTokens: cached } : {}),
         };
       }
     }
     if (pendingCalls.length) stopReason = "tool";
-    yield { type: "done", text, toolCalls: pendingCalls, usage, stopReason };
+    const providerMeta = thoughtSignatures.some(Boolean) ? { thoughtSignatures } : undefined;
+    yield { type: "done", text, toolCalls: pendingCalls, usage, stopReason, ...(providerMeta ? { providerMeta } : {}) };
   }
 
   return {
@@ -183,16 +210,18 @@ export function createGoogleClient(options: GoogleOptions): ChatClient {
       let toolCalls: ToolCall[] = [];
       let usage: Usage | undefined;
       let stopReason: ChatResult["stopReason"] = "stop";
+      let providerMeta: Record<string, unknown> | undefined;
       for await (const event of stream(request)) {
         if (event.type === "text") text += event.delta;
         else if (event.type === "done") {
           toolCalls = event.toolCalls;
           usage = event.usage;
           stopReason = event.stopReason;
+          providerMeta = event.providerMeta;
           if (event.text && !text) text = event.text;
         }
       }
-      return { text, toolCalls, usage, stopReason };
+      return { text, toolCalls, usage, stopReason, ...(providerMeta ? { providerMeta } : {}) };
     },
   };
 }

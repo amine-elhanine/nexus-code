@@ -103,9 +103,11 @@ export interface NexusApi {
   installPlugin: (entry: unknown) => Promise<unknown>;
   uninstallPlugin: (id: string) => Promise<void>;
   validatePluginManifest: (manifest: unknown) => Promise<{ ok: boolean; manifest?: Record<string, unknown>; errors?: Array<{ field: string; message: string }> }>;
-  listExecutablePlugins: () => Promise<Array<{ id: string; dir: string; status: string; error?: string; capabilities: string[]; grantedPermissions: string[]; manifest?: { id: string; name: string; version: string; apiVersion: string; description: string; capabilities: string[]; modes?: string[]; modesImplicit: boolean; permissions: string[]; ui: Array<{ slot: string; title: string; entry?: string }> } }>>;
-  enablePlugin: (id: string, approvedPermissions: string[]) => Promise<{ id: string; status: string; capabilities: string[] }>;
+  listExecutablePlugins: () => Promise<Array<{ id: string; dir: string; status: string; error?: string; capabilities: string[]; grantedPermissions: string[]; mcpServers?: Array<{ id: string; name?: string; description?: string; transport: "stdio" | "http" | "sse"; command?: string; url?: string }>; requiredSecrets?: Array<{ key: string; label?: string; description?: string; optional?: boolean }>; configuredSecrets?: Record<string, string>; manifest?: { id: string; name: string; version: string; apiVersion: string; description: string; capabilities: string[]; modes?: string[]; modesImplicit: boolean; permissions: string[]; ui: Array<{ slot: string; title: string; entry?: string }>; mcp?: Array<{ id: string; name?: string; description?: string; transport: string }> } }>>;
+  enablePlugin: (id: string, approvedPermissions: string[], secrets?: Record<string, string>) => Promise<{ id: string; status: string; capabilities: string[] }>;
   disablePlugin: (id: string) => Promise<{ ok: boolean; removed: string[] }>;
+  savePluginSecrets: (id: string, secrets: Record<string, string>) => Promise<{ ok: boolean; configuredSecrets: Record<string, string> }>;
+  listPluginMcpServers: () => Promise<Array<{ id: string; pluginId: string; name: string; description: string; transport: "stdio" | "http" | "sse"; target: string; modes: string[] }>>;
   listCapabilities: (filter?: { kind?: string; mode?: string }) => Promise<Array<{ id: string; kind: string; owner: string; name: string; description: string; modes: string[]; permissions: string[]; registeredAt: string }>>;
   readPluginUi: (input: { pluginId: string; entry: string }) => Promise<{ title: string; slot: string; html: string }>;
   callPluginTool: (input: { pluginId: string; tool: string; args?: Record<string, unknown>; mode: string }) => Promise<{ ok: boolean; result?: unknown; error?: string; code?: string }>;
@@ -130,6 +132,15 @@ export interface NexusApi {
   revertFile: (file: string) => Promise<boolean>;
   revertHunk: (file: string, hunkHeader: string) => Promise<boolean>;
   revertAll: () => Promise<boolean>;
+  stageFile: (file: string) => Promise<boolean>;
+  unstageFile: (file: string) => Promise<boolean>;
+  stageAll: () => Promise<boolean>;
+  unstageAll: () => Promise<boolean>;
+  stageHunk: (file: string, hunkHeader: string) => Promise<boolean>;
+  commitChanges: (payload: { message: string; stageAllIfEmpty?: boolean }) => Promise<{ commitHash: string; branch: string; summary: string }>;
+  listBranches: () => Promise<{ current: string; branches: string[] }>;
+  checkoutBranch: (payload: { branch: string; createNew?: boolean }) => Promise<{ branch: string }>;
+  steerAgent: (payload: { sessionId: string; projectId?: string; scope?: "code" | "home"; message: string }) => Promise<{ queued: boolean; activeRun: boolean; queueLength: number }>;
   restoreCheckpoint: (checkpointId: string) => Promise<boolean>;
   clearCheckpoints: () => Promise<boolean>;
   ensureRepo: () => Promise<{ alreadyRepo: boolean; initialized: boolean }>;
@@ -207,7 +218,7 @@ export interface NexusApi {
   activateHomeSession: (sessionId: string) => Promise<SessionRecord | null>;
   deleteHomeSession: (sessionId: string, options?: { deleteFiles?: boolean }) => Promise<{ success: boolean }>;
   updateHomeSession: (sessionId: string, patch: Partial<SessionRecord>) => Promise<SessionRecord>;
-  runHomeAgent: (payload: { sessionId: string; request: string; images?: string[]; attachments?: ChatAttachment[]; providerId?: string; model?: string; effort?: string; contextWindow?: number; maxOutput?: number }) => Promise<string>;
+  runHomeAgent: (payload: { sessionId: string; request: string; images?: string[]; attachments?: ChatAttachment[]; providerId?: string; model?: string; effort?: string; toolMode?: "auto" | "search" | "research" | "canvas" | "image" | "data"; contextWindow?: number; maxOutput?: number }) => Promise<string>;
   cancelHomeAgent: (sessionId?: string) => Promise<boolean>;
   listHomeFiles: () => Promise<Array<{ path: string; name: string; size: number; modified: string }>>;
   listHomeSessionFiles: (sessionId: string) => Promise<Array<{ path: string; name: string; size: number; modified: string }>>;
@@ -217,14 +228,21 @@ export interface NexusApi {
   getHomeMemoryStructured: () => Promise<{ structure: { profile: string[]; preferences: string[]; facts: string[]; context: string[]; recentDeliverables: Array<{ date: string; summary: string; sessionId?: string }>; customNotes?: string } }>;
   removeHomeMemoryFact: (category: string, fact: string) => Promise<{ profile: string[]; preferences: string[]; facts: string[]; context: string[]; recentDeliverables: Array<{ date: string; summary: string; sessionId?: string }>; customNotes?: string }>;
   readHomeFile: (relativePath: string) => Promise<{ name: string; path: string; size: number; base64: string }>;
+  writeHomeFile: (relativePath: string, content: string, sessionId?: string) => Promise<{ path: string; size: number; updatedAt: string }>;
   downloadHomeFile: (relativePath: string) => Promise<string | null>;
   openHomeFolder: () => Promise<void>;
   openHomeFile?: (relativePath: string) => Promise<boolean>;
   truncateHomeSession: (sessionId: string, fromIndex: number) => Promise<SessionRecord>;
   forkHomeSession: (sessionId: string, fromIndex: number, newTitle?: string) => Promise<SessionRecord>;
-  getArtifactVersions: (relativePath: string) => Promise<{ filePath: string; currentVersion: number; versions: Array<{ version: number; updatedAt: string; sizeBytes: number; snapshotRelPath: string }> } | null>;
-  restoreArtifactVersion: (relativePath: string, version: number) => Promise<boolean>;
-  snapshotArtifactVersion: (relativePath: string) => Promise<{ version: number; updatedAt: string; sizeBytes: number; snapshotRelPath: string } | null>;
+  switchHomeSessionBranch: (sessionId: string, forkIndex: number, targetIndex: number) => Promise<SessionRecord>;
+  switchSessionBranch: (projectId: string, sessionId: string, forkIndex: number, targetIndex: number) => Promise<SessionRecord>;
+  recordMessageFeedback: (payload: { scope: "home" | "code"; projectId?: string; sessionId: string; messageIndex: number; feedback: "up" | "down" | null }) => Promise<SessionRecord>;
+  getArtifactVersions: (relativePath: string, scope?: "home" | "code") => Promise<{ filePath: string; currentVersion: number; versions: Array<{ version: number; updatedAt: string; sizeBytes: number; snapshotRelPath: string }> } | null>;
+  readArtifactVersion: (relativePath: string, version: number, scope?: "home" | "code") => Promise<{ version: number; updatedAt: string; sizeBytes: number; base64: string; text?: string } | null>;
+  restoreArtifactVersion: (relativePath: string, version: number, scope?: "home" | "code") => Promise<boolean>;
+  snapshotArtifactVersion: (relativePath: string, scope?: "home" | "code") => Promise<{ version: number; updatedAt: string; sizeBytes: number; snapshotRelPath: string } | null>;
+  transcribeAudio: (payload: { audioBase64: string; mimeType?: string; providerId?: string; language?: string }) => Promise<{ ok: boolean; text: string; provider?: string; fallbackWebSpeech?: boolean; error?: string }>;
+  synthesizeSpeech: (payload: { text: string; providerId?: string; voice?: string }) => Promise<{ ok: boolean; audioBase64?: string; mimeType?: string; fallbackBrowserTts?: boolean; error?: string }>;
 
   listNotebooks: () => Promise<Array<{ id: string; name: string; description?: string; createdAt: string; updatedAt: string }>>;
   createNotebook: (name: string, description?: string) => Promise<{ id: string; name: string; description?: string; createdAt: string; updatedAt: string }>;
@@ -271,7 +289,12 @@ export interface NexusApi {
   notebookAudioGenerate: (payload: { notebookId: string; topic?: string; fileIds?: string[]; providerId?: string; model?: string }) => Promise<{ audio: any; fallbackReason: string | null }>;
   notebookAudioDelete: (notebookId: string, audioId: string) => Promise<Array<any>>;
 
-  runAgent: (payload: { request: string; images?: string[]; attachments?: ChatAttachment[]; providerId?: string; model?: string; effort?: string; contextWindow?: number; maxOutput?: number; mode?: string; sessionId?: string; projectId?: string }) => Promise<string>;
+  listLearnedLessons: () => Promise<Array<{ id: string; category: "fact" | "lesson" | "preference" | "workflow"; summary: string; triggerPattern: string; fixSummary: string; evidence: { sessionId: string; failCommand?: string; failSnippet?: string; passCommand?: string; changedFiles: string[]; timestamp: string }; confidence: number; appliedCount: number; successCount: number; failureCount: number; status: "active" | "demoted"; lastUsedAt: string; createdAt: string; updatedAt: string }>>;
+  deleteLearnedLesson: (lessonId: string) => Promise<Array<any>>;
+  getTelemetrySummary: () => Promise<{ totalRuns: number; passedRuns: number; failedRuns: number; interruptedRuns: number; undoneRuns: number; totalRepairs: number; totalCost: number; totalTokens: number; avgDurationMs: number; avgToolCalls: number; passRate: number | null; recent: Array<any> }>;
+  promoteDraftSkill: (skillPath: string) => Promise<{ name: string; description: string; path: string; source: "global" | "project" | "system"; modes: Array<"home" | "code" | "notebook">; status?: "draft" | "active" }>;
+
+  runAgent: (payload: { request: string; images?: string[]; attachments?: ChatAttachment[]; providerId?: string; model?: string; effort?: string; contextWindow?: number; maxOutput?: number; mode?: string; sessionId?: string; projectId?: string; useWorktree?: boolean }) => Promise<string>;
   cancelAgent: (sessionId?: string) => Promise<boolean>;
   resolveUserQuestion: (id: string, answers?: Record<string, string> | null, cancelled?: boolean) => Promise<boolean>;
   onUserQuestionRequest: (listener: (request: { id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> }) => void) => () => void;

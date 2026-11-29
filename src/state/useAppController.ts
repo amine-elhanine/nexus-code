@@ -142,18 +142,19 @@ export function useAppController() {
   const [gitBranch, setGitBranch] = useState("No Git repository");
   const [activeFile, setActiveFile] = useState("");
   const [openFiles, setOpenFiles] = useState<string[]>([]);
-  const [fileContent, setFileContent] = useState("");
+  const [fileBuffers, setFileBuffers] = useState<Record<string, { content: string; saved: string }>>({});
+  const fileBuffersRef = useRef<Record<string, { content: string; saved: string }>>({});
+  fileBuffersRef.current = fileBuffers;
   // Binary workspace files (pptx/docx/xlsx/pdf/images) never enter the editor
   // buffer — this path opens the FilePreviewModal in App instead.
   const [workspacePreviewPath, setWorkspacePreviewPath] = useState<string | null>(null);
-  const [savedContent, setSavedContent] = useState("");
   const [diff, setDiff] = useState<WorkspaceDiffFile[]>([]);
   // Explorer decorations: path -> git code (U/A/M/D/R) from `git status`.
   const [gitStatus, setGitStatus] = useState<Record<string, string>>({});
   const [draft, setDraft] = useState("");
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
-  const [streamingText, setStreamingText] = useState("");
+  const [streamingBySession, setStreamingBySession] = useState<Record<string, string>>({});
   // Live events are bucketed per session so concurrent runs in different
   // sessions each render their own activity, never each other's.
   const [liveEvents, setLiveEvents] = useState<Record<string, ChatItem[]>>({});
@@ -165,6 +166,8 @@ export function useAppController() {
   const thinkingAccRef = useRef<Record<string, string>>({});
   const activeSessionRef = useRef<SessionRecord | null>(null);
   activeSessionRef.current = activeSession ?? null;
+  const sessionsRef = useRef<SessionRecord[]>([]);
+  sessionsRef.current = sessions;
   // Same-tick double-submit guard (shared composer hook — see submit).
   const submitInflight = useInflightGuard();
   // Latest editor state for post-run refreshes (see loadWorkspace).
@@ -203,9 +206,39 @@ export function useAppController() {
   const [showSkills, setShowSkills] = useState(false);
   const [inspectDiffFile, setInspectDiffFile] = useState<WorkspaceDiffFile | null>(null);
   const [undoing, setUndoing] = useState(false);
+  const [isolateWorktree, setIsolateWorktree] = useState(false);
+  const [branches, setBranches] = useState<string[]>([]);
+  const [revealLocation, setRevealLocation] = useState<{ path: string; line: number; column?: number; nonce: number } | null>(null);
 
+  const activeBuffer = activeFile ? fileBuffers[activeFile] : undefined;
+  const fileContent = activeBuffer?.content ?? "";
+  const savedContent = activeBuffer?.saved ?? "";
   const dirty = fileContent !== savedContent;
   dirtyRef.current = dirty;
+  const dirtyFiles: Record<string, boolean> = {};
+  for (const [bufPath, buf] of Object.entries(fileBuffers)) {
+    if (buf.content !== buf.saved) dirtyFiles[bufPath] = true;
+  }
+
+  function setFileContent(nextOrUpdater: SetStateAction<string>) {
+    const target = activeFileRef.current || activeFile;
+    if (!target) return;
+    setFileBuffers((prev) => {
+      const existing = prev[target] ?? { content: "", saved: "" };
+      const nextContent = typeof nextOrUpdater === "function" ? nextOrUpdater(existing.content) : nextOrUpdater;
+      return { ...prev, [target]: { content: nextContent, saved: existing.saved } };
+    });
+  }
+
+  function clearSessionStream(bucket: string) {
+    setStreamingBySession((curr) => {
+      if (!curr[bucket]) return curr;
+      const { [bucket]: _dropped, ...rest } = curr;
+      return rest;
+    });
+  }
+
+  const streamingText = activeSession ? (streamingBySession[activeSession.id] || "") : "";
   const selectedProvider = providers.find((provider) => provider.id === selectedProviderId);
   const definition = providerDefinitions.find((provider) => provider.id === selectedProvider?.provider) || providerDefinitions[0];
   // Stable empty identities: fresh `[]` literals here would change identity on
@@ -228,12 +261,12 @@ export function useAppController() {
 
   useEffect(() => {
     void Promise.all([
-      api.listProjects(),
+      (api as { listProjectsSummary?: () => Promise<ProjectRecord[]> }).listProjectsSummary?.() ?? api.listProjects(),
       api.listProviders(),
       api.listProviderDefinitions(),
       api.getRulesConfig(),
       api.getSkillsConfig(),
-      api.listCustomCommands(),
+      api.listCustomCommands("home"),
       api.listSkills().catch(() => []),
     ]).then(async ([projectList, providerList, definitions, rulesConfig, skillsConfig, cmds, initialSkills]) => {
       setProjects(projectList);
@@ -263,8 +296,11 @@ export function useAppController() {
       thinkingAccRef,
       activeSessionRef,
       setLiveEvents,
-      appendStreamingToken: (delta) => setStreamingText((current) => current + delta),
-      clearStreamingText: () => setStreamingText(""),
+      rafBatch: true,
+      appendStreamingToken: () => {},
+      clearStreamingText: () => {},
+      appendSessionToken: (bucket, delta) => setStreamingBySession((curr) => ({ ...curr, [bucket]: (curr[bucket] || "") + delta })),
+      clearSessionStreamingText: clearSessionStream,
       onContextItem: (bucket, item) => setActiveSession((current) => current?.id === bucket
         ? { ...current, messages: [...current.messages, item] }
         : current),
@@ -314,7 +350,14 @@ export function useAppController() {
         }).catch(() => { /* sidebar keeps its current list */ });
       },
     });
-    const unsubAgent = api.onAgentEvent(handleAgentEvent);
+    const unsubAgent = api.onAgentEvent((event) => {
+      const sid = event.sessionId;
+      if (sid) {
+        const isCodeSession = activeSessionRef.current?.id === sid || sessionsRef.current.some((s) => s.id === sid);
+        if (!isCodeSession) return;
+      }
+      handleAgentEvent(event);
+    });
 
     const unsubSkills = api.onSkillsChanged ? api.onSkillsChanged(() => { void refreshSkills(); }) : undefined;
     const onCustomSkillsUpdated = () => { void refreshSkills(); };
@@ -332,8 +375,7 @@ export function useAppController() {
     setExpandedFolders(new Set());
     setActiveFile("");
     setOpenFiles([]);
-    setFileContent("");
-    setSavedContent("");
+    setFileBuffers({});
     setWorkspacePreviewPath(null);
     setDiff([]);
     setGitBranch("No Git repository");
@@ -341,19 +383,32 @@ export function useAppController() {
 
   async function loadGit() {
     try {
-      const [info, statusEntries] = await Promise.all([
+      const [info, statusEntries, branchInfo] = await Promise.all([
         api.getGit(),
         api.getWorkspaceGitStatus().catch(() => []),
+        api.listBranches?.().catch(() => null) ?? Promise.resolve(null),
       ]);
-      setGitBranch(info.branch);
+      setGitBranch(branchInfo?.current || info.branch);
+      if (branchInfo?.branches) setBranches(branchInfo.branches);
       const map: Record<string, string> = {};
       for (const entry of statusEntries || []) map[entry.path] = entry.code;
       setGitStatus(map);
     } catch {
       setGitBranch("No Git repository");
+      setBranches([]);
       setGitStatus({});
     }
   }
+
+  useEffect(() => {
+    let cancelled = false;
+    void api.listCustomCommands(area).then((cmds) => {
+      if (!cancelled) setCustomCommands(cmds as SlashCommand[]);
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [area]);
 
   async function activateProject(projectId: string, targetSessionId?: string) {
     resetWorkspace();
@@ -387,8 +442,13 @@ export function useAppController() {
       setSelectedEffort("");
     }
     void api.getProjectRules(projectId).then(setProjectRules).catch(() => setProjectRules(null));
-    void api.listCustomCommands().then((c) => setCustomCommands(c as SlashCommand[])).catch(() => {});
+    void api.listCustomCommands(area).then((c) => setCustomCommands(c as SlashCommand[])).catch(() => {});
     void refreshSkills();
+    if (chosenSession?.id) {
+      void api.getWorktreeStatus(chosenSession.id).then(setWorktreeStatus).catch(() => setWorktreeStatus(null));
+    } else {
+      setWorktreeStatus(null);
+    }
     await loadWorkspace();
   }
 
@@ -414,12 +474,21 @@ export function useAppController() {
       // nothing valid is open. Project switches reset explicitly via
       // resetWorkspace() before calling this.
       setOpenFiles((current) => current.filter((file) => mapped.some((entry) => entry.path === file && entry.kind === "file")));
+      setFileBuffers((prev) => {
+        const next: Record<string, { content: string; saved: string }> = {};
+        for (const [p, b] of Object.entries(prev)) {
+          if (mapped.some((entry) => entry.path === p && entry.kind === "file")) {
+            next[p] = b;
+          }
+        }
+        return next;
+      });
       if (currentActiveFile && mapped.some((entry) => entry.path === currentActiveFile && entry.kind === "file")) {
-        if (!currentDirty) {
+        const activeBuf = fileBuffersRef.current[currentActiveFile];
+        if (!activeBuf || activeBuf.content === activeBuf.saved) {
           try {
             const result = await api.readFile(currentActiveFile);
-            setFileContent(result.content);
-            setSavedContent(result.content);
+            setFileBuffers((prev) => ({ ...prev, [currentActiveFile]: { content: result.content, saved: result.content } }));
           } catch { /* keep the current buffer */ }
         }
       } else {
@@ -592,14 +661,43 @@ export function useAppController() {
     }
   }
 
+  async function switchSessionBranch(forkIndex: number, targetIndex: number) {
+    if (!activeProject || !activeSession || typeof api?.switchSessionBranch !== "function") return null;
+    try {
+      const updated = await api.switchSessionBranch(activeProject.id, activeSession.id, forkIndex, targetIndex);
+      setActiveSession(updated);
+      setSessions((current) => sortSessionsByUpdatedAt(current.map((s) => (s.id === updated.id ? updated : s))));
+      return updated;
+    } catch (err) {
+      console.error("Failed to switch session branch", err);
+      return null;
+    }
+  }
+
+  async function recordMessageFeedback(messageIndex: number, feedback: "up" | "down" | null) {
+    if (!activeProject || !activeSession || typeof api?.recordMessageFeedback !== "function") return null;
+    try {
+      const updated = await api.recordMessageFeedback({
+        scope: "code",
+        projectId: activeProject.id,
+        sessionId: activeSession.id,
+        messageIndex,
+        feedback,
+      });
+      setActiveSession((curr) => (curr && curr.id === updated.id ? { ...curr, messages: updated.messages } : curr));
+      return updated;
+    } catch (err) {
+      console.error("Failed to record feedback", err);
+      return null;
+    }
+  }
+
   function enterHome() {
     setArea("home");
-    setStreamingText("");
   }
 
   async function enterCode() {
     setArea("code");
-    setStreamingText("");
     if (!activeProject && projects[0]) {
       await activateProject(projects[0].id);
     }
@@ -607,21 +705,41 @@ export function useAppController() {
 
   function enterNotebook() {
     setArea("notebook");
-    setStreamingText("");
+  }
+
+  async function refreshWorktreeStatus(sessionId?: string) {
+    const sid = sessionId || activeSessionRef.current?.id || activeSession?.id;
+    if (!sid) {
+      setWorktreeStatus(null);
+      return;
+    }
+    try {
+      const wt = await api.getWorktreeStatus(sid);
+      setWorktreeStatus(wt);
+    } catch {
+      setWorktreeStatus(null);
+    }
+  }
+
+  async function createWorktreeForActiveSession() {
+    const sid = activeSessionRef.current?.id || activeSession?.id;
+    if (!sid) return;
+    try {
+      await api.createWorktree(sid);
+      await refreshWorktreeStatus(sid);
+      await loadWorkspace();
+      await refreshDiff();
+    } catch (error) {
+      console.error("Failed to create session worktree", error);
+    }
   }
 
   async function activateSession(sessionId: string) {
     if (!activeProject) return;
     const sess = await api.activateSession(activeProject.id, sessionId);
     setActiveSession(sess);
-    setStreamingText("");
     setWorkspacePreviewPath(null);
-    try {
-      const wt = await api.getWorktreeStatus(sessionId);
-      setWorktreeStatus(wt);
-    } catch {
-      setWorktreeStatus(null);
-    }
+    void refreshWorktreeStatus(sessionId);
     const targetProvider = sess.model ? providers.find((p) => p.id === sess.model?.providerId) : undefined;
     const isValid = targetProvider && sess.model ? targetProvider.models.includes(sess.model.model) : false;
     if (isValid && sess.model) {
@@ -651,10 +769,13 @@ export function useAppController() {
     }
     setActiveFile(file);
     setOpenFiles((current) => (current.includes(file) ? current : [...current, file]));
+    const existingBuf = fileBuffersRef.current[file];
+    if (existingBuf && existingBuf.content !== existingBuf.saved) {
+      return;
+    }
     try {
       const result = await api.readFile(file);
-      setFileContent(result.content);
-      setSavedContent(result.content);
+      setFileBuffers((prev) => ({ ...prev, [file]: { content: result.content, saved: result.content } }));
     } catch (error) {
       // Unknown-extension binary caught by the backend's NUL-byte guard —
       // still better in the previewer (clean download card) than in Monaco.
@@ -662,16 +783,31 @@ export function useAppController() {
         setWorkspacePreviewPath(file);
         return;
       }
-      setFileContent(`// Unable to read ${file}`);
-      setSavedContent("");
+      setFileBuffers((prev) => ({ ...prev, [file]: { content: `// Unable to read ${file}`, saved: "" } }));
     }
   }
 
+  function closeFile(filePath: string) {
+    setOpenFiles((current) => current.filter((f) => f !== filePath));
+    setFileBuffers((prev) => {
+      if (!(filePath in prev)) return prev;
+      const { [filePath]: _dropped, ...rest } = prev;
+      return rest;
+    });
+  }
+
   async function saveFile() {
-    if (!activeFile || !dirty) return;
-    await api.writeFile(activeFile, fileContent);
-    setSavedContent(fileContent);
+    if (!activeFile) return;
+    const buf = fileBuffersRef.current[activeFile];
+    if (!buf || buf.content === buf.saved) return;
+    await api.writeFile(activeFile, buf.content);
+    setFileBuffers((prev) => ({ ...prev, [activeFile]: { content: buf.content, saved: buf.content } }));
     await refreshDiff();
+  }
+
+  async function openFileAtLine(file: string, line: number, column?: number) {
+    await openFile(file);
+    setRevealLocation({ path: file, line, column, nonce: Date.now() });
   }
 
   async function refreshDiff() {
@@ -699,10 +835,12 @@ export function useAppController() {
     const request = rawRequest || `Please review the attached file${attachments.length === 1 ? "" : "s"}: ${attachments.map((a) => a.name).join(", ")}`;
     const session = activeSession;
     if (!activeProject || !session) {
+      submitInflight.end(submitKey);
       setView("files");
       return;
     }
     if (!providers.length) {
+      submitInflight.end(submitKey);
       setShowProviders(true);
       return;
     }
@@ -712,7 +850,7 @@ export function useAppController() {
     setAttachments([]);
     setRunningSessionIds((current) => new Set(current).add(session.id));
     setDraft("");
-    setStreamingText("");
+    clearSessionStream(session.id);
     const { [session.id]: _dropped, ...rest } = liveEventsRef.current;
     liveEventsRef.current = rest;
     setLiveEvents(rest);
@@ -747,6 +885,7 @@ export function useAppController() {
         sessionId: session.id,
         projectId: activeProject?.id,
         mode: mode.toLowerCase(),
+        useWorktree: isolateWorktree,
       });
       // The final assistant message and transcript are persisted by the main
       // process; refresh from the store so usage/checkpoint state is exact.
@@ -772,7 +911,7 @@ export function useAppController() {
         next.delete(session.id);
         return next;
       });
-      setStreamingText("");
+      clearSessionStream(session.id);
       const log = liveEventsRef.current[session.id] || [];
       const { [session.id]: _dropped, ...rest } = liveEventsRef.current;
       liveEventsRef.current = rest;
@@ -815,7 +954,7 @@ export function useAppController() {
         next.delete(session.id);
         return next;
       });
-      setStreamingText("");
+      clearSessionStream(session.id);
       submitInflight.end(submitKey);
     }
   }
@@ -828,7 +967,7 @@ export function useAppController() {
         next.delete(sid);
         return next;
       });
-      setStreamingText("");
+      clearSessionStream(sid);
     }
     try {
       // Scoped: only this session's run is cancelled, others keep working.
@@ -937,6 +1076,60 @@ export function useAppController() {
     }
   }
 
+  async function steerSession(overrideMessage?: string) {
+    const sid = activeSession?.id;
+    const msg = (overrideMessage ?? draft).trim();
+    if (!sid || !msg) return;
+    setDraft("");
+    setActiveSession((curr) =>
+      curr && curr.id === sid
+        ? { ...curr, messages: [...curr.messages, { role: "user", text: msg, createdAt: nowIso() }] }
+        : curr
+    );
+    await api.steerAgent?.({
+      sessionId: sid,
+      projectId: activeProject?.id,
+      scope: "code",
+      message: msg,
+    }).catch(() => {});
+  }
+
+  async function stageFile(filePath: string) {
+    await api.stageFile?.(filePath);
+    await Promise.all([refreshDiff(), loadGit()]);
+  }
+
+  async function unstageFile(filePath: string) {
+    await api.unstageFile?.(filePath);
+    await Promise.all([refreshDiff(), loadGit()]);
+  }
+
+  async function stageAll() {
+    await api.stageAll?.();
+    await Promise.all([refreshDiff(), loadGit()]);
+  }
+
+  async function unstageAll() {
+    await api.unstageAll?.();
+    await Promise.all([refreshDiff(), loadGit()]);
+  }
+
+  async function stageHunk(filePath: string, hunkHeader: string) {
+    await api.stageHunk?.(filePath, hunkHeader);
+    await Promise.all([refreshDiff(), loadGit()]);
+  }
+
+  async function commitChanges(message: string) {
+    const res = await api.commitChanges?.({ message });
+    await Promise.all([refreshDiff(), loadGit(), loadWorkspace()]);
+    return res;
+  }
+
+  async function checkoutBranch(branch: string, createNew = false) {
+    await api.checkoutBranch?.({ branch, createNew });
+    await Promise.all([refreshDiff(), loadGit(), loadWorkspace()]);
+  }
+
   function revertAllChanges() {
     setConfirmDialog({
       title: "Discard all changes?",
@@ -971,9 +1164,11 @@ export function useAppController() {
     const prov = providers.find((p) => p.id === providerId);
     const def = providerDefinitions.find((d) => d.id === (prov?.provider || providerId));
     const supported = resolveModelEfforts(providerId, model, prov, def);
-    const nextEffort = effort !== undefined
-      ? (supported.length > 0 ? (supported.includes(effort) ? effort : "") : effort)
-      : (selectedEffort && (supported.length === 0 || supported.includes(selectedEffort)) ? selectedEffort : "");
+    const nextEffort = supported.length === 0
+      ? ""
+      : effort !== undefined
+        ? (supported.includes(effort) ? effort : "")
+        : (selectedEffort && supported.includes(selectedEffort) ? selectedEffort : "");
 
     setSelectedProviderId(providerId);
     setSelectedModel(model);
@@ -1072,6 +1267,7 @@ export function useAppController() {
     workspacePreviewPath,
     setWorkspacePreviewPath,
     dirty,
+    dirtyFiles,
     diff,
     gitStatus,
     draft,
@@ -1116,6 +1312,12 @@ export function useAppController() {
     setShowDaemonsModal,
     inspectDiffFile,
     setInspectDiffFile,
+    isolateWorktree,
+    setIsolateWorktree,
+    branches,
+    revealLocation,
+    runningSessionIds,
+    liveEventsBySession: liveEvents,
     selectedProvider,
     definition,
     currentMessages,
@@ -1136,14 +1338,28 @@ export function useAppController() {
     renameSession,
     truncateSession,
     forkSession,
+    switchSessionBranch,
+    recordMessageFeedback,
     openFile,
+    openFileAtLine,
+    closeFile,
     saveFile,
+    refreshWorktreeStatus,
+    createWorktreeForActiveSession,
     toggleFolder,
     loadWorkspace,
     refreshDiff,
     revertSingleFile,
     revertSingleHunk,
     revertAllChanges,
+    stageFile,
+    unstageFile,
+    stageAll,
+    unstageAll,
+    stageHunk,
+    commitChanges,
+    checkoutBranch,
+    steerSession,
     undoRun,
     undoLatest,
     undoStack,

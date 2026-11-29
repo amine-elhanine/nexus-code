@@ -102,7 +102,7 @@ export function CommandPalette({
       {
         id: "mode-home",
         group: "Modes",
-        label: "Switch to Home (ChatGPT Mode)",
+        label: "Switch to Home (Conversation & canvas)",
         subtitle: mainArea === "home" ? "Currently active" : "Conversation-first AI assistant, web research & canvas",
         shortcut: "Ctrl+1",
         icon: <Sparkles size={15} />,
@@ -111,7 +111,7 @@ export function CommandPalette({
       {
         id: "mode-code",
         group: "Modes",
-        label: "Switch to Code (Codex Mode)",
+        label: "Switch to Code (Agentic engineering workspace)",
         subtitle: mainArea === "code" ? "Currently active" : "Agentic coding workspace, diff review & terminal",
         shortcut: "Ctrl+2",
         icon: <Code2 size={15} />,
@@ -120,7 +120,7 @@ export function CommandPalette({
       {
         id: "mode-notebook",
         group: "Modes",
-        label: "Switch to Notebook (NotebookLM Studio)",
+        label: "Switch to Notebook (Grounded research studio)",
         subtitle: mainArea === "notebook" ? "Currently active" : "Source-grounded Q&A, citations & studio generators",
         shortcut: "Ctrl+3",
         icon: <BookOpen size={15} />,
@@ -132,7 +132,7 @@ export function CommandPalette({
         id: "act-new-chat",
         group: "Quick Actions",
         label: "New Home Conversation",
-        subtitle: "Start a fresh ChatGPT-style conversation in Home mode",
+        subtitle: "Start a fresh conversation in Home mode",
         shortcut: "Ctrl+N",
         icon: <Plus size={15} />,
         onSelect: () => {
@@ -144,7 +144,7 @@ export function CommandPalette({
         id: "act-new-task",
         group: "Quick Actions",
         label: "New Coding Task Thread",
-        subtitle: "Launch a new Codex agent session in the active repository",
+        subtitle: "Launch a new coding agent session in the active repository",
         icon: <Code2 size={15} />,
         onSelect: () => {
           onSwitchArea("code");
@@ -191,28 +191,26 @@ export function CommandPalette({
         icon: <PanelRight size={15} />,
         onSelect: onToggleRightDrawer,
       },
-      {
-        id: "panel-diff",
-        group: "Workspace Panels",
-        label: "Open Diff Viewer",
-        subtitle: "Review inline and side-by-side split file changes",
-        icon: <GitCompare size={15} />,
-        onSelect: () => {
-          onSwitchArea("code");
-          onOpenContextTab("diff");
-        },
-      },
-      {
-        id: "panel-terminal",
-        group: "Workspace Panels",
-        label: "Open Integrated Terminal",
-        subtitle: "Interactive PTY shell and command output",
-        icon: <Terminal size={15} />,
-        onSelect: () => {
-          onSwitchArea("code");
-          onOpenContextTab("terminal");
-        },
-      },
+      ...(mainArea === "code"
+        ? [
+            {
+              id: "panel-diff",
+              group: "Workspace Panels",
+              label: "Open Diff Viewer",
+              subtitle: "Review inline and side-by-side split file changes",
+              icon: <GitCompare size={15} />,
+              onSelect: () => onOpenContextTab("diff"),
+            },
+            {
+              id: "panel-terminal",
+              group: "Workspace Panels",
+              label: "Open Integrated Terminal",
+              subtitle: "Interactive PTY shell and command output",
+              icon: <Terminal size={15} />,
+              onSelect: () => onOpenContextTab("terminal"),
+            },
+          ]
+        : []),
       {
         id: "panel-browser",
         group: "Workspace Panels",

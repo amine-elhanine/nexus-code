@@ -9,7 +9,7 @@
 // tools MUST use this boundary so plugins cannot bypass security checks.
 
 import { z } from "zod";
-import { tool } from "./agentcore/tools.js";
+import { asAgentTool, tool } from "./agentcore/tools.js";
 import { evaluatePolicyHooks } from "./plugin-events.js";
 import { hasPermissions, getGrantedPermissions, type PermissionGrant } from "./plugin-permissions.js";
 import { getCapability, listCapabilities, capabilityAppliesToMode } from "./capability-registry.js";
@@ -20,6 +20,8 @@ export type PluginToolDefinition = {
   description: string;
   /** Zod schema for arguments (strict validation). */
   schema: z.ZodTypeAny;
+  /** Optional JSON Schema (object) emitted to model providers for runner-registered tools. */
+  parameters?: Record<string, unknown>;
   modes?: PluginMode[];
   permissions?: PluginPermission[];
   /** When true, execution requires explicit user approval each call. */
@@ -95,6 +97,17 @@ export async function executePluginTool(
       args = {};
     } else {
       return { ok: false, error: `Invalid arguments for "${id}": expected an object.`, code: "validation" };
+    }
+    if (def.parameters && Array.isArray((def.parameters as { required?: unknown }).required)) {
+      for (const reqKey of (def.parameters as { required: unknown[] }).required) {
+        if (typeof reqKey === "string" && args[reqKey] === undefined) {
+          return {
+            ok: false,
+            error: `Invalid arguments for "${id}": missing required parameter "${reqKey}".`,
+            code: "validation",
+          };
+        }
+      }
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -193,37 +206,48 @@ export function createPluginAgentTools(options: {
     const langChainToolName = `plugin_${safePluginId}_${safeToolName}`;
 
     const description = `[Plugin: ${pluginId}] ${record.description || def?.description || toolName}`;
-    const schema = (def?.schema && typeof def.schema === "object" && "parseAsync" in def.schema)
-      ? def.schema
-      : z.record(z.string(), z.unknown()).describe("JSON parameters for this plugin tool");
-
-    const t = tool(
-      async (args: Record<string, unknown>) => {
-        const grants = getGrantedPermissions(pluginId);
-        const context: ToolExecutionContext = {
-          pluginId,
-          mode: options.mode,
-          signal: options.signal,
-          requestApproval: options.requestApproval,
-        };
-        const result = await executePluginTool(pluginId, toolName, args ?? {}, context, { granted: grants });
-        if (result.ok) {
-          if (typeof result.result === "string") return result.result;
-          try {
-            return JSON.stringify(result.result, null, 2);
-          } catch {
-            return String(result.result);
-          }
+    const executePluginAgentCall = async (args: Record<string, unknown>) => {
+      const grants = getGrantedPermissions(pluginId);
+      const context: ToolExecutionContext = {
+        pluginId,
+        mode: options.mode,
+        signal: options.signal,
+        requestApproval: options.requestApproval,
+      };
+      const result = await executePluginTool(pluginId, toolName, args ?? {}, context, { granted: grants });
+      if (result.ok) {
+        if (typeof result.result === "string") return result.result;
+        try {
+          return JSON.stringify(result.result, null, 2);
+        } catch {
+          return String(result.result);
         }
-        return `[Plugin Tool Error (${result.code})]: ${result.error}`;
-      },
-      {
-        name: langChainToolName,
-        description,
-        schema: schema as any,
       }
-    );
-    agentTools.push(t);
+      return `[Plugin Tool Error (${result.code})]: ${result.error}`;
+    };
+
+    const rawParams = def?.parameters;
+    if (rawParams && typeof rawParams === "object" && !Array.isArray(rawParams) && (rawParams as { type?: unknown }).type === "object") {
+      agentTools.push(
+        asAgentTool({
+          name: langChainToolName,
+          description,
+          parameters: rawParams,
+          execute: executePluginAgentCall,
+        })
+      );
+    } else {
+      const schema = (def?.schema && typeof def.schema === "object" && "parseAsync" in def.schema)
+        ? def.schema
+        : z.record(z.string(), z.unknown()).describe("JSON parameters for this plugin tool");
+      agentTools.push(
+        tool(executePluginAgentCall, {
+          name: langChainToolName,
+          description,
+          schema: schema as any,
+        })
+      );
+    }
   }
 
   return agentTools;

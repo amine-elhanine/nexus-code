@@ -115,16 +115,14 @@ export async function prepareContextBudget(input: ContextBudgetInput): Promise<C
           history,
           async (prompt) => {
             try {
-              const taskAwarePrompt = isGeneral
-                ? prompt.replace("coding-session history", "general Home task history").replace("files changed, errors seen", "research findings, decisions, outputs created, errors seen")
-                : prompt;
-              const res = await llm.complete({ messages: [userMsg(taskAwarePrompt)], temperature: 0.1 });
+              const res = await llm.complete({ messages: [userMsg(prompt)], temperature: 0.1 });
               return res.text;
             } catch {
               throw new Error("summarizer failed");
             }
           },
-          historyBudget
+          historyBudget,
+          isGeneral ? "general" : "code"
         ).catch(() => compactHistory(history, historyBudget));
 
     const compactedTokens = compactedHistory.reduce((sum, t) => sum + estimateTokens(t.text), 0);

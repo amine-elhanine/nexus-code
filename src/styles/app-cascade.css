@@ -1,0 +1,11 @@
+/* Single deterministic CSS cascade entry replacing multiple top-level imports in main.tsx.
+ * Note: Because multiple legacy sheets (styles-additions, themes, design-fixes) use `!important`,
+ * which inverts CSS @layer precedence, strict source-order import guarantees both normal and
+ * `!important` overrides resolve predictably. */
+@import "../styles.css";
+@import "../styles-additions.css";
+@import "./themes.css";
+@import "./index.css";
+@import "./design-fixes.css";
+@import "./phase2-home.css";
+@import "./phase3-code.css";

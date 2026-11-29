@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { lazy, Suspense, useEffect, useRef, useState, useCallback } from "react";
 import {
   X,
   Download,
@@ -6,21 +6,41 @@ import {
   Loader2,
   TriangleAlert,
   Eye,
-  Code2,
+  Pencil,
+  GitCompare,
   Send,
   Maximize2,
   Minimize2,
   ExternalLink,
   Copy,
   Check,
+  Save,
+  RotateCcw,
+  ChevronLeft,
+  ChevronRight,
   Presentation,
   FileSpreadsheet,
   Image as ImageIcon,
   FileCode,
+  Sparkles,
 } from "lucide-react";
-import { safeMarkdown } from "../../markdown.js";
+import { RichMarkdown } from "../common/RichMarkdown.js";
 import { sanitizeHtml } from "../../utils/sanitizeHtml.js";
 import { fixPptxRenderedSlide } from "../../utils/pptx-preview.js";
+import { renderSpreadsheetToSheets } from "../../utils/spreadsheetPreview.js";
+import { getStoredThemeId, isThemeLight } from "../../state/theme.js";
+import type { ArtifactVersionManifest } from "../../types.js";
+
+const MonacoEditor = lazy(async () => {
+  await import("../../utils/monaco-setup.js");
+  const m = await import("@monaco-editor/react");
+  return { default: m.default };
+});
+const MonacoDiffEditor = lazy(async () => {
+  await import("../../utils/monaco-setup.js");
+  const m = await import("@monaco-editor/react");
+  return { default: m.DiffEditor };
+});
 
 type PreviewKind =
   | "markdown"
@@ -54,6 +74,22 @@ function kindFor(filename: string): PreviewKind {
   return "unsupported";
 }
 
+function monacoLanguageFor(filename: string): string {
+  const ext = filename.split(".").pop()?.toLowerCase() || "";
+  switch (ext) {
+    case "ts": case "tsx": return "typescript";
+    case "js": case "jsx": case "mjs": case "cjs": return "javascript";
+    case "json": return "json";
+    case "py": return "python";
+    case "html": case "htm": return "html";
+    case "css": case "scss": return "css";
+    case "md": case "markdown": return "markdown";
+    case "sql": return "sql";
+    case "yml": case "yaml": return "yaml";
+    default: return "plaintext";
+  }
+}
+
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return "";
   if (bytes < 1024) return `${bytes} B`;
@@ -64,57 +100,21 @@ function formatBytes(bytes: number): string {
 function getArtifactFormat(filename: string) {
   const ext = (filename || "").split(".").pop()?.toLowerCase() || "";
   if (ext === "pdf") {
-    return {
-      label: "PDF",
-      badgeClass: "badge-pdf",
-      icon: <FileText size={15} style={{ color: "#ef4444" }} />,
-      color: "#ef4444",
-      bg: "rgba(239, 68, 68, 0.15)",
-    };
+    return { label: "PDF", badgeClass: "badge-pdf", icon: <FileText size={15} style={{ color: "#ef4444" }} />, color: "#ef4444", bg: "rgba(239, 68, 68, 0.15)" };
   }
   if (["pptx", "ppsx", "key"].includes(ext)) {
-    return {
-      label: "SLIDES",
-      badgeClass: "badge-slides",
-      icon: <Presentation size={15} style={{ color: "#f59e0b" }} />,
-      color: "#f59e0b",
-      bg: "rgba(245, 158, 11, 0.15)",
-    };
+    return { label: "SLIDES", badgeClass: "badge-slides", icon: <Presentation size={15} style={{ color: "#f59e0b" }} />, color: "#f59e0b", bg: "rgba(245, 158, 11, 0.15)" };
   }
   if (["xlsx", "xls", "csv"].includes(ext)) {
-    return {
-      label: "SHEET",
-      badgeClass: "badge-sheet",
-      icon: <FileSpreadsheet size={15} style={{ color: "#10b981" }} />,
-      color: "#10b981",
-      bg: "rgba(16, 185, 129, 0.15)",
-    };
+    return { label: "SHEET", badgeClass: "badge-sheet", icon: <FileSpreadsheet size={15} style={{ color: "#10b981" }} />, color: "#10b981", bg: "rgba(16, 185, 129, 0.15)" };
   }
   if (["docx", "doc"].includes(ext)) {
-    return {
-      label: "DOCX",
-      badgeClass: "badge-docx",
-      icon: <FileText size={15} style={{ color: "#3b82f6" }} />,
-      color: "#3b82f6",
-      bg: "rgba(59, 130, 246, 0.15)",
-    };
+    return { label: "DOCX", badgeClass: "badge-docx", icon: <FileText size={15} style={{ color: "#3b82f6" }} />, color: "#3b82f6", bg: "rgba(59, 130, 246, 0.15)" };
   }
   if (["png", "jpg", "jpeg", "svg", "webp", "gif"].includes(ext)) {
-    return {
-      label: "IMAGE",
-      badgeClass: "badge-image",
-      icon: <ImageIcon size={15} style={{ color: "#ec4899" }} />,
-      color: "#ec4899",
-      bg: "rgba(236, 72, 153, 0.15)",
-    };
+    return { label: "IMAGE", badgeClass: "badge-image", icon: <ImageIcon size={15} style={{ color: "#ec4899" }} />, color: "#ec4899", bg: "rgba(236, 72, 153, 0.15)" };
   }
-  return {
-    label: ext ? ext.toUpperCase() : "DOC",
-    badgeClass: "badge-doc",
-    icon: <FileCode size={15} style={{ color: "#8b5cf6" }} />,
-    color: "#8b5cf6",
-    bg: "rgba(139, 92, 246, 0.15)",
-  };
+  return { label: ext ? ext.toUpperCase() : "DOC", badgeClass: "badge-doc", icon: <FileCode size={15} style={{ color: "#8b5cf6" }} />, color: "#8b5cf6", bg: "rgba(139, 92, 246, 0.15)" };
 }
 
 function getSmartRefinePills(kind: PreviewKind, filename: string) {
@@ -159,6 +159,7 @@ function base64ToBytes(base64: string): Uint8Array {
 
 export function HomeCanvasDrawer({
   filePath,
+  sessionId,
   onClose,
   onDownload,
   onRefine,
@@ -170,6 +171,7 @@ export function HomeCanvasDrawer({
   scope = "home",
 }: {
   filePath: string;
+  sessionId?: string;
   onClose: () => void;
   onDownload?: (path: string) => void;
   onRefine?: (instruction: string) => void;
@@ -187,20 +189,66 @@ export function HomeCanvasDrawer({
   const isTextLike = kind === "markdown" || kind === "html" || kind === "text";
   const needsLibContainer = kind === "docx" || kind === "pptx";
 
-  const [tab, setTab] = useState<"preview" | "source">("preview");
+  const [tab, setTab] = useState<"preview" | "edit" | "diff">("preview");
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState("");
   const [fileSize, setFileSize] = useState<number>(0);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
-  const [text, setText] = useState("");
+  const [savedText, setSavedText] = useState("");
+  const [draftText, setDraftText] = useState("");
+  const [saving, setSaving] = useState(false);
   const [sheets, setSheets] = useState<Array<{ name: string; html: string }>>([]);
   const [activeSheet, setActiveSheet] = useState(0);
   const [refineInput, setRefineInput] = useState("");
   const [copied, setCopied] = useState(false);
+  const [isLight, setIsLight] = useState(() => isThemeLight(getStoredThemeId()));
+
+  // Version history + side-by-side Diff state
+  const [versionManifest, setVersionManifest] = useState<ArtifactVersionManifest | null>(null);
+  const [compareVersion, setCompareVersion] = useState<number | null>(null);
+  const [compareText, setCompareText] = useState<string>("");
+  const [restoringVersion, setRestoringVersion] = useState(false);
+
+  // Selection floating prompt state (Preview + Edit)
+  const [selectedSnippet, setSelectedSnippet] = useState<{ text: string; linesLabel?: string } | null>(null);
+  const [selectionPrompt, setSelectionPrompt] = useState("");
 
   const libRef = useRef<HTMLDivElement>(null);
+  const previewWrapRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<{ destroy?: () => void } | null>(null);
   const urlsRef = useRef<string[]>([]);
+  const draftTextRef = useRef(draftText);
+  draftTextRef.current = draftText;
+  const savedTextRef = useRef(savedText);
+  savedTextRef.current = savedText;
+  const saveRef = useRef<() => Promise<void>>(async () => {});
+
+  const isDirty = isTextLike && draftText !== savedText;
+
+  useEffect(() => {
+    const onThemeChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ isLight?: boolean }>).detail;
+      setIsLight(typeof detail?.isLight === "boolean" ? detail.isLight : isThemeLight(getStoredThemeId()));
+    };
+    window.addEventListener("nexus-theme-change", onThemeChange);
+    return () => window.removeEventListener("nexus-theme-change", onThemeChange);
+  }, []);
+
+  const refreshVersions = useCallback(async (ensureBaseline = false) => {
+    try {
+      if (ensureBaseline && typeof api?.snapshotArtifactVersion === "function") {
+        await api.snapshotArtifactVersion(filePath, scope).catch(() => null);
+      }
+      if (typeof api?.getArtifactVersions === "function") {
+        const manifest = await api.getArtifactVersions(filePath, scope);
+        setVersionManifest(manifest || null);
+        if (manifest?.versions?.length) {
+          const prevIdx = Math.max(0, manifest.versions.length - 2);
+          setCompareVersion((curr) => (curr && manifest.versions.some((v) => v.version === curr) ? curr : manifest.versions[prevIdx].version));
+        }
+      }
+    } catch { /* version history is best-effort */ }
+  }, [api, filePath, scope]);
 
   const loadFileContent = useCallback(async () => {
     let cancelled = false;
@@ -236,7 +284,11 @@ export function HomeCanvasDrawer({
         if (file.size > TEXT_RENDER_CAP) {
           throw new Error("File is too large to display. Download it instead.");
         }
-        setText(new TextDecoder().decode(bytes));
+        const decoded = new TextDecoder().decode(bytes);
+        setSavedText(decoded);
+        if (draftTextRef.current === savedTextRef.current || !draftTextRef.current) {
+          setDraftText(decoded);
+        }
       } else if (kind === "pdf") {
         const blob = new Blob([bytes.buffer as ArrayBuffer], { type: "application/pdf" });
         setBlobUrl(trackUrl(URL.createObjectURL(blob)));
@@ -249,17 +301,7 @@ export function HomeCanvasDrawer({
         libRef.current.innerHTML = "";
         await renderAsync(bytes.buffer as ArrayBuffer, libRef.current);
       } else if (kind === "xlsx") {
-        const XLSX = await import("xlsx");
-        if (cancelled) return;
-        const ext = fileName.split(".").pop()?.toLowerCase();
-        const workbook =
-          ext === "csv"
-            ? XLSX.read(new TextDecoder().decode(bytes), { type: "string" })
-            : XLSX.read(bytes, { type: "array" });
-        const rendered = workbook.SheetNames.map((name) => ({
-          name,
-          html: XLSX.utils.sheet_to_html(workbook.Sheets[name] || {}),
-        }));
+        const rendered = await renderSpreadsheetToSheets(bytes, fileName);
         if (cancelled) return;
         setSheets(rendered);
         setActiveSheet(0);
@@ -274,14 +316,17 @@ export function HomeCanvasDrawer({
         });
         viewerRef.current = viewer as { destroy?: () => void };
       }
-      if (!cancelled) setStatus("ready");
+      if (!cancelled) {
+        setStatus("ready");
+        void refreshVersions(true);
+      }
     } catch (err) {
       if (!cancelled) {
         setError(err instanceof Error ? err.message : String(err));
         setStatus("error");
       }
     }
-  }, [api, filePath, fileName, kind, scope]);
+  }, [api, filePath, fileName, kind, scope, refreshVersions]);
 
   useEffect(() => {
     void loadFileContent();
@@ -295,11 +340,90 @@ export function HomeCanvasDrawer({
     };
   }, [loadFileContent, refreshToken]);
 
+  useEffect(() => {
+    if (!isTextLike || compareVersion == null || typeof api?.readArtifactVersion !== "function") return;
+    let active = true;
+    void api.readArtifactVersion(filePath, compareVersion, scope).then((snap) => {
+      if (!active) return;
+      if (snap?.text !== undefined) {
+        setCompareText(snap.text);
+      } else if (snap?.base64) {
+        try {
+          setCompareText(new TextDecoder().decode(base64ToBytes(snap.base64)));
+        } catch {
+          setCompareText("");
+        }
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [api, filePath, compareVersion, scope, isTextLike]);
+
+  const handleSaveCoEdit = useCallback(async () => {
+    if (!isTextLike || saving) return;
+    const content = draftTextRef.current;
+    if (content === savedTextRef.current) return;
+    setSaving(true);
+    try {
+      if (scope === "code" && typeof api?.writeFile === "function") {
+        await api.writeFile(filePath, content);
+        await api.snapshotArtifactVersion?.(filePath, "code").catch(() => null);
+      } else if (typeof api?.writeHomeFile === "function") {
+        await api.writeHomeFile(filePath, content, sessionId);
+      }
+      setSavedText(content);
+      setFileSize(new TextEncoder().encode(content).byteLength);
+      await refreshVersions(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }, [api, filePath, isTextLike, refreshVersions, saving, scope, sessionId]);
+
+  saveRef.current = handleSaveCoEdit;
+
+  const handleRestoreVersion = async (versionNum: number) => {
+    if (typeof api?.restoreArtifactVersion !== "function" || restoringVersion) return;
+    setRestoringVersion(true);
+    try {
+      const ok = await api.restoreArtifactVersion(filePath, versionNum, scope);
+      if (ok) {
+        setDraftText("");
+        setSavedText("");
+        await loadFileContent();
+      }
+    } finally {
+      setRestoringVersion(false);
+    }
+  };
+
   const handleSendRefine = (promptOverride?: string) => {
     const q = (promptOverride || refineInput).trim();
     if (!q) return;
     onRefine?.(`Please edit and update the file "${fileName}":\n${q}`);
     setRefineInput("");
+  };
+
+  const handleSendSelectionRefine = (instruction: string) => {
+    if (!selectedSnippet?.text) return;
+    const cleanInst = instruction.trim();
+    if (!cleanInst) return;
+    const snippet = selectedSnippet.text.slice(0, 4000);
+    onRefine?.(
+      `Please update ONLY the following selected passage in "${fileName}"${selectedSnippet.linesLabel ? ` (${selectedSnippet.linesLabel})` : ""} while keeping the rest of the file intact:\n\`\`\`\n${snippet}\n\`\`\`\nInstruction: ${cleanInst}`
+    );
+    setSelectionPrompt("");
+    setSelectedSnippet(null);
+  };
+
+  const handlePreviewSelection = () => {
+    const sel = window.getSelection();
+    const txt = sel?.toString().trim() || "";
+    if (txt.length >= 3 && previewWrapRef.current && sel?.anchorNode && previewWrapRef.current.contains(sel.anchorNode)) {
+      setSelectedSnippet({ text: txt, linesLabel: "selected passage" });
+    } else if (!txt) {
+      setSelectedSnippet(null);
+    }
   };
 
   const handleDownload = () => {
@@ -334,14 +458,17 @@ export function HomeCanvasDrawer({
   };
 
   const handleCopyText = async () => {
-    if (!text) return;
+    if (!draftText) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(draftText);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch { /* best effort */ }
   };
 
+  const versions = versionManifest?.versions || [];
+  const hasDiffOption = isTextLike && (versions.length >= 2 || isDirty);
+  const compareIdx = compareVersion != null ? Math.max(0, versions.findIndex((v) => v.version === compareVersion)) : 0;
   const refinePills = getSmartRefinePills(kind, fileName);
 
   return (
@@ -375,14 +502,15 @@ export function HomeCanvasDrawer({
           </div>
           <div className="canvas-title-wrap">
             <span className="canvas-file-name" title={filePath}>
-              {fileName}
+              {fileName}{isDirty ? " ●" : ""}
             </span>
             <div className="canvas-meta-row">
-              <span className={`canvas-format-pill ${formatInfo.badgeClass}`}>
-                {formatInfo.label}
-              </span>
-              {fileSize > 0 && (
-                <span className="canvas-file-size">{formatBytes(fileSize)}</span>
+              <span className={`canvas-format-pill ${formatInfo.badgeClass}`}>{formatInfo.label}</span>
+              {fileSize > 0 && <span className="canvas-file-size">{formatBytes(fileSize)}</span>}
+              {versionManifest && versionManifest.currentVersion > 0 && (
+                <span className="canvas-version-badge" title={`${versions.length} saved snapshot(s)`}>
+                  v{versionManifest.currentVersion}
+                </span>
               )}
               {kind === "xlsx" && sheets.length > 0 && (
                 <span className="canvas-meta-extra">{sheets.length} sheet{sheets.length > 1 ? "s" : ""}</span>
@@ -392,96 +520,126 @@ export function HomeCanvasDrawer({
         </div>
 
         <div className="canvas-header-actions">
-          {/* Text/Source toggle for text-based artifacts */}
           {isTextLike && (
             <div className="canvas-segmented-tabs">
               <button
                 type="button"
                 className={`canvas-seg-btn ${tab === "preview" ? "active" : ""}`}
                 onClick={() => setTab("preview")}
-                title="Preview artifact"
+                title="Formatted preview with selection refine"
               >
                 <Eye size={11} />
                 <span>Preview</span>
               </button>
               <button
                 type="button"
-                className={`canvas-seg-btn ${tab === "source" ? "active" : ""}`}
-                onClick={() => setTab("source")}
-                title="View raw source"
+                className={`canvas-seg-btn ${tab === "edit" ? "active" : ""}`}
+                onClick={() => setTab("edit")}
+                title="Co-edit source directly in Monaco"
               >
-                <Code2 size={11} />
-                <span>Code</span>
+                <Pencil size={11} />
+                <span>Edit</span>
               </button>
+              {hasDiffOption && (
+                <button
+                  type="button"
+                  className={`canvas-seg-btn ${tab === "diff" ? "active" : ""}`}
+                  onClick={() => setTab("diff")}
+                  title="Visual side-by-side Version Diff"
+                >
+                  <GitCompare size={11} />
+                  <span>Diff</span>
+                </button>
+              )}
             </div>
           )}
 
-          {/* Copy content button for text-like formats */}
-          {isTextLike && text && (
+          {isTextLike && isDirty && (
             <button
               type="button"
-              className="canvas-action-btn"
-              onClick={() => void handleCopyText()}
-              title="Copy content to clipboard"
+              className="canvas-action-btn highlight-download"
+              onClick={() => void handleSaveCoEdit()}
+              disabled={saving}
+              title="Save Canvas edits (Ctrl+S)"
             >
+              {saving ? <Loader2 size={12} className="spin" /> : <Save size={12} />}
+            </button>
+          )}
+
+          {isTextLike && draftText && (
+            <button type="button" className="canvas-action-btn" onClick={() => void handleCopyText()} title="Copy content to clipboard">
               {copied ? <Check size={12} style={{ color: "#34d399" }} /> : <Copy size={12} />}
             </button>
           )}
 
-          {/* Open with system desktop application */}
-          <button
-            type="button"
-            className="canvas-action-btn"
-            onClick={() => void handleOpenExternal()}
-            title="Open in default desktop app (PowerPoint, Excel, Word...)"
-          >
+          <button type="button" className="canvas-action-btn" onClick={() => void handleOpenExternal()} title="Open in default desktop app">
             <ExternalLink size={13} />
           </button>
 
-          {/* Download file */}
-          <button
-            type="button"
-            className="canvas-action-btn highlight-download"
-            onClick={handleDownload}
-            title="Download file to computer"
-          >
+          <button type="button" className="canvas-action-btn highlight-download" onClick={handleDownload} title="Download file">
             <Download size={13} />
           </button>
 
-          {/* Wide view toggle */}
           {onToggleExpand && (
-            <button
-              type="button"
-              className="canvas-action-btn"
-              onClick={onToggleExpand}
-              title={isExpanded ? "Collapse to standard width" : "Expand to wide view"}
-            >
+            <button type="button" className="canvas-action-btn" onClick={onToggleExpand} title={isExpanded ? "Collapse width" : "Expand width"}>
               {isExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
           )}
 
-          {/* Close preview */}
-          <button
-            type="button"
-            className="canvas-action-btn canvas-close-btn"
-            onClick={onClose}
-            title="Close Canvas"
-          >
+          <button type="button" className="canvas-action-btn canvas-close-btn" onClick={onClose} title="Close Canvas">
             <X size={14} />
           </button>
         </div>
       </div>
 
+      {/* Binary file Version Restore bar when multiple snapshots exist */}
+      {!isTextLike && versions.length > 1 && (
+        <div className="canvas-version-bar">
+          <span>History ({versions.length} versions)</span>
+          <div className="canvas-version-controls">
+            <button
+              type="button"
+              className="canvas-ver-btn"
+              disabled={compareIdx <= 0}
+              onClick={() => setCompareVersion(versions[Math.max(0, compareIdx - 1)].version)}
+            >
+              <ChevronLeft size={12} />
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={versions.length - 1}
+              value={compareIdx}
+              onChange={(e) => setCompareVersion(versions[Number(e.target.value)]?.version ?? null)}
+              className="canvas-version-slider"
+            />
+            <button
+              type="button"
+              className="canvas-ver-btn"
+              disabled={compareIdx >= versions.length - 1}
+              onClick={() => setCompareVersion(versions[Math.min(versions.length - 1, compareIdx + 1)].version)}
+            >
+              <ChevronRight size={12} />
+            </button>
+            {compareVersion != null && compareVersion !== versionManifest?.currentVersion && (
+              <button
+                type="button"
+                className="canvas-ver-restore-btn"
+                disabled={restoringVersion}
+                onClick={() => void handleRestoreVersion(compareVersion)}
+              >
+                <RotateCcw size={11} /> Restore v{compareVersion}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Spreadsheet Multiple Sheets Switcher */}
       {kind === "xlsx" && sheets.length > 1 && (
         <div className="file-preview-tabs">
           {sheets.map((sheet, idx) => (
-            <button
-              key={sheet.name}
-              type="button"
-              className={idx === activeSheet ? "active" : ""}
-              onClick={() => setActiveSheet(idx)}
-            >
+            <button key={sheet.name} type="button" className={idx === activeSheet ? "active" : ""} onClick={() => setActiveSheet(idx)}>
               <FileSpreadsheet size={11} style={{ marginRight: 4 }} />
               {sheet.name}
             </button>
@@ -490,7 +648,7 @@ export function HomeCanvasDrawer({
       )}
 
       {/* Canvas Main Body */}
-      <div className="canvas-body-container">
+      <div className="canvas-body-container" style={{ position: "relative" }}>
         {needsLibContainer && <div ref={libRef} className="file-preview-lib" />}
         {status === "loading" && (
           <div className="canvas-state-center">
@@ -503,37 +661,176 @@ export function HomeCanvasDrawer({
             <TriangleAlert size={22} />
             <span className="error-title">Failed to load artifact</span>
             <span className="error-desc">{error}</span>
-            <button type="button" className="canvas-retry-btn" onClick={() => void loadFileContent()}>
-              Retry
-            </button>
+            <button type="button" className="canvas-retry-btn" onClick={() => void loadFileContent()}>Retry</button>
           </div>
         )}
-        {status === "ready" && tab === "source" && (
-          <pre className="canvas-source-pre">
-            {text}
-          </pre>
+
+        {/* Inline Floating Selection Prompt (Preview & Edit) */}
+        {status === "ready" && selectedSnippet && (tab === "preview" || tab === "edit") && (
+          <div className="canvas-selection-popover">
+            <div className="canvas-selection-head">
+              <Sparkles size={12} />
+              <span>Edit {selectedSnippet.linesLabel || "selection"}</span>
+              <button type="button" className="canvas-sel-close" onClick={() => setSelectedSnippet(null)} title="Dismiss selection prompt">
+                <X size={11} />
+              </button>
+            </div>
+            <div className="canvas-selection-quick">
+              {["Shorten", "Polish tone", "Expand detail", "Add citations"].map((act) => (
+                <button key={act} type="button" onClick={() => handleSendSelectionRefine(act)}>
+                  {act}
+                </button>
+              ))}
+            </div>
+            <div className="canvas-selection-input-row">
+              <input
+                type="text"
+                value={selectionPrompt}
+                onChange={(e) => setSelectionPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && selectionPrompt.trim()) {
+                    e.preventDefault();
+                    handleSendSelectionRefine(selectionPrompt);
+                  }
+                }}
+                placeholder="Ask Nexus to edit this selection…"
+              />
+              <button type="button" disabled={!selectionPrompt.trim()} onClick={() => handleSendSelectionRefine(selectionPrompt)}>
+                <Send size={11} />
+              </button>
+            </div>
+          </div>
         )}
-        {status === "ready" && tab === "preview" && (
-          <>
-            {kind === "markdown" && (
-              <div className="md file-preview-md" dangerouslySetInnerHTML={{ __html: safeMarkdown(text) }} />
+
+        {status === "ready" && tab === "edit" && isTextLike && (
+          <div className="canvas-monaco-wrap" style={{ width: "100%", height: "100%", minHeight: 300 }}>
+            <Suspense fallback={<div className="canvas-state-center"><Loader2 size={16} className="spin" /> Loading editor…</div>}>
+              <MonacoEditor
+                height="100%"
+                path={`canvas:${filePath}`}
+                language={monacoLanguageFor(fileName)}
+                value={draftText}
+                theme={isLight ? "vs" : "vs-dark"}
+                onChange={(val) => setDraftText(val ?? "")}
+                onMount={(editor, monaco) => {
+                  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+                    void saveRef.current();
+                  });
+                  editor.onDidChangeCursorSelection(() => {
+                    const sel = editor.getSelection();
+                    const model = editor.getModel();
+                    if (!sel || !model || sel.isEmpty()) {
+                      setSelectedSnippet(null);
+                      return;
+                    }
+                    const selected = model.getValueInRange(sel);
+                    if (selected.trim().length >= 3) {
+                      const linesLabel = sel.startLineNumber === sel.endLineNumber
+                        ? `line ${sel.startLineNumber}`
+                        : `lines ${sel.startLineNumber}-${sel.endLineNumber}`;
+                      setSelectedSnippet({ text: selected, linesLabel });
+                    } else {
+                      setSelectedSnippet(null);
+                    }
+                  });
+                }}
+                options={{
+                  fontSize: 13,
+                  lineHeight: 21,
+                  wordWrap: "on",
+                  minimap: { enabled: false },
+                  scrollBeyondLastLine: false,
+                  automaticLayout: true,
+                  padding: { top: 12, bottom: 12 },
+                }}
+              />
+            </Suspense>
+          </div>
+        )}
+
+        {status === "ready" && tab === "diff" && isTextLike && (
+          <div className="canvas-diff-wrap" style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%" }}>
+            {versions.length > 0 && (
+              <div className="canvas-version-bar">
+                <span>
+                  Comparing <strong>v{compareVersion ?? versions[0].version}</strong> → <strong>{isDirty ? "Unsaved edits" : `v${versionManifest?.currentVersion ?? versions[versions.length - 1].version}`}</strong>
+                </span>
+                <div className="canvas-version-controls">
+                  {versions.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        className="canvas-ver-btn"
+                        disabled={compareIdx <= 0}
+                        onClick={() => setCompareVersion(versions[Math.max(0, compareIdx - 1)].version)}
+                      >
+                        <ChevronLeft size={12} />
+                      </button>
+                      <input
+                        type="range"
+                        min={0}
+                        max={versions.length - 1}
+                        value={compareIdx}
+                        onChange={(e) => setCompareVersion(versions[Number(e.target.value)]?.version ?? null)}
+                        className="canvas-version-slider"
+                      />
+                      <button
+                        type="button"
+                        className="canvas-ver-btn"
+                        disabled={compareIdx >= versions.length - 1}
+                        onClick={() => setCompareVersion(versions[Math.min(versions.length - 1, compareIdx + 1)].version)}
+                      >
+                        <ChevronRight size={12} />
+                      </button>
+                    </>
+                  )}
+                  {compareVersion != null && compareVersion !== versionManifest?.currentVersion && (
+                    <button
+                      type="button"
+                      className="canvas-ver-restore-btn"
+                      disabled={restoringVersion}
+                      onClick={() => void handleRestoreVersion(compareVersion)}
+                    >
+                      <RotateCcw size={11} /> Restore v{compareVersion}
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
+            <div style={{ flex: 1, minHeight: 280 }}>
+              <Suspense fallback={<div className="canvas-state-center"><Loader2 size={16} className="spin" /> Loading diff…</div>}>
+                <MonacoDiffEditor
+                  height="100%"
+                  original={compareText}
+                  modified={draftText}
+                  language={monacoLanguageFor(fileName)}
+                  theme={isLight ? "vs" : "vs-dark"}
+                  options={{
+                    readOnly: true,
+                    renderSideBySide: true,
+                    wordWrap: "on",
+                    automaticLayout: true,
+                    scrollBeyondLastLine: false,
+                  }}
+                />
+              </Suspense>
+            </div>
+          </div>
+        )}
+
+        {status === "ready" && tab === "preview" && (
+          <div ref={previewWrapRef} onMouseUp={handlePreviewSelection} onKeyUp={handlePreviewSelection} style={{ width: "100%", height: "100%" }}>
+            {kind === "markdown" && <RichMarkdown source={draftText} className="md file-preview-md" />}
             {kind === "html" && (
               <iframe
-                srcDoc={text}
+                srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">${draftText}`}
                 title={fileName}
                 sandbox="allow-scripts"
                 className="canvas-preview-frame"
               />
             )}
-            {kind === "text" && (
-              <pre className="canvas-text-pre">
-                {text}
-              </pre>
-            )}
-            {kind === "pdf" && blobUrl && (
-              <iframe src={blobUrl} title={fileName} className="canvas-preview-frame pdf" />
-            )}
+            {kind === "text" && <pre className="canvas-text-pre">{draftText}</pre>}
+            {kind === "pdf" && blobUrl && <iframe src={blobUrl} title={fileName} className="canvas-preview-frame pdf" />}
             {kind === "image" && blobUrl && (
               <div className="canvas-image-wrap">
                 <img src={blobUrl} alt={fileName} className="canvas-preview-img" />
@@ -551,7 +848,7 @@ export function HomeCanvasDrawer({
                 </button>
               </div>
             )}
-          </>
+          </div>
         )}
       </div>
 

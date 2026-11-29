@@ -433,10 +433,15 @@ app.whenReady().then(async () => {
   });
 
   await test('Project verification configuration overrides heuristics and supports multiple gates', async () => {
+    const { approveWorkspaceConfig } = await import('../dist-electron/workspace-trust.js');
     const tempDir = await mkdirScratch('nexus-verification-config-');
     try {
       await fs.mkdir(path.join(tempDir, '.nexus'), { recursive: true });
-      await fs.writeFile(path.join(tempDir, '.nexus', 'verification.json'), JSON.stringify({ commands: ['npm run build', 'npm test', 'npm run integration'] }), 'utf8');
+      const rawCfg = JSON.stringify({ commands: ['npm run build', 'npm test', 'npm run integration'] });
+      await fs.writeFile(path.join(tempDir, '.nexus', 'verification.json'), rawCfg, 'utf8');
+      // Untrusted repo verification.json is blocked until SHA-256 approved
+      assert.deepEqual(pickVerificationCommands(tempDir), []);
+      await approveWorkspaceConfig(tempDir, 'verification', rawCfg);
       assert.deepEqual(pickVerificationCommands(tempDir), ['npm run build', 'npm test', 'npm run integration']);
     } finally {
       await fs.rm(tempDir, { recursive: true, force: true });

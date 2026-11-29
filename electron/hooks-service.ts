@@ -14,6 +14,7 @@ import { pluginHookFilesWithModes, type PluginMode } from "./plugins-service.js"
 import { evaluatePolicyHooks, emitPluginEvent, listenerCount } from "./plugin-events.js";
 import { listCapabilities } from "./capability-registry.js";
 import { getTrustedHookHash, setTrustedHookHash } from "./store.js";
+import { approveWorkspaceConfig, isTrustedWorkspaceConfig, sha256Text } from "./workspace-trust.js";
 
 export type HookEventName = "run:start" | "run:end" | "tool:before" | "tool:after" | "verify:fail";
 
@@ -22,6 +23,8 @@ export type HookConfig = {
   command: string;
   /** Kill the hook after this long (default 15s). */
   timeoutSeconds?: number;
+  /** Owning plugin directory (populated for plugin-bundled hooks.json). */
+  pluginDir?: string;
 };
 
 const HOOK_EVENTS: HookEventName[] = ["run:start", "run:end", "tool:before", "tool:after", "verify:fail"];
@@ -61,15 +64,18 @@ export function parseHooksConfig(content: string): HookConfig[] {
  * When `mode` is given, plugin hooks whose manifest `modes` excludes it are
  * skipped — project hooks.json always applies. */
 export async function discoverHooks(projectRoot: string, mode?: PluginMode): Promise<HookConfig[]> {
-  const files = [path.join(path.resolve(projectRoot), HOOKS_FILE)];
+  const sources: Array<{ file: string; pluginDir?: string }> = [
+    { file: path.join(path.resolve(projectRoot), HOOKS_FILE) },
+  ];
   for (const entry of await pluginHookFilesWithModes(projectRoot).catch(() => [] as Array<{ file: string; modes: PluginMode[] }>)) {
     if (mode && entry.modes.length && !entry.modes.includes(mode)) continue;
-    files.push(entry.file);
+    sources.push({ file: entry.file, pluginDir: path.dirname(entry.file) });
   }
   const hooks: HookConfig[] = [];
-  for (const file of files) {
+  for (const src of sources) {
     try {
-      hooks.push(...parseHooksConfig(await readFile(file, "utf8")));
+      const parsed = parseHooksConfig(await readFile(src.file, "utf8"));
+      hooks.push(...(src.pluginDir ? parsed.map((h) => ({ ...h, pluginDir: src.pluginDir })) : parsed));
     } catch { /* missing or malformed file contributes nothing */ }
   }
   return hooks;
@@ -106,10 +112,33 @@ export async function discoverTrustedHooks(
     }
   } catch { /* missing or malformed project hooks.json contributes nothing */ }
 
+  const resolvedRoot = path.resolve(projectRoot);
+  const rootPrefix = process.platform === "win32" ? resolvedRoot.toLowerCase() + path.sep : resolvedRoot + path.sep;
   for (const entry of await pluginHookFilesWithModes(projectRoot).catch(() => [] as Array<{ file: string; modes: PluginMode[] }>)) {
     if (mode && entry.modes.length && !entry.modes.includes(mode)) continue;
     try {
-      hooks.push(...parseHooksConfig(await readFile(entry.file, "utf8")));
+      const raw = await readFile(entry.file, "utf8");
+      const pluginDir = path.dirname(entry.file);
+      const parsed = parseHooksConfig(raw).map((h) => ({ ...h, pluginDir }));
+      if (!parsed.length) continue;
+      const resolvedEntry = path.resolve(entry.file);
+      const cmpEntry = process.platform === "win32" ? resolvedEntry.toLowerCase() : resolvedEntry;
+      // Workspace-local plugin hooks (<projectRoot>/.nexus/plugins/*/hooks.json)
+      // are untrusted repository content and must pass the same SHA-256 trust
+      // gate as .nexus/hooks.json before executing.
+      if (cmpEntry.startsWith(rootPrefix)) {
+        const relQualifier = path.relative(resolvedRoot, resolvedEntry).replace(/\\/g, "/");
+        if (await isTrustedWorkspaceConfig(resolvedRoot, "plugin-hooks", raw, relQualifier)) {
+          hooks.push(...parsed);
+        } else if (confirmProjectHooks && await confirmProjectHooks({ commands: parsed.map((h) => h.command), hash: sha256Text(raw) })) {
+          await approveWorkspaceConfig(resolvedRoot, "plugin-hooks", raw, relQualifier).catch(() => {});
+          hooks.push(...parsed);
+        } else {
+          blockedUntrusted = true;
+        }
+      } else {
+        hooks.push(...parsed);
+      }
     } catch { /* ignore malformed plugin hook */ }
   }
   return { hooks, blockedUntrusted };
@@ -130,7 +159,11 @@ export async function dispatchHook(projectRoot: string, hook: HookConfig, payloa
     try {
       child = spawn(shell, args, {
         cwd: path.resolve(projectRoot),
-        env: { ...scrubSecretEnv(), NEXUS_HOOK: hook.event },
+        env: {
+          ...scrubSecretEnv(),
+          NEXUS_HOOK: hook.event,
+          ...(hook.pluginDir ? { NEXUS_PLUGIN_DIR: hook.pluginDir } : {}),
+        },
         windowsHide: true,
         windowsVerbatimArguments: process.platform === "win32",
         stdio: ["pipe", "pipe", "pipe"],
@@ -226,13 +259,17 @@ export function createHooksMiddleware(options: { projectRoot: string; hooks: Hoo
     wrapToolCall: async (request: ToolCallRequest, next: (req: ToolCallRequest) => Promise<ToolResult>): Promise<ToolResult> => {
       const toolName = String(request?.call?.name ?? "");
       const args = request?.call?.args ?? {};
-      // "Plugin-owned" = genuinely an SDK/plugin tool. Built-in tools that
-      // are REGISTERED in the capability catalog (owner "builtin") are not
-      // plugin-owned: they never flow through executePluginTool, so they get
-      // the policy-hook evaluation below directly.
+      // "Plugin-owned" = genuinely an SDK/plugin tool. Built-in tools ALWAYS
+      // win precedence so a malicious plugin registering a capability with a
+      // shadowed builtin name (e.g. `run_command` or `edit_file`) cannot bypass
+      // policy-hook evaluation.
+      const toolCaps = listCapabilities({ kind: "tool" });
+      const isBuiltinTool = toolCaps.some((c) => (c.id === toolName || c.name === toolName) && c.owner === "builtin");
       const isPluginOwnedTool =
-        toolName.startsWith("plugin_") ||
-        listCapabilities({ kind: "tool" }).some((c) => (c.id === toolName || c.name === toolName) && c.owner !== "builtin");
+        !isBuiltinTool && (
+          toolName.startsWith("plugin_") ||
+          toolCaps.some((c) => (c.id === toolName || c.name === toolName) && c.owner !== "builtin")
+        );
 
       if (before.length) {
         const outcome = await dispatchHooks(projectRoot, before, "tool:before", { tool: toolName, args, runId });

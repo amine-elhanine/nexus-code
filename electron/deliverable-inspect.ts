@@ -518,7 +518,18 @@ const MIN_WORDS_BY_KIND: Record<string, number> = {
  */
 export async function inspectDeliverable(root: string, relativePath: string, request: string): Promise<DeliverableInspection> {
   const normalized = relativePath.replace(/\\/g, "/");
-  const full = path.resolve(root, normalized);
+  let full: string;
+  try {
+    const { safePath } = await import("./path-guard.js");
+    full = await safePath(root, normalized);
+  } catch (error) {
+    return {
+      path: normalized, kind: path.extname(normalized).replace(".", "").toLowerCase() || "unknown", ok: false,
+      metrics: { kind: "unknown", primaryCount: 0, wordCount: 0, titles: [], textSample: "" },
+      problems: [`path rejected (${error instanceof Error ? error.message : String(error)})`],
+      summary: "blocked",
+    };
+  }
   const ext = path.extname(normalized).replace(".", "").toLowerCase();
   let inspected: FormatInspection;
   try {
@@ -614,6 +625,12 @@ export function createInspectArtifactTool(options: { projectRoot: string; reques
     async ({ file_path }: { file_path: string }) => {
       const rel = String(file_path || "").replace(/\\/g, "/").replace(/^\/+/, "").trim();
       if (!rel) return "file_path is required.";
+      try {
+        const { safePath } = await import("./path-guard.js");
+        await safePath(options.projectRoot, rel);
+      } catch (error) {
+        return `Blocked: ${error instanceof Error ? error.message : String(error)}`;
+      }
       const structural = await validateHomeArtifact(options.projectRoot, rel);
       const inspection = await inspectDeliverable(options.projectRoot, rel, options.request || "");
       const problems = [

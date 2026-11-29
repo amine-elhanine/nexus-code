@@ -1,8 +1,18 @@
 import React, { useState, useEffect } from "react";
-import { Server, Settings2, Trash2, Plus, RefreshCw, Loader2, Check } from "lucide-react";
+import { Server, Settings2, Trash2, Plus, RefreshCw, Loader2, Check, Puzzle } from "lucide-react";
 import { ConfirmModal } from "../../modals/ConfirmModal.js";
 import { Toggle } from "../common/Toggle.js";
 import type { McpServerConfig, McpTransport, McpTestResult } from "../../types.js";
+
+type PluginMcpSummary = {
+  id: string;
+  pluginId: string;
+  name: string;
+  description: string;
+  transport: "stdio" | "http" | "sse";
+  target: string;
+  modes: string[];
+};
 
 type McpFormState = {
   id?: string;
@@ -76,6 +86,7 @@ function formFromServer(server: McpServerConfig): McpFormState {
 
 export function McpManager() {
   const [servers, setServers] = useState<McpServerConfig[]>([]);
+  const [pluginServers, setPluginServers] = useState<PluginMcpSummary[]>([]);
   const [form, setForm] = useState<McpFormState | null>(null);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
@@ -87,7 +98,15 @@ export function McpManager() {
   const api = window.nexus;
 
   useEffect(() => {
-    void api.listMcpServers().then(setServers).finally(() => setLoading(false));
+    const loadPluginServers = typeof api.listPluginMcpServers === "function"
+      ? api.listPluginMcpServers().catch(() => [] as PluginMcpSummary[])
+      : Promise.resolve([] as PluginMcpSummary[]);
+    void Promise.all([api.listMcpServers(), loadPluginServers])
+      .then(([userList, pluginList]) => {
+        setServers(userList);
+        setPluginServers(pluginList);
+      })
+      .finally(() => setLoading(false));
   }, []);
 
   function refreshForm(next: McpFormState) {
@@ -182,11 +201,39 @@ export function McpManager() {
               </div>
             </div>
           ))}
-          {!servers.length && !loading && (
+          {!servers.length && !pluginServers.length && !loading && (
             <div className="empty-provider">
               <Server size={22} />
               <p>No MCP servers configured yet.</p>
-              <small style={{ color: "var(--muted)", fontSize: "10px" }}>Click "Add a server" to connect GitHub, filesystem, database, or API tools.</small>
+              <small style={{ color: "var(--muted)", fontSize: "10px" }}>Click &quot;Add a server&quot; to connect GitHub, filesystem, database, or API tools.</small>
+            </div>
+          )}
+          {pluginServers.length > 0 && (
+            <div style={{ marginTop: 12 }}>
+              <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.06em", color: "var(--muted)", textTransform: "uppercase", marginBottom: 6 }}>
+                Plugin-Provided MCP Servers
+              </div>
+              {pluginServers.map((ps) => (
+                <div className="mcp-card enabled" key={ps.id}>
+                  <div className="mcp-card-main">
+                    <span className="mcp-card-icon enabled">
+                      <Puzzle size={14} />
+                    </span>
+                    <div className="mcp-card-info">
+                      <div className="mcp-card-head-row">
+                        <strong className="mcp-card-name">{ps.name}</strong>
+                        <span className="mcp-status-badge enabled">Managed by plugin: {ps.pluginId}</span>
+                      </div>
+                      <div className="mcp-card-detail">
+                        <span className="mcp-transport-chip">{ps.transport}</span>
+                        <span className="mcp-command-line" title={ps.target}>
+                          {ps.target}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </div>

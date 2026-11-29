@@ -14,8 +14,9 @@ import { normalizeToolCallArgs } from "./loop-prevention.js";
 import { createChatModel, getProviderDefinition, resolveModelContextWindow, resolveModelMaxOutput, formatContextWindow, formatTokenCount } from "./providers.js";
 import { compactToolsForSmallModel, isCompactModelProfile, resolveOllamaContextWindow } from "./model-profile.js";
 import { createCodeIntelligenceTools, pickRuntimeCodeTools } from "./code-tools.js";
-import { createEditTools, createQuestionTool } from "./edit-tools.js";
+import { createEditTools, createQuestionTool, createViewImageTool } from "./edit-tools.js";
 import { createBrowserTools } from "./browser-tool.js";
+import { createWebFetchTool } from "./web-fetch-tool.js";
 import { agentBrowserService } from "./browser-service.js";
 import { getRepoMapSection } from "./repo-map-service.js";
 import { getProjectIndexSection } from "./project-index-service.js";
@@ -32,9 +33,11 @@ import { createHooksMiddleware, dispatchHooks, discoverTrustedHooks } from "./ho
 import { GLOBAL_SKILLS_ROUTE, PROJECT_SKILLS_DIR, SKILL_SOURCE_PRIORITY, SYSTEM_SKILLS_ROUTE, buildSkillMounts, createSkillFilesTool, filterSkillsByMcp, formatSkillNote, globalSkillsDir, listSkills, listSystemSkills, recommendSkills, selectSkills, skillAppliesToMode, skillDirVirtualPath, systemSkillsDir, type SkillInfo, type SkillMode, type SkillSelection } from "./skills-service.js";
 import { createPluginAgentTools } from "./tool-executor.js";
 import { collectDynamicPluginContext } from "./plugin-lifecycle.js";
+import { listCapabilities } from "./capability-registry.js";
 import type { PluginMode } from "./plugin-manifest.js";
 import { computeCompactionThreshold, compactHistory, compactHistoryWithModel, estimateTokens, estimateMessagesTokens, estimateMessageTokens, estimateToolSchemaTokens, isContextWindowError, trimRunMessages, trimRunMessagesWithRecoveryBrief } from "./context-service.js";
 import { microcompactToolResults, shrinkToBudget, shrinkWithBrief } from "./agent/compaction.js";
+import { createTaskGraphTools } from "./agent/task-graph.js";
 import { createJournalSaver } from "./agent/journal-queue.js";
 import { saveArtifact, type ArtifactItem } from "./artifacts-service.js";
 import { TrajectoryLogger } from "./trajectory-service.js";
@@ -43,13 +46,25 @@ import { RunCancelledError, getRunAbortSignal } from "./command-service.js";
 import { requestCommandApproval } from "./approval-service.js";
 import { createHomeMemoryTool, addMemoryFact, removeMemoryFactWithCount, selectRelevantHomeMemory, parseCandidateFacts, parseHomeMemory, capMemoryItems, shouldExtractMemory, type MemoryCandidate } from "./home-memory-service.js";
 import { detectIncompleteAgentTurn } from "./agent/completion-guard.js";
-import { buildSelfImprovementExtractionPrompt, createLearnSkillTool, deriveDeterministicLessons, shouldExtractCodeMemory } from "./agent/self-improvement.js";
+import {
+  buildSelfImprovementExtractionPrompt,
+  createLearnSkillTool,
+  deriveDeterministicLessons,
+  extractProofOfFixLesson,
+  loadLessons,
+  recordLessonOutcome,
+  selectApplicableLessons,
+  shouldExtractCodeMemory,
+  upsertProofOfFixLesson,
+} from "./agent/self-improvement.js";
+import { recordRunOutcome } from "./agent/run-telemetry.js";
 import { buildHomeTaskContextSummary, createHomeTaskJournal, finishHomeTaskJournal, isHomeTaskContinuation, loadHomeTaskJournal, recordHomeTaskAction, saveHomeTaskJournal, updateHomeTaskContextSummary, type HomeTaskJournal, type HomeTaskPhase } from "./home-task-service.js";
 import { validateHomeArtifactContract, selectHomeArtifactCandidates, createArtifactValidationCache } from "./home-artifact-service.js";
 import { createInspectArtifactTool, inspectDeliverables, planItemEvidence, type DeliverableInspection } from "./deliverable-inspect.js";
 import { buildFailoverChain, type FailoverTarget } from "./agent/provider-failover.js";
 import { createHomeResearchTool } from "./home-research-agent.js";
 import { createDeliverableTool } from "./home-deliverables.js";
+import { createDataSandboxTool } from "./data-sandbox-tool.js";
 import { createImageGenTool } from "./image-gen-tool.js";
 import { createBackgroundTools } from "./agent/background-jobs.js";
 import { decideHomeVerification, responseHasVisualBlocks, hasChartFences, matchChartFences } from "./agent/verify-home.js";
@@ -73,6 +88,10 @@ import { cleanupHomeScratchFiles } from "./agent/home-files.js";
 import { snapshotHomeFiles, findFreshHomeFiles, SCRATCH_SCRIPT_PATTERN, type HomeFileSnapshot } from "./agent/home-files.js";
 import { appendEntryLog, PROJECT_MEMORY_RUN_LOG_CAP, SESSION_MEMORY_ENTRY_CAP, SESSION_MEMORY_CHAR_CAP } from "./agent/memory-log.js";
 import { prepareContextBudget } from "./agent/context-budget.js";
+import { AutonomyBudget, defaultAutonomyBudgetOptions } from "./agent/autonomy-budget.js";
+import { formatTaskGraphSummary, loadTaskGraph, saveTaskGraph } from "./agent/task-graph.js";
+import { DiagnosticRepairMemory } from "./agent/repair-memory.js";
+import { drainSteeringMessages } from "./agent/steering-queue.js";
 
 // Backward-compatible re-exports: main.ts and tests import these from
 // agent-service; the implementations now live in the focused modules above.
@@ -122,8 +141,12 @@ export async function runProjectAgent(options: {
    * text-only estimate on a new request. */
   previousContextTokens?: number | null;
   taskKind?: AgentTaskKind;
+  /** Structured Home composer tool mode ("auto" | "search" | "research" | "canvas" | "image" | "data"). */
+  toolMode?: "auto" | "search" | "research" | "canvas" | "image" | "data";
   /** "ask" gates every file mutation (backend + apply_patch + skill files) behind approval UI. */
   editPolicy?: "auto" | "ask";
+  /** Home Intelligent UI layout preference ("auto" | "rich" | "simple"). */
+  layoutVisuals?: "auto" | "rich" | "simple";
   /** Agent mode for skill scoping ("home" | "code" | "notebook"). Omit = all skills eligible. */
   skillsMode?: SkillMode;
   /** Callback when the agent updates shared Home long-term memory via manage_memory. */
@@ -173,7 +196,7 @@ export async function runProjectAgent(options: {
         subagents: true,
         homeDeliverables: true,
         sharedMemoryTool: true,
-        applyPatch: true,
+        applyPatch: false,
         projectInstructions: true,
         contract: "home",
         journal: "home",
@@ -218,6 +241,7 @@ export async function runProjectAgent(options: {
   const homeTaskContinuation = profile.contract === "home" && isHomeTaskContinuation(request);
   const codeTaskContract = profile.contract === "code" ? inferCodeTaskContract(request) : null;
   const targetTelemetryRoot = telemetryRoot || projectRoot;
+  const runStartedAt = Date.now();
   const signal = sessionId ? getRunAbortSignal(sessionId) : undefined;
   const emit = (type: AgentEvent["type"], text: string, items?: PlanItem[], usage?: AgentUsage, subagent?: SubagentItem, artifact?: ArtifactItem, detail?: string, context?: AgentEvent["context"]) => {
     if (text || items?.length || usage || subagent || artifact || context) onEvent({ type, sessionId: sessionId || "", text, timestamp: new Date().toISOString(), items, usage, subagent, artifact, detail, context });
@@ -309,12 +333,14 @@ export async function runProjectAgent(options: {
   ) : false) ? "complex" : complexity;
   let isSimple = effectiveComplexity === "simple";
   const isNewProject = isNewProjectTask(request);
+  const activePluginMode: PluginMode = (skillsMode as PluginMode) || profile.skillsMode;
+  const hasPluginMcp = listCapabilities({ kind: "mcp", mode: activePluginMode }).length > 0;
   // Setup I/O (MCP servers, project rules, skills config, repo map) is
   // independent — fetch in parallel instead of serially.
   const [mcpResult, rulesResult, skillsConfig, repoMapSection, projectInstructions] = await Promise.all([
-    ((shouldSkipMcpForTask(request) || (taskKind === "code" && !/\b(github|repository|repositories|issue|pull request|slack|notion|web search|latest|research|external)\b/i.test(`${request} ${resumeNote || ""}`)))
+    ((shouldSkipMcpForTask(request) || (!hasPluginMcp && taskKind === "code" && !/\b(github|repository|repositories|issue|pull request|slack|notion|web search|latest|research|external)\b/i.test(`${request} ${resumeNote || ""}`)))
       ? Promise.resolve({ tools: [], serverNames: [], warnings: undefined })
-      : withSetupTimeout(getMcpTools(), 20000, "MCP servers")).then(
+      : withSetupTimeout(getMcpTools({ mode: activePluginMode }), 20000, "MCP servers")).then(
       (r) => ({ ok: true as const, tools: r.tools, serverNames: r.serverNames, warnings: r.warnings }),
       (error: unknown) => ({ ok: false as const, error }),
     ),
@@ -328,7 +354,7 @@ export async function runProjectAgent(options: {
       : getRulesConfig()
           .then((config) => (config.enabled === false || effectiveComplexity === "simple"
             ? discoverProjectRules(projectRoot)
-            : discoverAllRules(projectRoot)))
+            : discoverAllRules(projectRoot, activePluginMode)))
           .catch(() => ({ hasRules: false, ruleFiles: [], combinedPromptSection: "" }))),
     getSkillsConfig().then((config) => ({ ...config, enabled: config.enabled && assetsEnabled("skills") })),
     // Code runs get a symbol-outline map so the model orients without
@@ -339,16 +365,31 @@ export async function runProjectAgent(options: {
     // Never fails the run.
     (profile.scope === "home" || effectiveComplexity === "simple"
       ? Promise.resolve("")
-      : Promise.all([
-        getRepoMapSection(projectRoot, request).catch(() => ""),
-        getProjectIndexSection(projectRoot, request).catch(() => ""),
-      ]).then((sections) => sections.filter(Boolean).join("\n\n"))),
+      : (async () => {
+          const mapSection = await getRepoMapSection(projectRoot, request).catch(() => "");
+          if (mapSection && mapSection.trim()) return mapSection;
+          return await getProjectIndexSection(projectRoot, request).catch(() => "");
+        })()),
     // AGENTS.md / CLAUDE.md (project + ~/.nexus global): the user's own
     // instruction file loads for every Code run regardless of the rules
     // toggle or task complexity — it is project memory, not the standards
     // corpus. Never fails the run.
     (!profile.projectInstructions || !assetsEnabled("rules") ? Promise.resolve({ files: [], section: "" }) : discoverProjectInstructions(projectRoot).catch(() => ({ files: [], section: "" }))),
   ]);
+
+  // Avoid double-injecting project AGENTS.md / CLAUDE.md when both rules-service
+  // and project-instructions loaded them for the same run.
+  if (rulesResult.combinedPromptSection && projectInstructions.files.length > 0) {
+    const loadedNames = new Set(projectInstructions.files.map((f) => f.name.toLowerCase()));
+    if (loadedNames.has("agents.md") || loadedNames.has("claude.md")) {
+      rulesResult.combinedPromptSection = rulesResult.combinedPromptSection
+        .replace(/### \[Project Rule: (?:AGENTS|CLAUDE)\.md\]\n[\s\S]*?(?=\n### \[|\n## |$)/gi, "")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      rulesResult.ruleFiles = rulesResult.ruleFiles.filter((rf) => !loadedNames.has(rf.filename.toLowerCase()));
+      rulesResult.hasRules = rulesResult.ruleFiles.length > 0;
+    }
+  }
 
   let mcpTools: any[] = [];
   if (mcpResult.ok) {
@@ -395,7 +436,7 @@ export async function runProjectAgent(options: {
   const identityNotePromise: Promise<string | null> =
     /github|repositor|\brepos?\b|pull request|\bprs?\b|issues?|gists?/i.test(request)
       ? (async () => {
-          const meTool = mcpTools.find((t: any) => typeof t?.name === "string" && /^get_me$/i.test(t.name));
+          const meTool = mcpTools.find((t: any) => typeof t?.name === "string" && /^(?:mcp__.+__)?get_me$/i.test(t.name));
           if (!meTool || typeof meTool.execute !== "function") return null;
           try {
             const raw = await withSetupTimeout(Promise.resolve(meTool.execute({})), 15000, "GitHub identity");
@@ -624,6 +665,7 @@ export async function runProjectAgent(options: {
   const safeBrowserTools = mode === "plan"
     ? browserTools.filter((candidate: any) => candidate?.name === "browser_inspect")
     : browserTools;
+  const webFetchTools = wantsBrowser || profile.browser ? [createWebFetchTool()] : [];
   // Home general runs always get the browser tools; code runs get them for
   // web-flavored tasks. Web search rides along everywhere (cheap, one tool):
   // researching unfamiliar or recently-released libraries beats hallucinating
@@ -653,8 +695,9 @@ export async function runProjectAgent(options: {
     : (profile.contract === "home" && homeTaskContract?.expectsOutput)
       ? HOME_DELIVERABLE_LIMIT
       : MODE_LIMITS[fullAccess ? "full" : mode];
-  // Opencode core: ripgrep-like grep + range-read only for simple tasks.
-  const codeTools = pickRuntimeCodeTools(allCodeTools, effectiveComplexity);
+  // `read_file` already paginates line ranges with offset/limit, so drop the
+  // redundant `read_file_range` duplicate when binding runtime tools.
+  const codeTools = pickRuntimeCodeTools(allCodeTools, effectiveComplexity).filter((t: any) => t?.name !== "read_file_range");
   // The backend is also read-only in Plan mode, but keep the invariant at the
   // tool-registration boundary too: custom tools must not bypass the backend.
   // importableAttachments covers every file type (images + docs); the legacy
@@ -727,15 +770,21 @@ export async function runProjectAgent(options: {
     projectRoot,
     provider,
     modelName,
+    getProvider: () => provider,
+    getModelName: () => modelName,
     projectRecord: { id: "current", name: "current", root: projectRoot },
     mcpTools,
     skills: skillDirs,
     skillListings,
     skillsBackend: compositeBackend,
     fullAccess,
+    reasoningEffort: effort,
+    mode: activePluginMode,
+    extraTools: profile.contract === "home" ? [...webSearchTools, ...webFetchTools] : undefined,
     onEvent: (subEvent) => {
       usage.addSubagent(subEvent.subagent.usage);
-      emit("subagent", subEvent.type === "subagent_start" ? `Delegated task to ${subEvent.subagent.role} subagent` : subEvent.type === "subagent_finish" ? `Subagent [${subEvent.subagent.role}] completed` : `Subagent working...`, undefined, undefined, subEvent.subagent);
+      const statusLabel = subEvent.subagent.status === "failed" ? "failed" : "completed";
+      emit("subagent", subEvent.type === "subagent_start" ? `Delegated task to ${subEvent.subagent.role} subagent` : subEvent.type === "subagent_finish" ? `Subagent [${subEvent.subagent.role}] ${statusLabel}` : `Subagent working...`, undefined, undefined, subEvent.subagent);
     },
     isCancelled,
     runId: sessionId,
@@ -752,11 +801,14 @@ export async function runProjectAgent(options: {
             projectRoot,
             provider,
             modelName,
+            getProvider: () => provider,
+            getModelName: () => modelName,
             reasoningEffort: effort,
-            researchTools: [...webSearchTools, ...webImageSearchTools, ...webVideoSearchTools, ...safeBrowserTools.filter((candidate: any) => candidate?.name === "browser_inspect")],
+            researchTools: [...webSearchTools, ...webFetchTools, ...webImageSearchTools, ...webVideoSearchTools, ...safeBrowserTools.filter((candidate: any) => candidate?.name === "browser_inspect")],
             onEvent: (subEvent) => {
               usage.addSubagent(subEvent.subagent.usage);
-              emit("subagent", subEvent.type === "subagent_start" ? "Delegated research to a fresh-context subagent" : subEvent.type === "subagent_finish" ? "Research subagent completed" : "Research subagent working...", undefined, undefined, subEvent.subagent);
+              const statusLabel = subEvent.subagent.status === "failed" ? "failed" : "completed";
+              emit("subagent", subEvent.type === "subagent_start" ? "Delegated research to a fresh-context subagent" : subEvent.type === "subagent_finish" ? `Research subagent ${statusLabel}` : "Research subagent working...", undefined, undefined, subEvent.subagent);
             },
             onUsage: (subUsage) => usage.addSubagent(subUsage),
             isCancelled,
@@ -852,8 +904,9 @@ export async function runProjectAgent(options: {
         ]
       : [];
 
-  const activePluginMode: PluginMode = (skillsMode as PluginMode) || profile.skillsMode;
-  const pluginTools = createPluginAgentTools({
+  // Plan mode is strictly read-only: never bind plugin tools, image generation,
+  // or write-capable delegation tools that could mutate workspace/external state.
+  const pluginTools = mode === "plan" ? [] : createPluginAgentTools({
     mode: activePluginMode,
     runId: sessionId,
     projectRoot,
@@ -913,23 +966,40 @@ export async function runProjectAgent(options: {
   // Hoisted so the context breakdown can measure the meta-context share (the
   // memory/rules/repo-map sections embedded inside the system prompt).
   const codeFactsBudget = compactModel ? 1200 : 3500;
+  let appliedLessonIds: string[] = [];
+  let lessonsPromptSection = "";
+  if (profile.memory === "project" && mode !== "plan" && targetTelemetryRoot) {
+    try {
+      const storedLessons = await loadLessons(targetTelemetryRoot);
+      const applicable = selectApplicableLessons(storedLessons, request, 5);
+      if (applicable.length > 0) {
+        appliedLessonIds = applicable.map((l) => l.id);
+        lessonsPromptSection =
+          "\n\n## Proven Repo Lessons (Auto-Verified)\n" +
+          applicable.map((l) => `- ${l.summary} (${Math.round(l.confidence * 100)}% confidence)`).join("\n");
+      }
+    } catch { /* lesson recall is best-effort */ }
+  }
+  const baseFacts =
+    profile.memory === "project" && memory.facts && memory.facts.length > codeFactsBudget
+      ? selectRelevantHomeMemory(memory.facts, request, codeFactsBudget) || memory.facts
+      : memory.facts;
+  const enrichedFacts = lessonsPromptSection ? `${baseFacts ? `${baseFacts}${lessonsPromptSection}` : lessonsPromptSection.trim()}` : baseFacts;
   const promptMemory: AgentMemoryContext =
     profile.memory === "home" && memory.projectMemory
       ? {
           projectMemory: selectRelevantHomeMemory(memory.projectMemory, request, compactModel ? 1500 : 4000),
           sessionMemory: memory.sessionMemory,
-          facts: memory.facts,
+          facts: enrichedFacts,
         }
-      : profile.memory === "project" && memory.facts && memory.facts.length > codeFactsBudget
-        ? {
-            ...memory,
-            facts: selectRelevantHomeMemory(memory.facts, request, codeFactsBudget) || memory.facts,
-          }
-        : memory;
+      : {
+          ...memory,
+          facts: enrichedFacts,
+        };
   // Full role catalog only where delegate_task is actually bound — simple
   // runs drop the tool.
-  const subagentCatalogText = !compactModel && assetsEnabled("agents") && profile.subagents && effectiveComplexity !== "simple" ? buildSubagentCatalog(projectRoot) : "";
-  const hasGithubMcp = mcpTools.some((t: any) => typeof t?.name === "string" && /^get_me$/i.test(t.name));
+  const subagentCatalogText = !compactModel && assetsEnabled("agents") && profile.subagents && effectiveComplexity !== "simple" ? buildSubagentCatalog(projectRoot, 90, activePluginMode) : "";
+  const hasGithubMcp = mcpTools.some((t: any) => typeof t?.name === "string" && /^(?:mcp__.+__)?get_me$/i.test(t.name));
   const systemPromptText = buildSystemPrompt(
     mode,
     projectRoot,
@@ -951,6 +1021,7 @@ export async function runProjectAgent(options: {
       hasGithubMcp,
       includeBrowser: wantsBrowser || profile.browser,
       compact: compactModel,
+      layoutVisuals: options.layoutVisuals,
     }
   );
 
@@ -982,9 +1053,9 @@ export async function runProjectAgent(options: {
       ? []
       : [createInspectArtifactTool({ projectRoot, request: profile.contract === "home" ? request : "" })];
   // Neural image generation (OpenAI/Imagen) — bound only when the run's
-  // provider can actually serve an image endpoint.
+  // provider can actually serve an image endpoint (never in read-only Plan mode).
   const imageGenTool = (() => {
-    if (profile.scope !== "home") return [];
+    if (mode === "plan" || profile.scope !== "home") return [];
     try {
       const genTool = createImageGenTool({ projectRoot, provider, beforeEdit: editGate ? (info) => editGate(info) : undefined });
       return genTool ? [genTool] : [];
@@ -999,12 +1070,28 @@ export async function runProjectAgent(options: {
           createLearnSkillTool({
             projectRoot,
             taskKind: profile.contract === "home" ? "general" : "code",
+            beforeEdit: editGate ? (info) => editGate(info) : undefined,
             onLearned: ({ skill, updated }) => {
               emit("status", `${updated ? "Updated" : "Learned"} reusable skill: ${skill.name} (${skill.source})`);
             },
           }),
         ];
-  const builtinTools = [...codeTools, ...editTools, ...skillFilesTools, questionTool, ...safeBrowserTools, ...webSearchTools, ...webImageSearchTools, ...webVideoSearchTools, ...homeResearchTool, ...homeMemoryTool, ...projectMemoryTool, ...learnSkillTool, ...backgroundTools, ...homeDeliverableTool, ...inspectArtifactTool, ...imageGenTool];
+  const writeMemoryTools = mode === "plan" ? [] : [...homeMemoryTool, ...projectMemoryTool];
+  const pendingViewImages: Array<{ path: string; dataUrl: string }> = [];
+  const viewImageTool = compactModel
+    ? []
+    : [createViewImageTool(projectRoot, (img) => pendingViewImages.push({ path: img.path, dataUrl: img.dataUrl }))];
+  const dataSandboxTool =
+    mode === "plan" || compactModel
+      ? []
+      : [createDataSandboxTool({
+          projectRoot,
+          beforeEdit: editGate ? (info) => editGate(info) : undefined,
+          onArtifact: (art) => {
+            emit("artifact", `Generated analysis output ${art.filename}`, undefined, undefined, undefined, art);
+          },
+        })];
+  const builtinTools = [...codeTools, ...editTools, ...skillFilesTools, questionTool, ...safeBrowserTools, ...webFetchTools, ...webSearchTools, ...webImageSearchTools, ...webVideoSearchTools, ...homeResearchTool, ...writeMemoryTools, ...learnSkillTool, ...backgroundTools, ...homeDeliverableTool, ...inspectArtifactTool, ...imageGenTool, ...viewImageTool, ...dataSandboxTool];
   if (homeDeliverableTool.length) {
     emit("status", "Loaded create_deliverable · deterministic docx/pptx/xlsx/pdf/tex rendering from Markdown content");
   }
@@ -1012,12 +1099,37 @@ export async function runProjectAgent(options: {
   // built-ins port) + todo planning (todoListMiddleware parity): available
   // whenever the request isn't a greeting (small models still filter via compactToolsForSmallModel).
   const isGreetingRun = profile.contract === "home" && isIdentityOrGreeting(request);
-  const filesystemTools = createFilesystemTools(compositeBackend, { compactMode: compactModel });
+  const hasGrepSearch = codeTools.some((t: any) => t?.name === "grep_search");
+  const filesystemTools = createFilesystemTools(compositeBackend, { compactMode: compactModel })
+    .filter((t: any) => !(hasGrepSearch && t?.name === "grep"));
   const todoTools = isGreetingRun ? [] : [createTodoTool()];
   const promptSkills = compactModel ? skillListings.slice(0, 5) : skillListings;
   const promptSkillCatalog = compactModel ? mountedSkillCatalog.slice(0, 5) : mountedSkillCatalog;
-  const loopSystemPrompt = `${systemPromptText}${buildSkillsSection(promptSkills, skills.length ? [PROJECT_SKILLS_DIR, GLOBAL_SKILLS_ROUTE, SYSTEM_SKILLS_ROUTE] : undefined)}`;
-  const rawBoundTools = [...filesystemTools, ...builtinTools, ...(assetsEnabled("agents") && !isSimple && !compactModel ? [subagentTool] : []), ...todoTools, ...mcpTools, ...pluginTools];
+  const toolModeDirective = (() => {
+    const tm = profile.scope === "home" ? options.toolMode : undefined;
+    if (!tm || tm === "auto") return "";
+    const rules: Record<string, string> = {
+      search: "[User-Selected Tool Mode: Web Search] Use `web_search` (and `fetch_url` on key results) to ground the response in live, cited web sources.",
+      research: "[User-Selected Tool Mode: Deep Research] Run `deep_research` or multi-step `web_search` + `fetch_url` queries across diverse sources and deliver a thorough cited synthesis.",
+      canvas: "[User-Selected Tool Mode: Canvas Document] Write a complete, well-structured workspace document (`.md` for interactive co-editing/reports, or `create_deliverable` when a specific binary format like `.docx`/`.pptx`/`.pdf`/`.xlsx` is requested) so it opens directly in Canvas.",
+      image: "[User-Selected Tool Mode: Create Image] Use `generate_image` (or author a detailed `.svg` file if no raster image generator backend is configured) and save the image in the workspace.",
+      data: "[User-Selected Tool Mode: Data Analysis] Use `run_data_analysis` (JavaScript or Python sandbox) to compute exact metrics, transform tables, and generate SVG/PNG charts before summarizing results.",
+    };
+    return rules[tm] ? `\n\n${rules[tm]}` : "";
+  })();
+  const loopSystemPrompt = `${systemPromptText}${buildSkillsSection(promptSkills, skills.length ? [PROJECT_SKILLS_DIR, GLOBAL_SKILLS_ROUTE, SYSTEM_SKILLS_ROUTE] : undefined)}${toolModeDirective}`;
+  const forceWorkspaceToolsForMode = profile.scope === "home" && (options.toolMode === "canvas" || options.toolMode === "image" || options.toolMode === "data");
+  const isHomeChatOnly = profile.scope === "home" && !homeTaskContract?.expectsOutput && !homeTaskContinuation && !forceWorkspaceToolsForMode;
+  const HOME_CHAT_HIDDEN_TOOLS = new Set(["execute", "run_background", "job_status", "stop_background_job", "delete", "glob", "grep"]);
+  const rawBoundTools = [
+    ...filesystemTools,
+    ...builtinTools,
+    ...(mode !== "plan" && assetsEnabled("agents") && !isSimple && !compactModel ? [subagentTool] : []),
+    ...todoTools,
+    ...(sessionId && mode !== "plan" && !isSimple && !isGreetingRun ? createTaskGraphTools(projectRoot, sessionId) : []),
+    ...(mode === "plan" ? [] : mcpTools),
+    ...pluginTools,
+  ].filter((t: any) => !isHomeChatOnly || !HOME_CHAT_HIDDEN_TOOLS.has(t?.name));
   const boundTools = compactModel
     ? compactToolsForSmallModel(rawBoundTools, { taskKind, isSimple, requiresPlanGate })
     : rawBoundTools;
@@ -1078,7 +1190,8 @@ export async function runProjectAgent(options: {
     }),
     sessionId,
   });
-  const { compactedHistory, promptOverheadTokens, compactionThreshold, outputReserve } = contextBudget;
+  const { compactedHistory, promptOverheadTokens, outputReserve } = contextBudget;
+  let { compactionThreshold } = contextBudget;
   const { systemPromptTokens, mcpToolsTokens, pluginToolsTokens, systemToolsTokens, skillsTokens, metaContextTokens } = contextBudget;
   const { targetBudget, estimatedHistoryTokens, historyBudget, projectedHistoryTokens } = contextBudget;
   const priorMessages: ChatMessage[] = compactedHistory.map((turn) =>
@@ -1150,14 +1263,15 @@ export async function runProjectAgent(options: {
     runMessages = [...clean, initialHumanMessage] as ChatMessage[];
     if (hasResume) emit("status", `Resuming prior run · ${clean.length} checkpointed message(s) restored`);
   }
+  const savedTaskGraph = sessionId ? await loadTaskGraph(projectRoot, sessionId).catch(() => null) : null;
+  if (savedTaskGraph && savedTaskGraph.milestones.length > 0 && hasResume) {
+    const graphText = formatTaskGraphSummary(savedTaskGraph);
+    if (graphText) runMessages.push(userMsg(`[Durable Goal Task Graph Restored]\n${graphText}`));
+  }
 
-  // Real run-start context budget: the old estimate only summed persisted
-  // turn texts and ignored the (large) system prompt, tool schemas, tool
-  // results and image/attachment payloads — so runs started over budget and
-  // 4xx'd at the first model call with no compaction. Estimate the ACTUAL
-  // payload (system prompt + every message, tool-call args included) and
-  // trim older history when it approaches the window.
-  const contextMessageBudget = Math.max(1500, compactionThreshold - promptOverheadTokens - outputReserve);
+  let contextMessageBudget = Math.max(1500, compactionThreshold - promptOverheadTokens - outputReserve);
+  const autonomyBudget = new AutonomyBudget(defaultAutonomyBudgetOptions(requestedMode));
+  const repairMemory = new DiagnosticRepairMemory();
   // Composition of the outgoing prompt payload, largest category first with
   // Messages pinned last (even at 0) — the hover-card breakdown. Shares are
   // computed against the row total in the renderer.
@@ -1263,6 +1377,7 @@ export async function runProjectAgent(options: {
   let homeLastActionSig: string | null = null;
   let lastActiveToolName: string | null = null;
   let lastActiveToolSkill: string | null = null;
+  const activeToolCalls = new Map<string, { name: string; skill: string | null }>();
   // Latest workspace diff, filled by verify and reused for the walkthrough
   // artifact so a run doesn't pay for the same git diff twice.
   let lastDiffFiles: any[] | null = null;
@@ -1423,9 +1538,21 @@ export async function runProjectAgent(options: {
       tools: boundTools,
       middleware: agentMiddlewares,
       stepBudget,
+      maxOutputTokens: outputReserve,
+      reasoningEffort: effort,
       signal,
       runId: sessionId,
       normalizeArgs: (call) => normalizeToolCallArgs(call, projectRoot),
+      consumePendingImages: pendingViewImages.length || viewImageTool.length
+        ? () => pendingViewImages.splice(0, pendingViewImages.length)
+        : undefined,
+      consumeSteeringMessages: sessionId
+        ? () => {
+            const items = drainSteeringMessages(sessionId);
+            if (items.length) emit("status", `Applied ${items.length} live steering note${items.length > 1 ? "s" : ""}`);
+            return items;
+          }
+        : undefined,
       shouldContinue:
         mode === "plan" || isGreetingRun
           ? undefined
@@ -1442,7 +1569,7 @@ export async function runProjectAgent(options: {
                 planItems: lastPlanItems,
                 toolCallCount: loopTools,
                 continuationsUsed: 0,
-                maxContinuations: Infinity,
+                maxContinuations: MAX_CONTINUATIONS[mode] ?? 8,
               });
               return decision.incomplete ? decision.nudge : null;
             },
@@ -1457,6 +1584,7 @@ export async function runProjectAgent(options: {
           emit("thinking", event.delta);
         } else if (event.type === "usage") {
           usage.noteUsage(event.usage);
+          autonomyBudget.updateCost(usage.finalize(modelName).estimatedCost);
         } else if (event.type === "tool_call") {
           handleToolCallEvent(event.call);
         } else if (event.type === "tool_result") {
@@ -1533,9 +1661,11 @@ function formatCallArgsDetail(name: string, args: unknown): string {
   }
   if (name === "edit_file") {
     const p = a.file_path || a.filePath || a.file || a.path || "";
+    const targetText = a.target ?? a.old_string ?? a.oldString ?? "";
+    const replacementText = a.replacement ?? a.new_string ?? a.newString ?? "";
     let str = p ? `Path: ${p}` : "";
-    if (a.target) str += `\n\n[Target to replace]:\n${a.target}`;
-    if (a.replacement) str += `\n\n[Replacement]:\n${a.replacement}`;
+    if (targetText) str += `\n\n[Target to replace]:\n${targetText}`;
+    if (replacementText) str += `\n\n[Replacement]:\n${replacementText}`;
     return str;
   }
   if (name.includes("browser") || name.includes("search")) {
@@ -1556,11 +1686,14 @@ function formatCallArgsDetail(name: string, args: unknown): string {
     toolCallCount++;
     const name = call?.name || "tool";
     lastActiveToolName = name;
+    let detectedSkill: string | null = null;
     if (name === "read_file" || name === "read_file_range") {
       const filePath = String((call?.args as any)?.file_path || (call?.args as any)?.filePath || (call?.args as any)?.file || (call?.args as any)?.path || "");
-      lastActiveToolSkill = extractSkillNameFromPath(filePath);
-    } else {
-      lastActiveToolSkill = null;
+      detectedSkill = extractSkillNameFromPath(filePath);
+    }
+    lastActiveToolSkill = detectedSkill;
+    if (call?.id) {
+      activeToolCalls.set(call.id, { name, skill: detectedSkill });
     }
     if (/todo|plan/i.test(name)) {
       const items = planItemsFromArgs(call.args);
@@ -1568,6 +1701,34 @@ function formatCallArgsDetail(name: string, args: unknown): string {
         lastPlanItems = items;
         codePlanReady = items.length > 0;
         if (profile.journal === "code" && codeJournal) queueCodeJournalWrite(recordCodeTaskPlan(codeJournal, items));
+        if (sessionId && mode !== "plan" && items.length > 0) {
+          void (async () => {
+            const existing = await loadTaskGraph(projectRoot, sessionId).catch(() => null);
+            const prevById = new Map((existing?.milestones ?? []).map((m) => [m.id, m]));
+            const prevByTitle = new Map((existing?.milestones ?? []).map((m) => [m.title.trim().toLowerCase(), m]));
+            await saveTaskGraph(projectRoot, {
+              sessionId,
+              goal: existing?.goal || request.slice(0, 200),
+              createdAt: existing?.createdAt || savedTaskGraph?.createdAt || new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              milestones: items.map((item, idx) => {
+                const id = `m${idx + 1}`;
+                const prev = prevByTitle.get(item.content.trim().toLowerCase()) ?? prevById.get(id);
+                return {
+                  ...(prev ? {
+                    dependsOn: prev.dependsOn,
+                    files: prev.files,
+                    verifyCriteria: prev.verifyCriteria,
+                    notes: prev.notes,
+                  } : {}),
+                  id,
+                  title: item.content,
+                  status: item.status === "completed" ? "verified" : item.status === "in_progress" ? "in_progress" : "pending",
+                };
+              }),
+            });
+          })().catch(() => {});
+        }
         emit("plan", "Working plan", items);
       }
       return;
@@ -1579,9 +1740,10 @@ function formatCallArgsDetail(name: string, args: unknown): string {
     // tool with identical args 6x in a row is stuck, not working.
     // loopPreventionMiddleware intercepts and steers at repetition 2 & 3,
     // so 6x acts as the final safety circuit breaker if model persists.
-    const normalizedCallArgs = { ...((call?.args as any) || {}) };
-    // Shared alias mapping (loop-prevention) — was a third private copy.
-    normalizeArgAliases(normalizedCallArgs);
+    const rawArgsClone = { ...((call?.args as any) || {}) };
+    const aliasNormalized = { name, args: rawArgsClone };
+    normalizeArgAliases(aliasNormalized);
+    const normalizedCallArgs = (aliasNormalized.args as Record<string, any>) || rawArgsClone;
     if (typeof normalizedCallArgs.file_path === "string") {
       normalizedCallArgs.file_path = normalizedCallArgs.file_path.replace(/\\/g, "/").replace(/^\/+/, "");
     }
@@ -1618,7 +1780,10 @@ function formatCallArgsDetail(name: string, args: unknown): string {
   };
 
   const handleToolResultEvent = (call: ToolCall, result: string, isError: boolean) => {
-    const name = call?.name || lastActiveToolName || "tool";
+    const callMeta = call?.id ? activeToolCalls.get(call.id) : undefined;
+    if (call?.id) activeToolCalls.delete(call.id);
+    const name = call?.name || callMeta?.name || lastActiveToolName || "tool";
+    const resolvedSkill = callMeta ? callMeta.skill : lastActiveToolSkill;
     if (!isError && /^(write_file|edit_file|apply_patch|execute|create_deliverable|delete)$/i.test(name)) {
       sawMutatingTool = true;
     }
@@ -1630,12 +1795,12 @@ function formatCallArgsDetail(name: string, args: unknown): string {
     const detailCombined = callSummary
       ? `${callSummary}\n\n${isError ? "[Error Output]:" : "[Output]:"}\n${excerpt}`
       : excerpt;
-    const doneLabel = lastActiveToolSkill
-      ? `Skill loaded: ${lastActiveToolSkill} ✓`
+    const doneLabel = resolvedSkill
+      ? `Skill loaded: ${resolvedSkill} ✓`
       : `${name} ✓`;
     emit("tool", doneLabel, undefined, undefined, undefined, undefined, detailCombined);
     if (profile.journal === "home" && homeJournal) {
-      const toolName = String(lastActiveToolName || "tool");
+      const toolName = String(name || "tool");
       const phase: HomeTaskPhase = /search|browser|fetch|inspect|read|skill/i.test(toolName)
         ? "research"
         : /write|edit|execute|delete|patch|create/i.test(toolName)
@@ -1654,7 +1819,7 @@ function formatCallArgsDetail(name: string, args: unknown): string {
       queueHomeJournalWrite(next);
     }
     if (profile.journal === "code" && codeJournal) {
-      const toolName = String(lastActiveToolName || "tool");
+      const toolName = String(name || "tool");
       const phase: CodeTaskPhase = /test|check|diagnostic|lint|build|verify|format/i.test(toolName)
         ? "verification"
         : /write|edit|execute|delete|patch|create|move/i.test(toolName)
@@ -1672,7 +1837,25 @@ function formatCallArgsDetail(name: string, args: unknown): string {
       }));
     }
     progress.noteToolResult();
-    if (profile.contract === "home" && sessionId) {
+    if (isError && rawResult) {
+      const repairHint = repairMemory.recordFailure(`${name}: ${rawResult}`);
+      if (repairHint.pivotDirective) {
+        emit("status", repairHint.pivotDirective);
+      }
+    }
+    autonomyBudget.recordStep({
+      toolName: name,
+      argsHash: callSummary.slice(0, 120),
+      madeProgress: !isError,
+    });
+    const budgetCheck = autonomyBudget.check();
+    if (budgetCheck.status === "soft_warn" && budgetCheck.reason) {
+      emit("status", budgetCheck.reason);
+    } else if (budgetCheck.status === "pause") {
+      if (budgetCheck.reason) emit("status", budgetCheck.reason);
+      throw new StepBudgetExceededError(autonomyBudget.snapshot().stepsUsed, true);
+    }
+    if (sessionId) {
       const now = Date.now();
       if (now - lastCheckpointSaveMs > 2000) {
         lastCheckpointSaveMs = now;
@@ -1680,7 +1863,7 @@ function formatCallArgsDetail(name: string, args: unknown): string {
       }
     }
     if (trajectory) {
-      void trajectory.log({ source: "TOOL", type: "TOOL_RESULT", content: `${lastActiveToolName || "tool"} finished` });
+      void trajectory.log({ source: "TOOL", type: "TOOL_RESULT", content: `${name || "tool"} finished` });
     }
   };
 
@@ -1748,6 +1931,15 @@ function formatCallArgsDetail(name: string, args: unknown): string {
             // spawned after the swap (verify node, delegation) read it.
             provider = target.config;
             modelName = target.model;
+            // Recompute context window & compaction headroom for the failover model.
+            const nextBasename = (modelName || "").includes("/") ? modelName.split("/").pop()! : (modelName || "");
+            const nextWindow =
+              provider.modelContextWindows?.[modelName] ??
+              provider.modelContextWindows?.[nextBasename] ??
+              resolveModelContextWindow(provider.id, modelName, provider);
+            modelContextWindow = nextWindow;
+            compactionThreshold = computeCompactionThreshold(nextWindow, outputReserve);
+            contextMessageBudget = Math.max(1500, compactionThreshold - promptOverheadTokens - outputReserve);
             swapped = true;
           } catch (swapError) {
             // Swap failed (bad key, dead base URL): fall through to the
@@ -1818,32 +2010,41 @@ function formatCallArgsDetail(name: string, args: unknown): string {
         // Graduated degradation (shrink ladder): microcompact old tool
         // results first, then boundary-trim, then clip/drop tool outputs —
         // each level only runs if the previous one didn't free enough room.
+        const liveTaskGraph = sessionId ? await loadTaskGraph(projectRoot, sessionId).catch(() => null) : null;
+        const graphBrief = liveTaskGraph ? formatTaskGraphSummary(liveTaskGraph) : "";
         let compactLevel = "trim";
         if (profile.journal === "home" && homeJournal) {
           // Keep the task ledger in context after transcript condensation. It
           // is runtime-generated from completed tool results and bounded, so
           // the model can continue without trusting an earlier assistant claim.
+          const summaryText = [updateHomeTaskContextSummary(homeJournal).contextSummary, graphBrief].filter(Boolean).join("\n\n");
           const shrunk = shrinkWithBrief(
             runMessages,
             contextMessageBudget,
-            updateHomeTaskContextSummary(homeJournal).contextSummary,
+            summaryText,
           );
           runMessages = shrunk.messages;
           compactLevel = shrunk.level;
         } else if (profile.journal === "code" && codeJournal) {
           await saveCodeJournal.flush();
+          const summaryText = [buildCodeTaskContextSummary(codeJournal), graphBrief].filter(Boolean).join("\n\n");
           const shrunk = shrinkWithBrief(
             runMessages,
             contextMessageBudget,
-            buildCodeTaskContextSummary(codeJournal),
+            summaryText,
           );
           runMessages = shrunk.messages;
           compactLevel = shrunk.level;
         } else {
-          const shrunk = shrinkToBudget(runMessages, contextMessageBudget);
+          const shrunk = graphBrief
+            ? shrinkWithBrief(runMessages, contextMessageBudget, graphBrief)
+            : shrinkToBudget(runMessages, contextMessageBudget);
           runMessages = shrunk.messages;
           compactLevel = shrunk.level;
         }
+        // Reset live context-size watermark after condensation so the relaunched
+        // loop measures the condensed prompt instead of re-tripping immediately.
+        usage.resetObservedContext();
         const condensedTokens = estimateMessagesTokensMemo(runMessages);
         emit("status", `Condensed via ${compactLevel} — freeing the deepest tier that fit the budget`);
         emitContext(runMessages);
@@ -1898,7 +2099,7 @@ function formatCallArgsDetail(name: string, args: unknown): string {
     isCancelled, signal, emit, runCommand, usage,
     isGeneral: profile.verify === "home", mode, request, projectRoot, sessionId, runStartMs,
     homeTaskContract, codeTaskContract, homeArtifactCache, initialDiff, diffFingerprint,
-    provider, modelName, skillDirs, skillListings,
+    provider, modelName, getProvider: () => provider, getModelName: () => modelName, skillDirs, skillListings,
     agentsEnabled: assetsEnabled("agents"),
     queueCodeJournalWrite,
     getIsSimple: () => isSimple,
@@ -1913,7 +2114,7 @@ function formatCallArgsDetail(name: string, args: unknown): string {
     bumpCodeReviewsDone: () => { codeReviewsDone++; },
     assignDiffFiles: (files) => { lastDiffFiles = files; },
     getContinuationsUsed: () => supervisorContinuations,
-    getMaxContinuations: () => Infinity,
+    getMaxContinuations: () => MAX_CONTINUATIONS[mode] ?? 8,
     getToolCallCount: () => toolCallCount,
     getLastStopReason: () => lastStopReason,
   });
@@ -1932,7 +2133,11 @@ function formatCallArgsDetail(name: string, args: unknown): string {
           answer = await runDeepAgentNode(verdict.verifyFeedback, true);
         } else {
           supervisorRepairs = Number(verdict.repairs ?? supervisorRepairs + 1);
-          answer = await runDeepAgentNode(verdict.verifyFeedback, false);
+          const diagHint = repairMemory.recordFailure(verdict.verifyFeedback);
+          const feedback = diagHint.pivotDirective
+            ? `${verdict.verifyFeedback}\n\n${diagHint.pivotDirective}`
+            : verdict.verifyFeedback;
+          answer = await runDeepAgentNode(feedback, false);
         }
         continue;
       }
@@ -1987,8 +2192,10 @@ function formatCallArgsDetail(name: string, args: unknown): string {
         throw attachFailureUsage(new RunCancelledError());
       }
       const isDoom = runError instanceof DoomLoopError || (runError as any)?.name === "DoomLoopError";
+      const isHardPause = (runError instanceof StepBudgetExceededError && runError.isHardPause) || Boolean((runError as any)?.isHardPause);
       const isBudget = isRecursionLimitError(runError);
       if (result !== undefined || !isBudget || isDoom) break;
+      if (isHardPause) budgetExtensions = maxBudgetExtensions;
 
       // Deliverable-ready short-circuit on recursion limit:
       // If the requested deliverable already exists on disk, passes artifact contract validation,
@@ -2064,6 +2271,7 @@ function formatCallArgsDetail(name: string, args: unknown): string {
       // and the user-ask path still cover genuinely larger remaining work.
       recursionLimit = profile.budget === "home" ? 60 : 80;
       outerLimit = Math.max(recursionLimit, 50);
+      autonomyBudget.extend({ extraSteps: recursionLimit, extraCostUsd: 2.0, resetNoProgress: true });
       const resumed = sanitizeResumeCheckpoint(runMessages);
       saveLastRunCheckpoint(sessionId, { messages: resumed, planItems: lastPlanItems }, targetTelemetryRoot);
       emit("status", `Step budget reached — extending automatically (${budgetExtensions}/${maxBudgetExtensions}) and continuing from where the run stopped…`);
@@ -2367,6 +2575,63 @@ function formatCallArgsDetail(name: string, args: unknown): string {
       });
     } catch { /* deterministic lesson persistence is best-effort */ }
   }
+
+  // Closed-loop run telemetry & Proof-of-Fix lesson feedback:
+  try {
+    const changedFilesList = (lastDiffFiles || [])
+      .map((entry: any) => String(entry?.path || entry?.file || ""))
+      .filter(Boolean);
+    const verificationOutcome: "passed" | "failed" | "interrupted" | "none" =
+      result?.verification === "passed" || result?.verification === "failed" || result?.verification === "interrupted"
+        ? result.verification
+        : "none";
+    const codeJournalTyped = codeJournal as CodeTaskJournal | null;
+    const changedFilesCount =
+      changedFilesList.length || codeJournalTyped?.changedFiles?.length || homeFreshFiles?.length || 0;
+
+    let totalLearned = deterministicLessons.length;
+    const proofLesson =
+      mode !== "plan" && targetTelemetryRoot
+        ? extractProofOfFixLesson({
+            sessionId: sessionId || "",
+            taskKind: profile.contract === "home" ? "general" : "code",
+            request,
+            verification: verificationOutcome,
+            repairs: supervisorRepairs,
+            changedFiles: changedFilesList,
+            codeJournal,
+            homeJournal,
+          })
+        : null;
+    if (proofLesson && targetTelemetryRoot) {
+      await upsertProofOfFixLesson(targetTelemetryRoot, proofLesson);
+      totalLearned++;
+    }
+    if (appliedLessonIds.length > 0 && targetTelemetryRoot && (verificationOutcome === "passed" || verificationOutcome === "failed")) {
+      await recordLessonOutcome(targetTelemetryRoot, appliedLessonIds, verificationOutcome);
+    }
+    if (targetTelemetryRoot) {
+      await recordRunOutcome(targetTelemetryRoot, {
+        sessionId: sessionId || "",
+        mode,
+        taskKind: profile.contract === "home" ? "general" : "code",
+        model: modelName,
+        provider: provider.label || provider.provider || "unknown",
+        verification: verificationOutcome,
+        repairs: supervisorRepairs,
+        toolCalls: toolCallCount,
+        inputTokens: finalUsage.inputTokens,
+        outputTokens: finalUsage.outputTokens,
+        totalTokens: finalUsage.totalTokens,
+        estimatedCost: finalUsage.estimatedCost,
+        durationMs: Math.max(0, Date.now() - runStartedAt),
+        changedFilesCount,
+        lessonsExtracted: totalLearned,
+        lessonsApplied: appliedLessonIds,
+        requestSummary: request,
+      });
+    }
+  } catch { /* telemetry & Proof-of-Fix persistence is best-effort */ }
 
   const extractMemoryCandidates = async (taskKindForExtract: "code" | "general"): Promise<MemoryCandidate[]> => {
     const responseText = String(result.response || "");

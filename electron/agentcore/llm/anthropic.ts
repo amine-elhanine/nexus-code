@@ -17,6 +17,7 @@ export interface AnthropicOptions {
   model: string;
   extraHeaders?: Record<string, string>;
   defaultMaxTokens?: number;
+  defaultReasoningEffort?: string;
 }
 
 const DEFAULT_MAX_TOKENS = 8192;
@@ -54,12 +55,26 @@ function toWireMessages(messages: ChatMessage[]): { system: string; wire: Array<
       continue;
     }
     if (message.role === "user") {
-      wire.push({
-        role: "user",
-        content: typeof message.content === "string" ? [{ type: "text", text: message.content }] : toWireBlocks(message.content),
-      });
+      const userBlocks = typeof message.content === "string"
+        ? [{ type: "text", text: message.content }]
+        : toWireBlocks(message.content);
+      const prev = wire[wire.length - 1];
+      if (prev && prev.role === "user" && Array.isArray(prev.content)) {
+        // Coalesce adjacent user turns so Anthropic never rejects consecutive user messages.
+        prev.content.push(...userBlocks);
+      } else {
+        wire.push({ role: "user", content: userBlocks });
+      }
     } else if (message.role === "assistant") {
       const content: Array<Record<string, unknown>> = [];
+      const thinkingBlocks = Array.isArray(message.providerMeta?.thinkingBlocks)
+        ? (message.providerMeta.thinkingBlocks as Array<Record<string, unknown>>)
+        : [];
+      for (const tb of thinkingBlocks) {
+        if (tb && typeof tb === "object" && (tb.type === "thinking" || tb.type === "redacted_thinking")) {
+          content.push(tb);
+        }
+      }
       const text = typeof message.content === "string" ? message.content : message.content.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("");
       if (text) content.push({ type: "text", text });
       for (const call of message.toolCalls ?? []) {
@@ -115,13 +130,17 @@ export function buildAnthropicRequestBody(request: ChatRequest, options: Anthrop
   const { system, wire } = toWireMessages(request.messages);
   let systemText = system;
   if (request.system !== undefined) systemText = system ? `${request.system}\n\n${system}` : request.system;
-  const thinking = request.reasoningEffort && request.reasoningEffort !== "none"
-    ? { type: "enabled" as const, budget_tokens: effortToBudget(request.reasoningEffort) }
+  const effort = request.reasoningEffort ?? options.defaultReasoningEffort;
+  const thinking = effort && effort !== "none"
+    ? { type: "enabled" as const, budget_tokens: effortToBudget(effort) }
     : undefined;
   const maxTokens = request.maxOutputTokens ?? options.defaultMaxTokens ?? DEFAULT_MAX_TOKENS;
+  const effectiveMaxTokens = thinking
+    ? Math.max(maxTokens, Math.min(thinking.budget_tokens + 8_192, 64_000))
+    : maxTokens;
   return {
     model: options.model,
-    max_tokens: thinking ? Math.max(maxTokens, thinking.budget_tokens + 32_768) : maxTokens,
+    max_tokens: effectiveMaxTokens,
     temperature: thinking ? 1.0 : (request.temperature ?? 0.1),
     messages: wire,
     stream: true,
@@ -136,7 +155,8 @@ export function buildAnthropicRequestBody(request: ChatRequest, options: Anthrop
 }
 
 export function createAnthropicClient(options: AnthropicOptions): ChatClient {
-  const base = (options.baseUrl || "https://api.anthropic.com").trim().replace(/\/+$/, "");
+  const rawBase = (options.baseUrl || "https://api.anthropic.com").trim().replace(/\/+$/, "");
+  const base = rawBase.endsWith("/v1") ? rawBase.slice(0, -3) : rawBase;
   const endpoint = `${base}/v1/messages`;
   const headers: Record<string, string> = {
     "x-api-key": options.apiKey || "",
@@ -151,6 +171,7 @@ export function createAnthropicClient(options: AnthropicOptions): ChatClient {
     const sse = sseFrom(response);
     let text = "";
     const calls = new Map<number, { id: string; name: string; json: string }>();
+    const thinkingBlocks = new Map<number, { type: string; thinking?: string; signature?: string; data?: string }>();
     let usage: Usage | undefined = { inputTokens: 0, outputTokens: 0 };
     let stopReason: "stop" | "tool" | "length" = "stop";
 
@@ -160,30 +181,44 @@ export function createAnthropicClient(options: AnthropicOptions): ChatClient {
       switch (data?.type) {
         case "message_start": {
           const u = data.message?.usage ?? {};
+          const cacheRead = Number(u.cache_read_input_tokens ?? 0) || 0;
+          const cacheCreation = Number(u.cache_creation_input_tokens ?? 0) || 0;
+          const totalInput = Number(u.input_tokens ?? 0) + cacheRead + cacheCreation;
           usage = {
-            inputTokens: Number(u.input_tokens ?? 0),
+            inputTokens: totalInput,
             outputTokens: 0,
-            cacheReadTokens: Number(u.cache_read_input_tokens ?? 0) || undefined,
-            cacheCreationTokens: Number(u.cache_creation_input_tokens ?? 0) || undefined,
+            cacheReadTokens: cacheRead || undefined,
+            cacheCreationTokens: cacheCreation || undefined,
           };
           break;
         }
         case "content_block_start": {
           const block = data.content_block ?? {};
+          const idx = Number(data.index ?? 0);
           if (block.type === "tool_use") {
-            calls.set(Number(data.index ?? 0), { id: String(block.id ?? ""), name: String(block.name ?? ""), json: "" });
+            calls.set(idx, { id: String(block.id ?? ""), name: String(block.name ?? ""), json: "" });
+          } else if (block.type === "thinking") {
+            thinkingBlocks.set(idx, { type: "thinking", thinking: String(block.thinking ?? ""), signature: block.signature ? String(block.signature) : "" });
+          } else if (block.type === "redacted_thinking") {
+            thinkingBlocks.set(idx, { type: "redacted_thinking", data: String(block.data ?? "") });
           }
           break;
         }
         case "content_block_delta": {
           const delta = data.delta ?? {};
+          const idx = Number(data.index ?? 0);
           if (delta.type === "text_delta" && typeof delta.text === "string" && delta.text) {
             text += delta.text;
             yield { type: "text", delta: delta.text };
           } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking) {
+            const tb = thinkingBlocks.get(idx);
+            if (tb) tb.thinking = (tb.thinking ?? "") + delta.thinking;
             yield { type: "thinking", delta: delta.thinking };
+          } else if (delta.type === "signature_delta" && typeof delta.signature === "string") {
+            const tb = thinkingBlocks.get(idx);
+            if (tb) tb.signature = (tb.signature ?? "") + delta.signature;
           } else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
-            const entry = calls.get(Number(data.index ?? 0));
+            const entry = calls.get(idx);
             if (entry) entry.json += delta.partial_json;
           }
           break;
@@ -206,7 +241,11 @@ export function createAnthropicClient(options: AnthropicOptions): ChatClient {
       try { args = c.json ? JSON.parse(c.json) : {}; } catch { args = { _raw: c.json }; }
       return { id: c.id || `call_${c.name}`, name: c.name, args };
     });
-    yield { type: "done", text, toolCalls, usage, stopReason };
+    const preservedThinking = [...thinkingBlocks.values()].filter(
+      (b) => (b.type === "thinking" && b.signature) || (b.type === "redacted_thinking" && b.data),
+    );
+    const providerMeta = preservedThinking.length ? { thinkingBlocks: preservedThinking } : undefined;
+    yield { type: "done", text, toolCalls, usage, stopReason, ...(providerMeta ? { providerMeta } : {}) };
   }
 
   return {
@@ -219,16 +258,18 @@ export function createAnthropicClient(options: AnthropicOptions): ChatClient {
       let toolCalls: ToolCall[] = [];
       let usage: Usage | undefined;
       let stopReason: ChatResult["stopReason"] = "stop";
+      let providerMeta: Record<string, unknown> | undefined;
       for await (const event of stream(request)) {
         if (event.type === "text") text += event.delta;
         else if (event.type === "done") {
           toolCalls = event.toolCalls;
           usage = event.usage;
           stopReason = event.stopReason;
+          providerMeta = event.providerMeta;
           if (event.text && !text) text = event.text;
         }
       }
-      return { text, toolCalls, usage, stopReason };
+      return { text, toolCalls, usage, stopReason, ...(providerMeta ? { providerMeta } : {}) };
     },
   };
 }

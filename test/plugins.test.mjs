@@ -286,3 +286,6 @@ await test('scanPluginRoot supports the sectioned library layout (skills/<item>/
     await fs.rm(tempDir, { recursive: true, force: true });
   }
 });
+
+console.log(`\nplugins.test.mjs: ${passed} passed, ${failed} failed`);
+if (failed > 0) process.exitCode = 1;

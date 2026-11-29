@@ -86,7 +86,7 @@ export function createFilesystemTools(backend: AgentBackend, options: { includeE
     execute: async ({ file_path, content }: { file_path: string; content: string }) => {
       const result = await backend.write(file_path, content);
       if (result.error) return result.error;
-      return `Successfully wrote to '${file_path}'`;
+      return `Successfully wrote to '${file_path}'${result.lspDiagnostics ? `\n${result.lspDiagnostics}` : ""}`;
     },
   }));
 
@@ -102,7 +102,7 @@ export function createFilesystemTools(backend: AgentBackend, options: { includeE
     execute: async ({ file_path, old_string, new_string, replace_all = false }: { file_path: string; old_string: string; new_string: string; replace_all?: boolean }) => {
       const result = await backend.edit(file_path, old_string, new_string, replace_all);
       if (result.error) return result.error;
-      return `Successfully replaced ${result.occurrences ?? 1} occurrence(s) in '${file_path}'`;
+      return `Successfully replaced ${result.occurrences ?? 1} occurrence(s) in '${file_path}'${result.lspDiagnostics ? `\n${result.lspDiagnostics}` : ""}`;
     },
   }));
 

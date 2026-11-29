@@ -9,7 +9,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs, { existsSync, promises as fsPromises } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { guardAgainstLegacyStateDir } from "./state-guard.js";
+import { isLegacyStatePath, LEGACY_STATE_REJECTION } from "./state-guard.js";
+import { scrubSecretEnv } from "./child-env.js";
 import type { DiagnosticItem } from "./code-tools.js";
 
 export type LspLanguage = "typescript" | "python" | "go" | "rust" | "cpp";
@@ -108,6 +109,7 @@ class LspServer {
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   private diagnostics = new Map<string, DiagnosticItem[]>();
+  private diagWaiters = new Map<string, Set<() => void>>();
   private ready: Promise<boolean>;
   private closed = false;
   private idleTimer: NodeJS.Timeout | null = null;
@@ -126,17 +128,25 @@ class LspServer {
   private spawnServer(): ChildProcess | null {
     const spec = SERVER_COMMANDS[this.language];
     try {
-      if (process.platform === "win32") {
+      const env = scrubSecretEnv();
+      const proc = process.platform === "win32"
         // Node refuses to spawn .cmd shims without a shell (EINVAL since 18.20).
-        const comspec = process.env.ComSpec || "cmd.exe";
-        const full = [spec.command, ...spec.args].join(" ");
-        return spawn(comspec, ["/d", "/s", "/c", full], {
-          windowsHide: true,
-          windowsVerbatimArguments: true,
-          stdio: ["pipe", "pipe", "pipe"],
-        });
-      }
-      return spawn(spec.command, spec.args, { stdio: ["pipe", "pipe", "pipe"] });
+        // Omit cwd here so `npx --no-install` resolves Nexus's bundled
+        // language servers even when inspecting external/temp workspaces;
+        // initialize() passes `rootUri` for workspace scoping.
+        ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", [spec.command, ...spec.args].join(" ")], {
+            env,
+            windowsHide: true,
+            windowsVerbatimArguments: true,
+            stdio: ["pipe", "pipe", "pipe"],
+          })
+        : spawn(spec.command, spec.args, { env, stdio: ["pipe", "pipe", "pipe"] });
+      // Attach an error handler immediately so missing binaries (ENOENT) never
+      // crash the main process with an unhandled EventEmitter 'error' event.
+      proc.on("error", () => {
+        this.closed = true;
+      });
+      return proc;
     } catch {
       return null;
     }
@@ -226,7 +236,13 @@ class LspServer {
     this.buffer = rest;
     for (const frame of frames) {
       if (frame?.method === "textDocument/publishDiagnostics") {
-        this.diagnostics.set(String(frame.params?.uri ?? ""), this.parseDiagnostics(frame.params?.diagnostics));
+        const uri = String(frame.params?.uri ?? "");
+        this.diagnostics.set(uri, this.parseDiagnostics(frame.params?.diagnostics));
+        const waiters = this.diagWaiters.get(uri);
+        if (waiters) {
+          this.diagWaiters.delete(uri);
+          for (const wake of waiters) wake();
+        }
         continue;
       }
       if (frame?.id != null && this.pending.has(frame.id)) {
@@ -401,14 +417,36 @@ class LspServer {
     return (this.diagnostics.get(uri) ?? []).map((d) => ({ ...d, file: path.relative(this.projectRoot, filePath).replace(/\\/g, "/") }));
   }
 
-  /** didOpen + brief wait for the server to push publishDiagnostics. */
+  /** didOpen + wait for publishDiagnostics (resolves early when diagnostics arrive). */
   async collectDiagnostics(filePath: string, waitMs = 1500): Promise<DiagnosticItem[]> {
     const abs = path.resolve(filePath);
     const uri = toLspUri(abs);
     this.diagnostics.delete(uri);
+    let wake: (() => void) | null = null;
+    const arrived = new Promise<void>((resolve) => {
+      wake = resolve;
+      let set = this.diagWaiters.get(uri);
+      if (!set) {
+        set = new Set();
+        this.diagWaiters.set(uri, set);
+      }
+      set.add(resolve);
+    });
     const openedUri = await this.ensureOpened(filePath, true);
-    if (!openedUri) return [];
-    await new Promise((r) => setTimeout(r, waitMs));
+    if (!openedUri) {
+      if (wake) this.diagWaiters.get(uri)?.delete(wake);
+      return [];
+    }
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      arrived,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, waitMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (wake) this.diagWaiters.get(uri)?.delete(wake);
     return this.diagnosticsFor(filePath);
   }
 
@@ -648,7 +686,9 @@ export async function lspRename(
       const resolvedFile = path.resolve(absFile);
       const fileCmp = isWin ? resolvedFile.toLowerCase() : resolvedFile;
       if (fileCmp !== rootCmp && !fileCmp.startsWith(`${rootCmp}${path.sep}`)) continue;
-      guardAgainstLegacyStateDir(resolvedFile);
+      if (isLegacyStatePath(resolvedFile, resolvedRoot)) {
+        throw new Error(LEGACY_STATE_REJECTION);
+      }
       if (!fs.existsSync(resolvedFile)) continue;
       const content = fs.readFileSync(resolvedFile, "utf8");
       const next = applyTextDocumentEdits(content, edits);

@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   createSession, deleteProject, deleteSession, getHomeSession, getProject, getSession,
-  listProjects, listProviders, listSessions, updateHomeSession, updateProjectMemory, updateProjectFacts,
+  listProjects, listProjectsSummary, listProviders, listSessions, updateHomeSession, updateProjectMemory, updateProjectFacts,
   updateSession, upsertProject,
 } from "../store.js";
 import { compactHistory, compactHistoryWithModel, estimateTokens } from "../context-service.js";
@@ -25,6 +25,7 @@ import { invokeChatText } from "../agentcore/llm/invoke.js";
 
 export function registerProjectRoutes(ctx: MainIpcContext): void {
   ipcMain.handle("projects:list", () => listProjects());
+  ipcMain.handle("projects:listSummary", () => listProjectsSummary());
   ipcMain.handle("project:select", async () => {
     const result = await dialog.showOpenDialog({ properties: ["openDirectory"] });
     if (result.canceled || !result.filePaths[0]) return null;
@@ -45,16 +46,26 @@ export function registerProjectRoutes(ctx: MainIpcContext): void {
     // roots (drive roots, Windows/Program Files, the user profile itself,
     // app data) and require an absolute path with an existing parent.
     const rootCandidate = path.resolve(String(input?.root || ""));
-    const blockedRoots = [
-      process.env.WINDIR && path.resolve(process.env.WINDIR),
-      process.env.ProgramFiles && path.resolve(process.env.ProgramFiles),
-      process.env["ProgramFiles(x86)"] && path.resolve(String(process.env["ProgramFiles(x86)"])),
+    const normForCompare = (p: string) => {
+      const resolved = path.resolve(p);
+      return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    };
+    const exactBlockedRoots = [
       os.homedir(),
+    ].filter(Boolean).map(normForCompare);
+    const subtreeBlockedRoots = [
+      process.env.WINDIR,
+      process.env.ProgramFiles,
+      process.env["ProgramFiles(x86)"] ? String(process.env["ProgramFiles(x86)"]) : undefined,
       app.getPath("userData"),
-    ].filter(Boolean) as string[];
+    ].filter(Boolean).map((p) => normForCompare(p as string));
+    const normCandidate = normForCompare(rootCandidate);
+    const isBlocked =
+      exactBlockedRoots.includes(normCandidate) ||
+      subtreeBlockedRoots.some((blocked) => normCandidate === blocked || normCandidate.startsWith(blocked + path.sep));
     const rootOk = path.isAbsolute(rootCandidate)
       && rootCandidate !== path.parse(rootCandidate).root
-      && !blockedRoots.some((blocked) => rootCandidate === blocked)
+      && !isBlocked
       && (existsSync(rootCandidate) ? statSync(rootCandidate).isDirectory() : existsSync(path.dirname(rootCandidate)));
     if (!rootOk) {
       throw new Error(`Refusing to register "${input?.root}" as a project root. Pick a regular folder (an existing directory, or a new folder inside an existing one) via the Open Project dialog.`);

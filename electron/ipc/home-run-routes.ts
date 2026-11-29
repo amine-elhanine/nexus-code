@@ -15,6 +15,7 @@ import {
 import { getAgentBackend, beginCommandRun, cancelCommandRun, endCommandRun, isCommandRunCancelled } from "../command-service.js";
 import { buildResumeNote, collectResumeContext } from "../resume-note.js";
 import { cancelCommandApprovals } from "../approval-service.js";
+import { clearSteeringQueue } from "../agent/steering-queue.js";
 import { recordDeliverable, isSubstantiveHomeTask, parseHomeMemory, addMemoryFact } from "../home-memory-service.js";
 import { assertPayload, HomeRunSchema, AgentCancelSchema } from "./schemas.js";
 import { acquireRunSlot, releaseRunSlot } from "./run-guard.js";
@@ -31,6 +32,7 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
     providerId?: string;
     model?: string;
     effort?: string;
+    toolMode?: "auto" | "search" | "research" | "canvas" | "image" | "data";
     contextWindow?: number;
     maxOutput?: number;
   }) => {
@@ -51,24 +53,18 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
     // message in the transcript for the next run to re-ingest as history.
     // (Slot lifecycle handled by withRunSlot below — shared by both lanes.)
 
-    // Persist the user request next — before provider/model resolution,
-    // backend construction or anything else fallible. If the chosen model
-    // fails (auth error, rate limit, "No provider/model selected"), the
-    // request still reaches the transcript, so switching models and
-    // continuing picks up exactly what was asked instead of the message
-    // vanishing. Content snapshot (not the array reference): the store's
-    // session object is mutated in place by the append, and history below
-    // must exclude this run's own request.
-    const priorMessages = [...(session.messages || [])];
-    await appendHomeSessionMessages(sessionId, [
-      { role: "user", text: payload.request, images: payload.images, attachments: payload.attachments, createdAt: new Date().toISOString() }
-    ]);
-
     const emit = (event: AgentEvent) => {
       ctx.emitFor(sessionId, event);
     };
 
     return await withRunSlot({ ctx, sessionId }, async () => {
+      // Persist the user request AFTER acquiring the run slot so a rejected
+      // duplicate submit never pollutes the transcript. Snapshot prior messages
+      // BEFORE appending so history excludes this run's own request.
+      const priorMessages = [...(session.messages || [])];
+      await appendHomeSessionMessages(sessionId, [
+        { role: "user", text: payload.request, images: payload.images, attachments: payload.attachments, createdAt: new Date().toISOString() }
+      ]);
       const providers = await listProviders();
       const providerId = payload.providerId || session.model?.providerId;
       const provider = providers.find((p) => p.id === providerId) || providers[0];
@@ -113,9 +109,11 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
       const backendRecord = { id: "home", name: "Home", root: homeRoot, createdAt: "", updatedAt: "", memory: "", sessions: [] };
       ctx.emitFor(sessionId, { type: "status", text: "Starting Home Assistant…" });
       // Code parity (agent-routes): honor Settings → edit policy "ask" so Home
-      // file mutations wait for approval too. Previously the Home lane never
-      // passed editPolicy, so the setting was silently ignored for Home runs.
-      const editPolicy = (await getAppSettings().catch(() => ({}) as AppSettings)).editPolicy === "ask" ? "ask" : "auto";
+      // file mutations wait for approval too. Also read Home Layout & Visuals
+      // preference so simple/rich/auto routing matches Settings.
+      const appSettings = await getAppSettings().catch(() => ({}) as AppSettings);
+      const editPolicy = appSettings.editPolicy === "ask" ? "ask" : "auto";
+      const layoutVisuals = appSettings.homeLayoutVisuals || "auto";
       const { backend } = await getAgentBackend(backendRecord, { readOnly: false, runId: sessionId, editPolicy });
       // Shared cross-chat memory (ChatGPT-style). Loaded fresh per run so
       // concurrent chats never clobber each other on save (re-read below).
@@ -167,11 +165,13 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
           history,
           mode: "auto",
           editPolicy,
+          layoutVisuals,
           agentBackend: backend,
           resumeMessages: stored?.messages ?? null,
           resumePlanItems: stored?.planItems ?? lastPlan ?? null,
           resumeNote,
           previousContextTokens,
+          toolMode: payload.toolMode,
           onEvent: (event) => {
             lane.handleEvent(event);
             emit(event);
@@ -260,6 +260,7 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
     assertPayload(AgentCancelSchema, [sessionId], "home:cancel");
     cancelCommandRun(sessionId);
     cancelCommandApprovals(sessionId);
+    if (sessionId) clearSteeringQueue(sessionId);
     return true;
   });
 }

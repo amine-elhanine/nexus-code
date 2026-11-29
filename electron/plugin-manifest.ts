@@ -22,22 +22,25 @@ export type SupportedApiVersion = (typeof SUPPORTED_API_VERSIONS)[number];
 export const PLUGIN_MODES = ["home", "code", "notebook"] as const;
 export type PluginMode = (typeof PLUGIN_MODES)[number];
 
-/** Declarative (no code) + executable (code) capabilities. */
+/** Declarative (no code) + managed (tools, mcp, services, ui) + hooks. */
 export const KNOWN_CAPABILITIES = [
   "skills",
   "agents",
   "commands",
   "rules",
-  "hooks",
   "tools",
-  "providers",
+  "mcp",
+  "hooks",
   "services",
   "ui",
 ] as const;
 export type PluginCapability = (typeof KNOWN_CAPABILITIES)[number];
 
 /** Executable capabilities require an `entry` JS file and user approval. */
-export const EXECUTABLE_CAPABILITIES: readonly PluginCapability[] = ["tools", "providers", "services", "ui"];
+export const EXECUTABLE_CAPABILITIES: readonly PluginCapability[] = ["tools", "services", "ui"];
+
+/** Capabilities managed with explicit user approval/enablement (tools, MCP servers, services, UI). */
+export const MANAGED_CAPABILITIES: readonly PluginCapability[] = ["tools", "mcp", "services", "ui"];
 
 /** Least-privilege permissions a plugin may request. Enforced by the host,
  *  never self-granted at runtime. `secrets.read` is intentionally absent:
@@ -50,7 +53,6 @@ export const KNOWN_PERMISSIONS = [
   "shell.execute",
   "network.fetch",
   "mcp.connect",
-  "providers.register",
   "ui.contribute",
   "storage.write",
   "background.execute",
@@ -78,10 +80,42 @@ const capabilitySchema = z.enum(KNOWN_CAPABILITIES);
 const permissionSchema = z.enum(KNOWN_PERMISSIONS);
 
 const uiContributionSchema = z.object({
-  slot: z.enum(["settings", "sidebar", "modal", "status", "command-palette", "home-widget", "code-panel"]),
+  slot: z.enum(["modal"]),
   title: z.string().trim().min(1).max(80),
   entry: z.string().trim().min(1).max(256).optional(),
 });
+
+export const pluginMcpSecretSchema = z.object({
+  key: z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9_]+$/, "secret key must match [A-Za-z0-9_]"),
+  label: z.string().trim().min(1).max(80).optional(),
+  description: z.string().trim().max(300).optional(),
+  optional: z.boolean().optional(),
+});
+export type PluginMcpSecretSpec = z.infer<typeof pluginMcpSecretSchema>;
+
+export const pluginMcpServerSchema = z.object({
+  id: idSchema,
+  name: z.string().trim().min(1).max(80).optional(),
+  description: z.string().trim().max(500).optional(),
+  transport: z.enum(["stdio", "http", "sse"]),
+  command: z.string().trim().min(1).max(1024).optional(),
+  args: z.array(z.string().max(4096)).max(100).optional(),
+  env: z.record(z.string(), z.string().max(16384)).optional(),
+  url: z.string().trim().min(1).max(2048).optional(),
+  headers: z.record(z.string(), z.string().max(16384)).optional(),
+  requiredSecrets: z.array(pluginMcpSecretSchema).max(24).optional(),
+}).superRefine((val, ctx) => {
+  if (val.transport === "stdio") {
+    if (!val.command || !val.command.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["command"], message: "stdio MCP server requires a command" });
+    }
+  } else {
+    if (!val.url || !/^https?:\/\//i.test(val.url.trim())) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["url"], message: `${val.transport} MCP server requires an http(s):// URL` });
+    }
+  }
+});
+export type PluginMcpServerSpec = z.infer<typeof pluginMcpServerSchema>;
 
 const manifestSchema = z.object({
   id: idSchema,
@@ -99,6 +133,7 @@ const manifestSchema = z.object({
   dependencies: z.record(z.string().trim().min(1).max(64), z.string().trim().min(1).max(64)).default({}),
   minAppVersion: z.string().trim().max(32).optional(),
   ui: z.array(uiContributionSchema).max(16).default([]),
+  mcp: z.array(pluginMcpServerSchema).max(8).default([]),
 });
 
 export type ValidatedPluginManifest = z.infer<typeof manifestSchema> & {
@@ -151,7 +186,7 @@ export function validatePluginManifest(raw: unknown): { ok: true; manifest: Vali
     if (!needsEntry && value.ui.length === 0) {
       return {
         ok: false,
-        errors: [{ field: "entry", message: `"entry" is declared but no executable capability (tools/providers/services/ui) needs it` }],
+        errors: [{ field: "entry", message: `"entry" is declared but no executable capability (tools/services/ui) needs it` }],
       };
     }
   }
@@ -159,6 +194,19 @@ export function validatePluginManifest(raw: unknown): { ok: true; manifest: Vali
   // ui contributions require the ui capability.
   if (value.ui.length > 0 && !capabilities.includes("ui")) {
     return { ok: false, errors: [{ field: "ui", message: `"ui" contributions require the "ui" capability` }] };
+  }
+
+  // inline mcp contributions require the mcp capability and unique server ids.
+  if (value.mcp.length > 0 && !capabilities.includes("mcp")) {
+    return { ok: false, errors: [{ field: "mcp", message: `"mcp" contributions require the "mcp" capability` }] };
+  }
+  const mcpIds = new Set<string>();
+  for (let i = 0; i < value.mcp.length; i++) {
+    const mcpId = value.mcp[i].id.toLowerCase();
+    if (mcpIds.has(mcpId)) {
+      return { ok: false, errors: [{ field: `mcp.${i}.id`, message: `duplicate mcp server id "${value.mcp[i].id}"` }] };
+    }
+    mcpIds.add(mcpId);
   }
 
   // minAppVersion must parse if present.

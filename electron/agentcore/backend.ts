@@ -16,10 +16,10 @@
 //   delete(file) -> { error?, path? }
 //   execute(command) -> { output, exitCode, truncated }
 
-import { promises as fsPromises, existsSync } from "node:fs";
+import { promises as fsPromises, existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { normalizeVirtualPath } from "../path-utils.js";
-import { isLegacyStatePath, LEGACY_STATE_REJECTION } from "../state-guard.js";
+import { getBlockedStatePathReason } from "../state-guard.js";
 import { executeCommand, readCommandPolicyWithTrust } from "../command-service.js";
 import { collectPostEditDiagnostics } from "../lsp-service.js";
 import { requestCommandApproval } from "../approval-service.js";
@@ -41,8 +41,8 @@ export interface AgentBackend {
   glob(pattern: string, path?: string): Promise<{ files: FileInfo[]; error?: string }>;
   grep(pattern: string, path?: string, globFilter?: string | null, maxCount?: number): Promise<{ matches: GrepMatch[]; truncated?: boolean; error?: string }>;
   read(file: string, offset?: number, limit?: number): Promise<{ content: string; startLine?: number; endLine?: number; totalLines?: number; mimeType?: string; error?: string }>;
-  write(file: string, content: string): Promise<{ error?: string; occurrences?: number }>;
-  edit(file: string, oldString: string, newString: string, replaceAll?: boolean): Promise<{ error?: string; occurrences?: number }>;
+  write(file: string, content: string): Promise<{ error?: string; occurrences?: number; lspDiagnostics?: string }>;
+  edit(file: string, oldString: string, newString: string, replaceAll?: boolean): Promise<{ error?: string; occurrences?: number; lspDiagnostics?: string }>;
   delete(file: string): Promise<{ error?: string; path?: string }>;
   execute?(command: string): Promise<{ output: string; exitCode: number | null; truncated?: boolean }>;
   mounts?: Record<string, AgentBackend>;
@@ -77,7 +77,12 @@ export class WorkspaceBackend implements AgentBackend {
     const normalized = normalizeVirtualPath(String(key ?? ""), this.rootDir);
     if (!this.virtualMode) return path.resolve(this.rootDir, normalized);
     let vpath = normalizeKey(normalized);
-    if (vpath.includes("..") || vpath.startsWith("~")) throw new Error("Path traversal not allowed");
+    // Check path segments so dynamic route filenames like `[...slug].tsx` are
+    // allowed while traversal segments (`..`) are rejected.
+    const segments = vpath.split("/").filter(Boolean);
+    if (segments.includes("..") || vpath.startsWith("~") || vpath.startsWith("/~")) {
+      throw new Error("Path traversal not allowed");
+    }
     // Collapse duplicate leading slashes (skill mounts sanitize the same way).
     vpath = "/" + vpath.replace(/^\/+/, "");
     const resolved = path.resolve(this.rootDir, vpath.slice(1) || ".");
@@ -85,6 +90,32 @@ export class WorkspaceBackend implements AgentBackend {
     const resolvedCmp = process.platform === "win32" ? resolved.toLowerCase() : resolved;
     if (resolvedCmp !== rootCmp && !resolvedCmp.startsWith(rootCmp + path.sep)) {
       throw new Error(`Path '${key}' resolves outside the workspace root`);
+    }
+    const safeRealpath = (p: string): string | null => {
+      try {
+        return realpathSync(p);
+      } catch {
+        return null;
+      }
+    };
+    const realRoot = safeRealpath(this.rootDir);
+    if (realRoot) {
+      let cur = resolved;
+      while (!existsSync(cur)) {
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+      }
+      if (existsSync(cur)) {
+        const realCur = safeRealpath(cur);
+        if (realCur) {
+          const rr = process.platform === "win32" ? realRoot.toLowerCase() : realRoot;
+          const rc = process.platform === "win32" ? realCur.toLowerCase() : realCur;
+          if (rc !== rr && !rc.startsWith(rr + path.sep)) {
+            throw new Error(`Path '${key}' escapes workspace via symlink`);
+          }
+        }
+      }
     }
     return resolved;
   }
@@ -162,9 +193,11 @@ export class WorkspaceBackend implements AgentBackend {
     return this.routed(pathKey, async (backend, key) => {
       try {
         const found: FileInfo[] = [];
-        // Async BFS walk (explicit stack, bounded): same traversal as before,
-        // without stalling the main-process event loop on large trees.
-        const stack: Array<{ dir: string; virtual: string; depth: number }> = [{ dir: backend.resolvePath("/"), virtual: "/", depth: 0 }];
+        const startDir = backend.resolvePath(key || "/");
+        const startVirtual = backend.virtualOf ? backend.virtualOf(key || "/") : "/";
+        const baseVirtual = startVirtual === "/" ? "" : startVirtual.replace(/\/+$/, "");
+        // Async BFS walk rooted at the requested pathKey (no leading double slash).
+        const stack: Array<{ dir: string; virtual: string; depth: number }> = [{ dir: startDir, virtual: baseVirtual, depth: 0 }];
         while (stack.length && found.length < MAX_LIST_ENTRIES) {
           const { dir, virtual, depth } = stack.shift()!;
           if (depth > 12) continue;
@@ -177,7 +210,7 @@ export class WorkspaceBackend implements AgentBackend {
             if (entry.isDirectory()) {
               if (entry.name === "node_modules" || entry.name === ".git") continue;
               pendingDirs.push({ dir: full, virtual: vpath, depth: depth + 1 });
-            } else if (miniGlobMatch(pattern, vpath) || miniGlobMatch(pattern, entry.name)) {
+            } else if (miniGlobMatch(pattern, vpath) || miniGlobMatch(pattern, vpath.slice(1)) || miniGlobMatch(pattern, entry.name)) {
               let size: number | undefined;
               try { size = (await fsPromises.stat(full)).size; } catch { /* ignore */ }
               found.push({ path: vpath, is_dir: false, size });
@@ -245,7 +278,8 @@ export class WorkspaceBackend implements AgentBackend {
         const stat = await fsPromises.stat(abs);
         if (stat.size > 10 * 1024 * 1024) return { content: "", error: `File too large to read (${Math.round(stat.size / 1024 / 1024)}MB exceeds 10MB limit)` };
         const text = await fsPromises.readFile(abs, "utf8");
-        const lines = text.split("\n");
+        const normalized = text.replace(/\r\n/g, "\n");
+        const lines = normalized.split("\n");
         if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
         const startLine = Math.max(0, offset);
         const endLine = Math.min(lines.length, startLine + Math.max(1, limit));
@@ -266,7 +300,8 @@ export class WorkspaceBackend implements AgentBackend {
     const hit = this.routeMutation(file);
     if (hit) return hit.backend.write(hit.key, content);
     return this.routed(file, async (backend, key) => {
-      if (isLegacyStatePath(key, backend.rootDir)) return { error: LEGACY_STATE_REJECTION };
+      const blocked = getBlockedStatePathReason(key, backend.rootDir);
+      if (blocked) return { error: blocked };
       try {
         const abs = backend.resolvePath(key);
         await fsPromises.mkdir(path.dirname(abs), { recursive: true });
@@ -282,19 +317,25 @@ export class WorkspaceBackend implements AgentBackend {
     const hit = this.routeMutation(file);
     if (hit) return hit.backend.edit(hit.key, oldString, newString, replaceAll);
     return this.routed(file, async (backend, key) => {
-      if (isLegacyStatePath(key, backend.rootDir)) return { error: LEGACY_STATE_REJECTION };
+      const blocked = getBlockedStatePathReason(key, backend.rootDir);
+      if (blocked) return { error: blocked };
       try {
         const abs = backend.resolvePath(key);
         const current = await fsPromises.readFile(abs, "utf8");
-        if (!current.includes(oldString)) {
-          const hint = nearestLinesHint(current, oldString);
+        const hadCrlf = current.includes("\r\n");
+        const normCurrent = hadCrlf ? current.replace(/\r\n/g, "\n") : current;
+        const normOld = oldString.replace(/\r\n/g, "\n");
+        const normNew = newString.replace(/\r\n/g, "\n");
+        if (!normCurrent.includes(normOld)) {
+          const hint = nearestLinesHint(normCurrent, normOld);
           return { error: `String to replace not found in file: '${key}'. The file has not been modified — check exact whitespace/indentation.${hint}` };
         }
-        const occurrences = current.split(oldString).length - 1;
+        const occurrences = normCurrent.split(normOld).length - 1;
         if (occurrences > 1 && !replaceAll) {
           return { error: `Found ${occurrences} occurrences of the string to replace. Provide more surrounding context to make the match unique, or pass replace_all=true.` };
         }
-        const next = replaceAll ? current.split(oldString).join(newString) : current.replace(oldString, () => newString);
+        let next = replaceAll ? normCurrent.split(normOld).join(normNew) : normCurrent.replace(normOld, () => normNew);
+        if (hadCrlf) next = next.replace(/\n/g, "\r\n");
         await fsPromises.writeFile(abs, next, "utf8");
         return { occurrences: replaceAll ? occurrences : 1 };
       } catch (error: any) {
@@ -307,6 +348,8 @@ export class WorkspaceBackend implements AgentBackend {
     const hit = this.routeMutation(file);
     if (hit) return hit.backend.delete(hit.key);
     return this.routed(file, async (backend, key) => {
+      const blocked = getBlockedStatePathReason(key, backend.rootDir);
+      if (blocked && !blocked.includes("`.deepagents/`")) return { error: blocked };
       try {
         const abs = backend.resolvePath(key);
         await fsPromises.unlink(abs);

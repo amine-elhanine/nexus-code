@@ -10,6 +10,7 @@ import type { CommandPolicy } from "./permissions.js";
 import { requestCommandApproval } from "./approval-service.js";
 import { scrubSecretEnv } from "./child-env.js";
 import type { ProjectRecord } from "./store.js";
+import { isTrustedWorkspaceConfig } from "./workspace-trust.js";
 
 const DEFAULT_COMMAND_TIMEOUT_SECONDS = 180;
 
@@ -17,14 +18,20 @@ export async function readCommandPolicy(projectRoot: string): Promise<CommandPol
   return (await readCommandPolicyWithTrust(projectRoot)).policy;
 }
 
-// package.json policy is user-authored (committed, reviewable) — trusted to
-// override the built-in ask gates. `.nexus/permissions.json` sits inside the
-// workspace where the agent can write it, so its allow list is untrusted.
+// Repo-local permission allow-lists (`package.json` `nexus.permissions` and
+// `.nexus/permissions.json`) live inside the workspace where an untrusted repo
+// or the agent itself can write them. Only mark `trustedAllow: true` when the
+// `package.json` permissions block has been explicitly SHA-256 approved by the
+// user via workspace trust.
 export async function readCommandPolicyWithTrust(projectRoot: string): Promise<{ policy: CommandPolicy; trustedAllow: boolean }> {
   const candidates = [path.join(projectRoot, ".nexus", "permissions.json")];
   try {
     const packageJson = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
-    if (packageJson?.nexus?.permissions) return { policy: packageJson.nexus.permissions, trustedAllow: true };
+    if (packageJson?.nexus?.permissions && typeof packageJson.nexus.permissions === "object") {
+      const serialized = JSON.stringify(packageJson.nexus.permissions);
+      const trusted = await isTrustedWorkspaceConfig(projectRoot, "package-permissions", serialized);
+      return { policy: packageJson.nexus.permissions, trustedAllow: trusted };
+    }
   } catch { /* optional config */ }
   for (const file of candidates) {
     try {
@@ -220,11 +227,11 @@ export function cleanTerminalOutput(raw: string): string {
       return lastCr === -1 ? line : line.slice(lastCr + 1);
     })
     .join("\n");
-  // Some verbose build tools print their full environment. Keep that noise
-  // and credential-like assignments out of model context.
+  // Strip leaked credential-like key=value env dumps while preserving normal
+  // log prefixes like "FAIL: ...", "URL: ...", or "PATH: ...".
   cleaned = cleaned
     .split("\n")
-    .filter((line) => !/^\s*[A-Z][A-Z0-9_]*(?:\s*:\s*|=\s*)['"]?(?:[A-Za-z]:\\|https?:\/\/|\\\\|[A-Za-z0-9_./-]{12,})/.test(line))
+    .filter((line) => !/^\s*(?:[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|AUTH_HEADER))\s*(?::|=)/i.test(line))
     .map((line) => {
       // Credential-style headers ("Authorization: Bearer …", "Bearer jwt…")
       // must run BEFORE the key=value substitution, which would otherwise
@@ -415,6 +422,11 @@ void backendId;
 // edit gates, legacy-dir guard, LSP diagnostics) now lives in agentcore/backend.
 export { getAgentBackend } from "./agentcore/backend.js";
 
-export async function runProjectCommand(project: ProjectRecord, command: string, runId?: string) {
-  return executeCommand(project.root, command, { runId });
+export async function runProjectCommand(
+  project: ProjectRecord,
+  command: string,
+  runId?: string,
+  options?: { requireApproval?: boolean; timeoutSeconds?: number },
+) {
+  return executeCommand(project.root, command, { runId, ...options });
 }

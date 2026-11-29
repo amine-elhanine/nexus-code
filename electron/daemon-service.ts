@@ -25,7 +25,7 @@ interface ActiveDaemon {
 const DAEMON_ENV_PASSTHROUGH = [
   "PATH", "PATHEXT", "SystemRoot", "SystemDrive", "ComSpec", "windir",
   "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "ProgramData", "PROGRAMFILES",
-  "ProgramFiles(x86)", "HOMEDRIVE", "HOMEPATH", "USERPROFILE", "OS", "LANG",
+  "ProgramFiles(x86)", "HOME", "HOMEDRIVE", "HOMEPATH", "USERPROFILE", "OS", "LANG",
   "LC_ALL", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "ALLUSERSPROFILE",
 ];
 

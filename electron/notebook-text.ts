@@ -35,7 +35,7 @@ export function stableChunkId(sessionId: string, fileId: string, sectionId: stri
 
 // ---- Upload validation (API edge) ----
 
-export const NOTEBOOK_ALLOWED_EXTENSIONS = new Set(["txt", "md", "markdown", "csv", "tsv", "html", "htm", "pdf", "docx", "pptx", "log", "tex", "json", "png", "jpg", "jpeg", "webp"]);
+export const NOTEBOOK_ALLOWED_EXTENSIONS = new Set(["txt", "md", "markdown", "csv", "tsv", "html", "htm", "pdf", "docx", "pptx", "xlsx", "log", "tex", "json", "png", "jpg", "jpeg", "webp"]);
 export const NOTEBOOK_MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 
 export function validateUpload(filename: string, byteLength: number): { ok: boolean; error?: string } {
@@ -202,7 +202,9 @@ export type LibrarySectionInput = {
 function stripHeadingMarkers(line: string): { level: number; text: string } | null {
   const md = line.match(/^(#{1,6})\s+(.*)$/);
   if (md) return { level: md[1].length, text: md[2].trim() };
-  const numbered = line.match(/^(\d+(?:\.\d+)*)[.)]\s+(.{3,120})$/);
+  // Multi-level decimal headings like "1.2 Methods" or "2.1.3 Setup" are section headers;
+  // single-level "1. item" / "2. item" are almost always ordered list items, not headings.
+  const numbered = line.match(/^(\d+(?:\.\d+)+)[.)]\s+(.{3,120})$/);
   if (numbered) {
     const depth = numbered[1].split(".").length;
     return { level: Math.min(1 + depth, 6), text: numbered[2].trim() };

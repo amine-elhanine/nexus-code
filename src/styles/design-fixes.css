@@ -2564,6 +2564,10 @@ body.sidebar-resizing-active webview {
   padding: 7px 9px;
   border-left: 1px solid var(--border-default);
   background: var(--bg-surface);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-x: hidden;
 }
 
 .activity-step-detail .chat-event-row,
@@ -2583,7 +2587,7 @@ body.sidebar-resizing-active webview {
 }
 
 .activity-step-detail .subagent-card-head {
-  padding: 3px 0;
+  padding: 4px 0;
 }
 
 .activity-current {
@@ -4038,8 +4042,13 @@ body.sidebar-resizing-active webview {
   flex-direction: column !important;
   gap: 1px !important;
   padding: 2px 0 !important;
-  max-height: 260px !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+  max-height: 420px !important;
   overflow-y: auto !important;
+  overflow-x: hidden !important;
   scrollbar-width: thin;
   scrollbar-color: rgba(140, 140, 150, 0.3) transparent;
 }
@@ -4059,14 +4068,21 @@ body.sidebar-resizing-active webview {
 }
 
 .app-root .agent-timeline-step {
-  display: flex !important;
-  align-items: flex-start !important;
+  display: block !important;
+  flex: 0 0 auto !important;
   width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
 }
 
 .app-root .step-card {
-  flex: 1 !important;
+  display: block !important;
+  flex: 0 0 auto !important;
+  width: 100% !important;
+  max-width: 100% !important;
   min-width: 0 !important;
+  box-sizing: border-box !important;
   border-radius: 5px !important;
   background: transparent !important;
   border: 0 !important;
@@ -4084,10 +4100,11 @@ body.sidebar-resizing-active webview {
 }
 
 .app-root .step-card-header {
-  display: inline-flex !important;
-  width: auto !important;
+  display: flex !important;
+  width: 100% !important;
   max-width: 100% !important;
-  align-items: center !important;
+  box-sizing: border-box !important;
+  align-items: flex-start !important;
   justify-content: flex-start !important;
   gap: 6px !important;
   padding: 2.5px 6px 2.5px 4px !important;
@@ -4106,22 +4123,27 @@ body.sidebar-resizing-active webview {
 }
 
 .app-root .step-title-text {
-  display: inline-flex !important;
+  display: flex !important;
+  flex-wrap: wrap !important;
   align-items: center !important;
-  gap: 6px !important;
+  gap: 4px 6px !important;
   min-width: 0 !important;
-  flex: 0 1 auto !important;
+  flex: 1 1 auto !important;
   font-size: 12px !important;
   color: var(--text-secondary, #c9d1d9) !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  white-space: nowrap !important;
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
 }
 
 .app-root .step-verb {
   font-weight: 400 !important;
   color: var(--text-tertiary, #8b949e) !important;
-  flex-shrink: 0 !important;
+  flex-shrink: 1 !important;
+  white-space: normal !important;
+  overflow-wrap: anywhere !important;
 }
 
 .app-root .step-verb.running {
@@ -4192,9 +4214,11 @@ body.sidebar-resizing-active webview {
 .app-root .step-target-name {
   color: var(--text-secondary, #c9d1d9) !important;
   font-size: 12px !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  white-space: nowrap !important;
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
 }
 
 .app-root .step-line-range {
@@ -4229,10 +4253,12 @@ body.sidebar-resizing-active webview {
   color: var(--text-secondary, #c9d1d9) !important;
   background: transparent !important;
   padding: 0 !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  white-space: nowrap !important;
-  max-width: 440px !important;
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
+  max-width: 100% !important;
 }
 
 .app-root .step-expand-icon {
@@ -4254,11 +4280,123 @@ body.sidebar-resizing-active webview {
   border-left: 1.5px solid var(--border-subtle, rgba(255, 255, 255, 0.1)) !important;
   background: transparent !important;
   font-size: 11px !important;
+  width: calc(100% - 10px) !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+  overflow: visible !important;
+}
+
+.app-root .step-embed-card {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  flex-shrink: 0 !important;
+  box-sizing: border-box !important;
+}
+
+.app-root .subagent-card {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  justify-content: flex-start !important;
+  flex: 0 0 auto !important;
+  flex-shrink: 0 !important;
+  height: auto !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+  padding: 0 !important;
+  margin: 4px 0 !important;
+  overflow: visible !important;
+}
+
+.app-root .subagent-card-head {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: flex-start !important;
+  justify-content: space-between !important;
+  gap: 6px 10px !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+  padding: 9px 12px !important;
+}
+
+.app-root .subagent-card-left {
+  display: flex !important;
+  align-items: flex-start !important;
+  gap: 8px !important;
+  flex: 1 1 220px !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+
+.app-root .subagent-role-pill {
+  flex: none !important;
+  white-space: nowrap !important;
+}
+
+.app-root .subagent-task-title {
+  flex: 1 1 0 !important;
+  min-width: 0 !important;
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
+  line-height: 1.45 !important;
+}
+
+.app-root .subagent-card-right {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  flex: none !important;
+  margin-left: auto !important;
+  white-space: nowrap !important;
+}
+
+.app-root .subagent-body,
+.app-root .subagent-steps-timeline,
+.app-root .subagent-timeline-list,
+.app-root .subagent-output-block {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
+}
+
+.app-root .subagent-step-row {
+  display: flex !important;
+  align-items: flex-start !important;
+  flex-wrap: wrap !important;
+  gap: 6px !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+}
+
+.app-root .subagent-step-desc {
+  flex: 1 1 120px !important;
+  min-width: 0 !important;
+  white-space: normal !important;
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
 }
 
 .app-root .step-detail-container {
   background: transparent !important;
   border: 0 !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
 }
 
 .app-root .step-detail-header {

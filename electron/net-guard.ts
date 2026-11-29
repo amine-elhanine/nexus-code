@@ -28,19 +28,24 @@ function isPrivateIPv4(ip: string): boolean {
 
 function isPrivateIPv6(ip: string): boolean {
   const addr = ip.toLowerCase().replace(/%.*$/, ""); // strip zone index
-  // v4-mapped: both the dotted form (::ffff:10.0.0.1) and the canonical hex
-  // form WHATWG URL parsing produces (::ffff:a00:1).
-  const mappedDotted = addr.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  // v4-mapped: dotted (::ffff:10.0.0.1, 0:0:0:0:0:ffff:10.0.0.1) and hex (::ffff:a00:1).
+  const mappedDotted = addr.match(/^(?:::|(?:0:){5})ffff:(\d+\.\d+\.\d+\.\d+)$/);
   if (mappedDotted) return isPrivateIPv4(mappedDotted[1]);
-  const mappedHex = addr.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  const mappedHex = addr.match(/^(?:::|(?:0:){5})ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
   if (mappedHex) {
     const hi = parseInt(mappedHex[1], 16);
     const lo = parseInt(mappedHex[2], 16);
     return isPrivateIPv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
   }
-  if (addr === "::" || addr === "::1") return true; // unspecified, loopback
+  // NAT64 well-known prefix 64:ff9b::/96 wrapping IPv4
+  if (/^64:ff9b:/i.test(addr)) return true;
+  if (addr === "::" || addr === "::1" || /^(?:0+:){7}0*1?$/.test(addr)) return true; // unspecified, loopback
+  if (/^0?100::/.test(addr)) return true; // 100::/64 discard-only
+  if (/^2001:0?db8:/i.test(addr)) return true; // 2001:db8::/32 documentation
   if (/^f[cd][0-9a-f]{2}:/.test(addr)) return true; // fc00::/7 unique local
   if (/^fe[89ab][0-9a-f]:/.test(addr)) return true; // fe80::/10 link-local
+  if (/^fe[c-f][0-9a-f]:/.test(addr)) return true; // fec0::/10 deprecated site-local
+  if (/^ff[0-9a-f]{2}:/.test(addr)) return true; // ff00::/8 multicast
   return false;
 }
 
@@ -164,12 +169,13 @@ export async function safePublicFetch(
   });
 
   let current = await assertPublicHttpUrl(raw, resolver);
+  let activeHeaders = options.headers ? { ...options.headers } : undefined;
   const timeoutMs = options.timeoutMs ?? 15_000;
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop++) {
     const response = await undiciFetch(current, {
       method: options.method ?? "GET",
-      headers: options.headers,
+      headers: activeHeaders,
       body: options.body,
       redirect: "manual",
       dispatcher: agent,
@@ -182,7 +188,19 @@ export async function safePublicFetch(
         await response.body?.cancel();
       } catch { /* body already consumed */ }
       const next = new URL(location, current);
-      current = await assertPublicHttpUrl(next.toString(), resolver);
+      const validatedNext = await assertPublicHttpUrl(next.toString(), resolver);
+      // Strip credential headers when redirecting across origins so a public
+      // endpoint cannot bounce an Authorization/Cookie header to a third party.
+      if (activeHeaders && validatedNext.origin !== current.origin) {
+        const stripped: Record<string, string> = {};
+        for (const [k, v] of Object.entries(activeHeaders)) {
+          if (!/^(authorization|proxy-authorization|cookie)$/i.test(k)) {
+            stripped[k] = v;
+          }
+        }
+        activeHeaders = stripped;
+      }
+      current = validatedNext;
       continue;
     }
     return response as unknown as Response;

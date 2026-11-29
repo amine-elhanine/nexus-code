@@ -198,13 +198,24 @@ export function detectPluginCapabilities(pluginDir: string): string[] {
     if (existsSync(path.join(pluginDir, "commands"))) caps.push("commands");
     if (existsSync(path.join(pluginDir, "rules"))) caps.push("rules");
     if (existsSync(path.join(pluginDir, "hooks.json"))) caps.push("hooks");
+    if (existsSync(path.join(pluginDir, "mcp.json")) || existsSync(path.join(pluginDir, ".mcp.json"))) caps.push("mcp");
     const manifestPath = path.join(pluginDir, "manifest.json");
     if (existsSync(manifestPath)) {
       const raw = JSON.parse(readFileSync(manifestPath, "utf8"));
+      if (raw && typeof raw === "object") {
+        if (Array.isArray(raw.mcp) && raw.mcp.length > 0 && !caps.includes("mcp")) caps.push("mcp");
+        if (
+          typeof raw.entry === "string" &&
+          raw.entry.trim() &&
+          !caps.some((c) => c === "tools" || c === "services" || c === "ui")
+        ) {
+          caps.push("tools");
+        }
+      }
       const contrib = raw && typeof raw === "object" && raw.contributes && typeof raw.contributes === "object" ? raw.contributes : null;
       if (contrib) {
         if (Array.isArray(contrib.tools) && contrib.tools.length > 0 && !caps.includes("tools")) caps.push("tools");
-        if (Array.isArray(contrib.providers) && contrib.providers.length > 0 && !caps.includes("providers")) caps.push("providers");
+        if (Array.isArray(contrib.mcp) && contrib.mcp.length > 0 && !caps.includes("mcp")) caps.push("mcp");
         if (Array.isArray(contrib.commands) && contrib.commands.length > 0 && !caps.includes("commands")) caps.push("commands");
         if (Array.isArray(contrib.hooks) && contrib.hooks.length > 0 && !caps.includes("hooks")) caps.push("hooks");
         if (
@@ -295,7 +306,7 @@ export async function entryFromFolder(dir: string): Promise<PluginRegistryEntry 
 
 /** Capability section folders of the shared/local plugin library layout:
  * plugins/skills/<skill>/, plugins/agents/<agent>/, plugins/examples/<example>/, … */
-export const PLUGIN_SECTION_FOLDERS = ["skills", "agents", "commands", "rules", "hooks", "examples"];
+export const PLUGIN_SECTION_FOLDERS = ["skills", "agents", "commands", "rules", "hooks", "mcp", "examples"];
 
 /** Lists every plugin bundle found under a root folder.
  * Supports both layouts: classic bundles (plugins/<id>/ with a manifest) and
@@ -405,7 +416,7 @@ async function extractZip(source: string, target: string) {
 export async function installMarketplacePlugin(
   targetDirOrProjectRoot: string,
   entry: PluginRegistryEntry,
-  options: { isTargetDir?: boolean } = {}
+  options: { isTargetDir?: boolean; allowLocalSource?: boolean } = {}
 ): Promise<PluginInfo> {
   const normalized = normalizeEntry(entry);
   if (!normalized) throw new Error("Invalid plugin listing.");
@@ -421,6 +432,9 @@ export async function installMarketplacePlugin(
     }
     if (looksLikeUrl) {
       throw new Error("Unsupported plugin source. Use an https:// bundle URL or a developer-catalog folder.");
+    }
+    if (options.allowLocalSource === false) {
+      throw new Error("Refusing local-directory plugin source outside the developer catalog.");
     }
   }
   const root = options.isTargetDir ? path.resolve(targetDirOrProjectRoot) : pluginsDir(targetDirOrProjectRoot);
@@ -450,19 +464,35 @@ export async function installMarketplacePlugin(
       if (stagedId !== normalized.id) {
         throw new Error(`Plugin bundle id "${stagedId}" does not match listing "${normalized.id}".`);
       }
-      // Strict v2 check for executable plugins: entry/permissions/modes must
-      // validate BEFORE the old install is touched. v1 declarative bundles
-      // (no entry/apiVersion) keep the legacy tolerant path.
-      const needsStrict = typeof (staged as { entry?: unknown }).entry === "string" || typeof (staged as { apiVersion?: unknown }).apiVersion === "string";
+      // Strict v2 check for executable/MCP plugins: entry/mcp/permissions/modes must
+      // validate BEFORE the old install is touched. Pure declarative bundles
+      // (no entry/apiVersion/mcp) keep the legacy tolerant path.
+      const hasMcpFile = existsSync(path.join(staging, "mcp.json")) || existsSync(path.join(staging, ".mcp.json"));
+      const hasInlineMcp = Array.isArray((staged as { mcp?: unknown }).mcp) && (staged as { mcp: unknown[] }).mcp.length > 0;
+      const needsStrict =
+        typeof (staged as { entry?: unknown }).entry === "string" ||
+        typeof (staged as { apiVersion?: unknown }).apiVersion === "string" ||
+        hasInlineMcp ||
+        hasMcpFile;
       if (needsStrict) {
         const { validatePluginManifest } = await import("./plugin-manifest.js");
         const validated = validatePluginManifest(staged);
         if (!validated.ok) {
           throw new Error(`Plugin manifest invalid: ${validated.errors.map((e) => `${e.field || "manifest"}: ${e.message}`).join("; ")}`);
         }
+        if (validated.manifest.capabilities.includes("mcp") || hasMcpFile || hasInlineMcp) {
+          const { loadPluginMcpSpecs } = await import("./plugin-mcp.js");
+          const mcpLoaded = await loadPluginMcpSpecs(staging, validated.manifest);
+          if (mcpLoaded.error) {
+            throw new Error(`Plugin MCP invalid: ${mcpLoaded.error}`);
+          }
+          if (validated.manifest.capabilities.includes("mcp") && mcpLoaded.servers.length === 0) {
+            throw new Error('Plugin MCP invalid: capability "mcp" declared but no MCP servers configured in manifest.mcp or mcp.json.');
+          }
+        }
       }
     } catch (error) {
-      if (error instanceof Error && (error.message.startsWith("Plugin bundle id") || error.message.startsWith("Plugin manifest invalid"))) throw error;
+      if (error instanceof Error && (error.message.startsWith("Plugin bundle id") || error.message.startsWith("Plugin manifest invalid") || error.message.startsWith("Plugin MCP invalid"))) throw error;
       throw new Error("Plugin bundle has an invalid manifest.json.");
     }
     if (hadPrevious) {

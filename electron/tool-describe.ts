@@ -151,8 +151,17 @@ export function describeToolCall(name: string, args: any): string {
     }
     case "web_search":
       return str(args.query) ? `"${shortLine(str(args.query), 70)}"` : "";
+    case "fetch_url":
     case "browser_inspect":
       return str(args.url);
+    case "view_image":
+      return file;
+    case "git_status_diff": {
+      const act = str(args.action) || "status";
+      return file ? `${act} ${file}` : act;
+    }
+    case "stop_background_job":
+      return str(args.jobId);
     case "browser_fetch_api": {
       const url = str(args.url);
       const method = str(args.method);

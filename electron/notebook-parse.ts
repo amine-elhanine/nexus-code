@@ -387,28 +387,44 @@ function formatCellValue(value: unknown): string {
   if (value == null) return "";
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? "" : value.toISOString();
   if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
+  if (typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    if (Array.isArray(obj.richText)) {
+      return obj.richText.map((part) => String((part as { text?: unknown })?.text ?? "")).join("");
+    }
+    if ("result" in obj) return formatCellValue(obj.result);
+    if ("text" in obj) return String(obj.text ?? "");
+    if ("error" in obj) return String(obj.error ?? "");
+  }
   return String(value);
 }
 
 async function parseWorkbook(buffer: Buffer, filename: string): Promise<ParsedDocument> {
-  const mod = await import("xlsx");
-  // CJS/ESM interop: the API may sit on default or directly on the namespace.
-  const XLSX = ((mod as unknown as { default?: unknown }).default ?? mod) as {
-    read: (data: Buffer, opts: Record<string, unknown>) => { SheetNames: string[]; Sheets: Record<string, unknown> };
-    utils: { sheet_to_json: (ws: unknown, opts: Record<string, unknown>) => unknown[][] };
+  const mod = await import("exceljs");
+  const ExcelJS = ((mod as unknown as { default?: any }).default ?? mod) as {
+    Workbook: new () => {
+      xlsx: { load: (buf: Buffer) => Promise<void> };
+      worksheets: Array<{
+        name: string;
+        eachRow: (opts: { includeEmpty: boolean }, cb: (row: { values: unknown[] }) => void) => void;
+      }>;
+    };
   };
-  const workbook = XLSX.read(buffer, { type: "buffer", cellDates: true, sheetStubs: false });
-  if (!workbook.SheetNames.length) throw new Error(`No readable sheets found in ${filename}.`);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(buffer);
+  if (!workbook.worksheets.length) throw new Error(`No readable sheets found in ${filename}.`);
   const MAX_SHEETS = 20;
   const MAX_ROWS = 200;
   const MAX_COLS = 50;
   const parts: string[] = [`# ${filename}`];
   let truncated = false;
-  for (const name of workbook.SheetNames.slice(0, MAX_SHEETS)) {
-    const ws = workbook.Sheets[name];
-    if (!ws) continue;
-    const raw = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: "" }) as unknown[][];
-    // Drop fully-empty rows (stubs/padding) so sparse sheets stay compact.
+  for (const ws of workbook.worksheets.slice(0, MAX_SHEETS)) {
+    const raw: unknown[][] = [];
+    ws.eachRow({ includeEmpty: false }, (row) => {
+      // ExcelJS row.values is 1-indexed (slot 0 is undefined)
+      const vals = Array.isArray(row.values) ? row.values.slice(1) : [];
+      raw.push(vals);
+    });
     const rows = raw.filter((row) => Array.isArray(row) && row.some((cell) => cell !== "" && cell != null));
     if (!rows.length) continue;
     if (rows.length > MAX_ROWS || raw.length > MAX_ROWS) truncated = true;
@@ -416,14 +432,14 @@ async function parseWorkbook(buffer: Buffer, filename: string): Promise<ParsedDo
       row.slice(0, MAX_COLS).map((cell) => formatCellValue(cell).replace(/\|/g, "\\|").replace(/\s+/g, " ").trim())
     );
     if (raw.some((row) => Array.isArray(row) && row.length > MAX_COLS)) truncated = true;
-    parts.push(`## Sheet: ${name}`);
+    parts.push(`## Sheet: ${ws.name}`);
     const width = Math.max(...clipped.map((r) => r.length));
     const norm = clipped.map((r) => [...r, ...new Array(Math.max(0, width - r.length)).fill("")]);
     parts.push(`| ${norm[0].join(" | ")} |`);
     parts.push(`| ${norm[0].map(() => "---").join(" | ")} |`);
     for (const r of norm.slice(1)) parts.push(`| ${r.join(" | ")} |`);
   }
-  if (workbook.SheetNames.length > MAX_SHEETS) truncated = true;
+  if (workbook.worksheets.length > MAX_SHEETS) truncated = true;
   if (parts.length <= 1) throw new Error(`No readable data found in ${filename}.`);
   const { markdown, truncated: capped } = cap(parts.join("\n\n"));
   return { markdown, parser: "xlsx", truncated: truncated || capped };
@@ -445,8 +461,12 @@ async function parsePdf(buffer: Buffer, describeImage?: ImageDescriber, onStatus
     const pages = result.pages?.length ? result.pages.map((p) => p.text) : [result.text];
     // Page markers at every boundary (page 1 = implicit start) so ingestion
     // can anchor chunks/citations to source pages (notebook-text pageMark).
-    const pageParts = pages.map((t) => (t || "").trim()).filter(Boolean);
-    const joined = pageParts.map((t, i) => (i === 0 ? t : `${pageMark(i + 1)}\n\n${t}`)).join("\n\n");
+    // Assign page numbers BEFORE dropping blank pages so blank/divider pages
+    // never shift subsequent page numbers.
+    const pageParts = pages
+      .map((t, idx) => ({ text: (t || "").trim(), pageNum: idx + 1 }))
+      .filter((p) => p.text.length > 0);
+    const joined = pageParts.map((p, i) => (i === 0 && p.pageNum === 1 ? p.text : `${pageMark(p.pageNum)}\n\n${p.text}`)).join("\n\n");
     const { markdown, truncated } = cap(joined);
     if (markdown) {
       const visuals: string[] = [];
@@ -542,10 +562,10 @@ export async function parseWithLlamaParse(buffer: Buffer, filename: string, conf
   // Page-aware join: LlamaParse preserves page boundaries, so anchor them
   // with page markers (page 1 = implicit start) for page-anchored citations.
   const llamaParts = (result.markdown?.pages || [])
-    .map((page) => ("markdown" in page ? page.markdown : ""))
-    .filter(Boolean) as string[];
+    .map((page, idx) => ({ text: ("markdown" in page ? page.markdown : "") || "", pageNum: idx + 1 }))
+    .filter((p) => p.text.trim().length > 0);
   const pageMarkdown = (llamaParts.length
-    ? llamaParts.map((t, i) => (i === 0 ? t : `${pageMark(i + 1)}\n\n${t}`)).join("\n\n")
+    ? llamaParts.map((p, i) => (i === 0 && p.pageNum === 1 ? p.text : `${pageMark(p.pageNum)}\n\n${p.text}`)).join("\n\n")
     : result.markdown_full) || "";
   const { markdown, truncated } = cap(pageMarkdown);
   if (!markdown) throw new Error("LlamaParse returned no Markdown content.");

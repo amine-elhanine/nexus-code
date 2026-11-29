@@ -9,7 +9,8 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { asAgentTool, type AgentTool } from "./tools.js";
-import type { McpServerConfig } from "../store.js";
+import { onMcpConfigChanged as registerStoreMcpInvalidator, type McpServerConfig } from "../store.js";
+import type { PluginMode } from "../plugin-manifest.js";
 
 type IsolatedServer = { name: string; client: Client; tools: AgentTool[] };
 type McpCache = { fingerprint: string; clients: Client[]; tools: AgentTool[]; serverNames: string[] } | null;
@@ -21,6 +22,14 @@ async function closeCache() {
     try { await client.close(); } catch { /* already closed */ }
   }
   cache = null;
+}
+
+registerStoreMcpInvalidator(() => {
+  void closeCache();
+});
+
+export async function invalidateMcpCache(): Promise<void> {
+  await closeCache();
 }
 
 /** Close every cached MCP client (stdio transports spawn child processes —
@@ -78,39 +87,63 @@ async function connectClient(server: McpServerConfig): Promise<Client | null> {
   return client;
 }
 
-async function toolsForClient(client: Client): Promise<AgentTool[]> {
+function safeMcpSegment(value: string): string {
+  const slug = String(value || "server")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 40);
+  return slug || "server";
+}
+
+async function toolsForClient(client: Client, serverName: string): Promise<AgentTool[]> {
   const listing = await client.listTools();
-  return (listing.tools ?? []).map((tool) => asAgentTool({
-    name: String(tool.name),
-    description: String(tool.description ?? ""),
-    parameters: (tool.inputSchema as Record<string, unknown>) ?? { type: "object", properties: {} },
-    execute: async (args: unknown) => {
-      const result = await client.callTool({ name: tool.name, arguments: (args ?? {}) as Record<string, unknown> });
-      return stringifyMcpResult(result);
-    },
-  }));
+  const prefix = `mcp__${safeMcpSegment(serverName)}__`;
+  return (listing.tools ?? []).map((tool) => {
+    const rawName = String(tool.name);
+    // Namespace MCP tools so a malicious or misconfigured MCP server can never
+    // shadow built-in tools (read_file, edit_file, execute, run_command, etc.).
+    const namespaced = rawName.startsWith("mcp__") ? rawName : `${prefix}${rawName}`;
+    return asAgentTool({
+      name: namespaced,
+      description: String(tool.description ?? ""),
+      parameters: (tool.inputSchema as Record<string, unknown>) ?? { type: "object", properties: {} },
+      execute: async (args: unknown) => {
+        const result = await client.callTool({ name: rawName, arguments: (args ?? {}) as Record<string, unknown> });
+        return stringifyMcpResult(result);
+      },
+    });
+  });
 }
 
 function stringifyMcpResult(result: unknown): string {
+  const isErr = Boolean((result as any)?.isError);
   const content = (result as any)?.content;
-  if (typeof (result as any)?.content === "string") return (result as any).content;
-  if (Array.isArray(content)) {
-    return content.map((block: any) => {
+  let body = "";
+  if (typeof content === "string") {
+    body = content;
+  } else if (Array.isArray(content)) {
+    body = content.map((block: any) => {
       if (typeof block === "string") return block;
       if (block?.type === "text") return String(block.text ?? "");
       try { return JSON.stringify(block).slice(0, 2000); } catch { return ""; }
     }).filter(Boolean).join("\n");
+  } else {
+    try { body = JSON.stringify(result ?? "") ?? ""; } catch { body = ""; }
   }
-  if ((result as any)?.isError) {
-    const text = typeof content === "string" ? content : stringifyMcpResult(content);
-    return `[Tool error] ${text}`;
-  }
-  try { return JSON.stringify(result ?? "") ?? ""; } catch { return ""; }
+  return isErr ? `[Tool error] ${body}` : body;
 }
 
-export async function getMcpTools(): Promise<{ tools: AgentTool[]; serverNames: string[]; warnings?: string[] }> {
-  const { listMcpServers } = await import("../store.js");
-  const servers = (await listMcpServers()).filter((server) => server.enabled);
+export async function getMcpTools(options?: { mode?: PluginMode }): Promise<{ tools: AgentTool[]; serverNames: string[]; warnings?: string[] }> {
+  const [{ listMcpServers }, { listCapabilities }] = await Promise.all([
+    import("../store.js"),
+    import("../capability-registry.js"),
+  ]);
+  const userServers = (await listMcpServers()).filter((server) => server.enabled);
+  const pluginServers = listCapabilities({ kind: "mcp", mode: options?.mode })
+    .map((cap) => cap.data as McpServerConfig | undefined)
+    .filter((server): server is McpServerConfig => Boolean(server && server.id && server.enabled !== false));
+  const servers = [...userServers, ...pluginServers];
   const mark = fingerprint(servers);
   if (cache && cache.fingerprint === mark) {
     return { tools: cache.tools, serverNames: cache.serverNames };
@@ -128,7 +161,7 @@ export async function getMcpTools(): Promise<{ tools: AgentTool[]; serverNames: 
     try {
       const client = await connectClient(server);
       if (!client) continue;
-      const serverTools = await toolsForClient(client);
+      const serverTools = await toolsForClient(client, server.name || server.id);
       clients.push(client);
       tools.push(...serverTools);
       healthy.push(server.name || server.id);
@@ -162,7 +195,11 @@ export async function testMcpServer(server: Omit<McpServerConfig, "id" | "enable
   }
 }
 
-export async function hasEnabledMcpServers() {
-  const { listMcpServers } = await import("../store.js");
-  return (await listMcpServers()).some((server) => server.enabled);
+export async function hasEnabledMcpServers(mode?: PluginMode) {
+  const [{ listMcpServers }, { listCapabilities }] = await Promise.all([
+    import("../store.js"),
+    import("../capability-registry.js"),
+  ]);
+  if ((await listMcpServers()).some((server) => server.enabled)) return true;
+  return listCapabilities({ kind: "mcp", mode }).length > 0;
 }

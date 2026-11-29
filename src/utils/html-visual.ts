@@ -42,6 +42,7 @@ export function extractVisualTitle(source: string): string {
 export interface BuildVisualSrcDocOptions {
   token: string;
   isLight?: boolean;
+  initialState?: unknown;
 }
 
 const STRICT_CSP =
@@ -108,11 +109,24 @@ button, input, select { font-family: inherit; }
 </style>`;
 }
 
-function buildBridgeScript(token: string): string {
+function serializeInitialState(initialState: unknown): string {
+  if (initialState === undefined || initialState === null) return "null";
+  try {
+    const json = JSON.stringify(initialState);
+    if (!json || json.length > 16_384) return "null";
+    return json.replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
+  } catch {
+    return "null";
+  }
+}
+
+function buildBridgeScript(token: string, initialState?: unknown): string {
   const safeToken = JSON.stringify(token);
+  const serializedState = serializeInitialState(initialState);
   return `<script id="nexus-visual-bridge">
 (function () {
   var TOKEN = ${safeToken};
+  var INITIAL_STATE = ${serializedState};
   var lastHeight = 0;
   function measure() {
     var doc = document.documentElement;
@@ -127,6 +141,33 @@ function buildBridgeScript(token: string): string {
       } catch (_) {}
     }
   }
+  try {
+    Object.defineProperty(window, "nexusVisual", {
+      value: Object.freeze({
+        ask: function (prompt) {
+          var text = typeof prompt === "string" ? prompt.trim().slice(0, 600) : "";
+          if (!text) return;
+          try { window.parent.postMessage({ type: "nexus-visual-ask", token: TOKEN, prompt: text }, "*"); } catch (_) {}
+        },
+        saveState: function (state) {
+          try {
+            var encoded = JSON.stringify(state);
+            if (!encoded || encoded.length > 16384) return;
+            window.parent.postMessage({ type: "nexus-visual-state", token: TOKEN, state: JSON.parse(encoded) }, "*");
+          } catch (_) {}
+        },
+        getState: function () {
+          if (INITIAL_STATE === null || INITIAL_STATE === undefined) return null;
+          try { return JSON.parse(JSON.stringify(INITIAL_STATE)); } catch (_) { return null; }
+        },
+        resize: function () {
+          requestAnimationFrame(measure);
+        }
+      }),
+      writable: false,
+      configurable: false
+    });
+  } catch (_) {}
   window.addEventListener("error", function (ev) {
     try {
       window.parent.postMessage({
@@ -167,7 +208,7 @@ export function buildVisualSrcDoc(source: string, opts: BuildVisualSrcDocOptions
   const cleaned = stripAuthorCsp(source || "");
   const cspMeta = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${STRICT_CSP}">`;
   const themeStyle = buildThemeStyle(Boolean(opts.isLight));
-  const bridge = buildBridgeScript(opts.token);
+  const bridge = buildBridgeScript(opts.token, opts.initialState);
   const headInject = `${cspMeta}\n${themeStyle}`;
 
   const hasHtmlShell = /<html[\s>]/i.test(cleaned) || /<!doctype\s+html/i.test(cleaned);
@@ -184,11 +225,13 @@ ${bridge}
 </html>`;
   }
 
-  let doc = cleaned;
-  if (/<head[^>]*>/i.test(doc)) {
-    doc = doc.replace(/<head[^>]*>/i, (m) => `${m}\n${headInject}`);
-  } else if (/<html[^>]*>/i.test(doc)) {
-    doc = doc.replace(/<html[^>]*>/i, (m) => `${m}\n<head>\n${headInject}\n</head>`);
+  // Strip HTML comments before injecting CSP so a crafted `<!-- <head> -->`
+  // comment cannot trap the CSP <meta> tag inside a comment and bypass it.
+  let doc = cleaned.replace(/<!--[\s\S]*?-->/g, "");
+  if (/<head(?:\s[^>]*)?>/i.test(doc)) {
+    doc = doc.replace(/<head(?:\s[^>]*)?>/i, (m) => `${m}\n${headInject}`);
+  } else if (/<html(?:\s[^>]*)?>/i.test(doc)) {
+    doc = doc.replace(/<html(?:\s[^>]*)?>/i, (m) => `${m}\n<head>\n${headInject}\n</head>`);
   } else {
     doc = `<head>\n${headInject}\n</head>\n${doc}`;
   }

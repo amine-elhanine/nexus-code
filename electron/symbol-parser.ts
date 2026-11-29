@@ -116,14 +116,17 @@ export function parseSymbolsWithTreeSitterSync(code: string, fileName: string): 
   if (!grammar) return null;
   const parser = parsers.get(grammar);
   if (!parser) return null;
+  let tree: any = null;
   try {
-    const tree = parser.parse(code);
+    tree = parser.parse(code);
     const root = tree?.rootNode;
     if (!root) return null;
     const symbols: SymbolEntry[] = collect(root, grammar);
     return symbols.length ? symbols : null;
   } catch {
     return null;
+  } finally {
+    try { tree?.delete?.(); } catch { /* ignore */ }
   }
 }
 

@@ -20,6 +20,10 @@ export class UsageAccumulator {
     return this.tracker.lastObservedInputTokens;
   }
 
+  resetObservedContext() {
+    this.tracker.resetObservedContext();
+  }
+
   get hasObservedInputTokens(): boolean {
     return this.tracker.sawExactInput && this.tracker.lastObservedInputTokens > 0;
   }
@@ -53,12 +57,12 @@ export class UsageAccumulator {
     const sawExactOutput = this.tracker.sawExactOutput;
     const finalInput = !sawExactInput && inputTokens === 0 && fallbackInputEstimate > 0 ? fallbackInputEstimate : inputTokens;
     const finalOutput = !sawExactOutput && outputTokens === 0 && fallbackOutputEstimate > 0 ? fallbackOutputEstimate : outputTokens;
-    const usage = calculateAgentUsage(finalInput, finalOutput, modelName);
+    const cacheReadTokens = this.tracker.cacheReadTokens;
+    const cacheCreationTokens = this.tracker.cacheCreationTokens;
+    const usage = calculateAgentUsage(finalInput, finalOutput, modelName, cacheReadTokens, cacheCreationTokens);
     // Provider-reported prompt-cache totals (only meaningful alongside exact
     // input totals); omitted entirely when the provider reports none, so old
     // persisted sessions stay shape-compatible.
-    const cacheReadTokens = this.tracker.cacheReadTokens;
-    const cacheCreationTokens = this.tracker.cacheCreationTokens;
     if (cacheReadTokens > 0 || cacheCreationTokens > 0) {
       usage.cacheReadTokens = cacheReadTokens;
       usage.cacheCreationTokens = cacheCreationTokens;

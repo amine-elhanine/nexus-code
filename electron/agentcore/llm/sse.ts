@@ -46,14 +46,48 @@ export class ProviderHttpError extends Error {
   }
 }
 
+export const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
+export const DEFAULT_STREAM_IDLE_MS = 120_000;
+
 /** POST JSON and require a 200 — non-2xx becomes ProviderHttpError. */
-export async function postJSON(url: string, body: unknown, headers: Record<string, string>, provider: string, signal?: AbortSignal): Promise<Response> {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...headers },
-    body: JSON.stringify(body),
-    signal,
-  });
+export async function postJSON(
+  url: string,
+  body: unknown,
+  headers: Record<string, string>,
+  provider: string,
+  signal?: AbortSignal,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const timeoutController = timeoutMs > 0 && Number.isFinite(timeoutMs) ? new AbortController() : null;
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (timeoutController) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      timeoutController.abort(new Error(`${provider} request timeout after ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
+  }
+  const fetchSignal = timeoutController
+    ? (signal && typeof AbortSignal.any === "function"
+        ? AbortSignal.any([signal, timeoutController.signal])
+        : signal ?? timeoutController.signal)
+    : signal;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+      signal: fetchSignal,
+    });
+  } catch (err) {
+    if (timedOut && !signal?.aborted) {
+      throw new Error(`${provider} request timeout after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
   if (!response.ok) {
     const text = await response.text().catch(() => "");
     throw new ProviderHttpError(provider, response.status, headerMap(response.headers), text);
@@ -62,13 +96,31 @@ export async function postJSON(url: string, body: unknown, headers: Record<strin
 }
 
 /** Parses an SSE stream off a fetch response body. */
-export function sseFrom(response: Response): SSEResult {
+export function sseFrom(response: Response, idleTimeoutMs = DEFAULT_STREAM_IDLE_MS): SSEResult {
   const headers = headerMap(response.headers);
   const status = response.status;
   if (!response.body) {
     throw new ProviderHttpError("stream", status, headers, "empty response");
   }
   const reader = response.body.getReader();
+  const readChunk = async () => {
+    if (!(idleTimeoutMs > 0 && Number.isFinite(idleTimeoutMs))) {
+      return reader.read();
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        reader.read(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(`Provider stream idle timeout after ${Math.round(idleTimeoutMs / 1000)}s`));
+          }, idleTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
   async function* events(): AsyncGenerator<string, void, unknown> {
     const decoder = new TextDecoder();
     let buffer = "";
@@ -80,7 +132,7 @@ export function sseFrom(response: Response): SSEResult {
     let dataLines: string[] = [];
     try {
       for (;;) {
-        const { done, value } = await reader.read();
+        const { done, value } = await readChunk();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         let newlineIdx = buffer.indexOf("\n");
@@ -115,6 +167,12 @@ export function sseFrom(response: Response): SSEResult {
       if (rest.startsWith("data:")) yield rest.slice(5).trim();
       else if (rest.startsWith("{")) yield rest;
     } finally {
+      try {
+        await Promise.race([
+          reader.cancel().catch(() => {}),
+          new Promise<void>((r) => setTimeout(r, 500)),
+        ]);
+      } catch { /* stream already closed */ }
       try { reader.releaseLock(); } catch { /* already released */ }
     }
   }

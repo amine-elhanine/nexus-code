@@ -78,6 +78,9 @@ function emitProgress(progress: JobProgress) {
 }
 
 async function setStatus(notebookId: string, sourceId: string, status: NotebookSourceStatus, patch?: Partial<NotebookSource>) {
+  // Never resurrect metadata for a deleted notebook.
+  const all = await listNotebooks().catch(() => []);
+  if (!all.some((n) => n.id === notebookId)) return;
   await updateSourceStatus(notebookId, sourceId, { status, ...patch });
   const source = await getNotebookSource(notebookId, sourceId);
   emitProgress({ notebookId, sourceId, status, chunks: source?.chunks, error: source?.error });
@@ -260,7 +263,7 @@ export async function runIngestJob(notebookId: string, sourceId: string): Promis
         structured: input.structured,
         prevId: null,
         nextId: null,
-        ...(page != null && page > 1 ? { page } : {}),
+        ...(page != null && page >= 1 ? { page } : {}),
       };
     });
     chunks.forEach((chunk, i) => {

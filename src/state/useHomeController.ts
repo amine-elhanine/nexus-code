@@ -55,7 +55,7 @@ export function useHomeController() {
   const [draft, setDraft] = useState("");
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
-  const [streamingText, setStreamingText] = useState("");
+  const [streamingBySession, setStreamingBySession] = useState<Record<string, string>>({});
   const [liveEvents, setLiveEvents] = useState<Record<string, ChatItem[]>>({});
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(new Set());
 
@@ -174,8 +174,15 @@ export function useHomeController() {
       thinkingAccRef,
       activeSessionRef,
       setLiveEvents,
-      appendStreamingToken: (delta) => setStreamingText((curr) => curr + delta),
-      clearStreamingText: () => setStreamingText(""),
+      rafBatch: true,
+      appendStreamingToken: () => {},
+      clearStreamingText: () => {},
+      appendSessionToken: (bucket, delta) => setStreamingBySession((curr) => ({ ...curr, [bucket]: (curr[bucket] || "") + delta })),
+      clearSessionStreamingText: (bucket) => setStreamingBySession((curr) => {
+        if (!curr[bucket]) return curr;
+        const { [bucket]: _dropped, ...rest } = curr;
+        return rest;
+      }),
       onContextItem: (bucket, item) => setActiveSession((current) => current?.id === bucket
         ? { ...current, messages: [...current.messages, item] }
         : current),
@@ -250,7 +257,6 @@ export function useHomeController() {
         const session = await api.activateHomeSession(sessionId);
         if (session) {
           setActiveSession(session);
-          setStreamingText("");
           void refreshSessionFiles(session.id);
         }
       } catch (error) {
@@ -337,10 +343,49 @@ export function useHomeController() {
     [api]
   );
 
+  const switchBranch = useCallback(
+    async (forkIndex: number, targetIndex: number) => {
+      const active = activeSessionRef.current;
+      if (!active || typeof api?.switchHomeSessionBranch !== "function") return null;
+      try {
+        const updated = await api.switchHomeSessionBranch(active.id, forkIndex, targetIndex);
+        setActiveSession(updated);
+        setSessions((curr) => sortHomeSessions(curr.map((s) => (s.id === updated.id ? updated : s))));
+        return updated;
+      } catch (err) {
+        console.error("Failed to switch home session branch", err);
+        return null;
+      }
+    },
+    [api]
+  );
+
+  const recordFeedback = useCallback(
+    async (messageIndex: number, feedback: "up" | "down" | null) => {
+      const active = activeSessionRef.current;
+      if (!active || typeof api?.recordMessageFeedback !== "function") return null;
+      try {
+        const updated = await api.recordMessageFeedback({
+          scope: "home",
+          sessionId: active.id,
+          messageIndex,
+          feedback,
+        });
+        setActiveSession((curr) => (curr && curr.id === updated.id ? { ...curr, messages: updated.messages } : curr));
+        return updated;
+      } catch (err) {
+        console.error("Failed to record feedback", err);
+        return null;
+      }
+    },
+    [api]
+  );
+
   const submit = useCallback(
     async (
       overrideText?: string,
-      modelConfig?: { providerId: string; model: string; effort?: string }
+      modelConfig?: { providerId: string; model: string; effort?: string },
+      toolMode?: import("../types.js").HomeToolMode
     ) => {
       const text = (overrideText ?? draft).trim();
       if (!text && !attachedImages.length && !attachments.length) return;
@@ -363,7 +408,11 @@ export function useHomeController() {
       setDraft("");
       setAttachedImages([]);
       setAttachments([]);
-      setStreamingText("");
+      setStreamingBySession((curr) => {
+        if (!curr[sessionId]) return curr;
+        const { [sessionId]: _dropped, ...rest } = curr;
+        return rest;
+      });
       setRunningSessionIds((curr) => new Set(curr).add(sessionId));
 
       // Optimistic auto-title (backend persists the same rule): name the chat
@@ -401,6 +450,7 @@ export function useHomeController() {
           providerId: modelConfig?.providerId,
           model: modelConfig?.model,
           effort: modelConfig?.effort,
+          toolMode: toolMode && toolMode !== "auto" ? toolMode : undefined,
         });
       } catch (error) {
         console.error("Home agent run failed", error);
@@ -435,7 +485,9 @@ export function useHomeController() {
             if (serverMessages.length < prev.messages.length) return prev;
             return fresh;
           });
-          void refreshSessionFiles(fresh.id);
+          if (activeSessionRef.current?.id === fresh.id) {
+            void refreshSessionFiles(fresh.id);
+          }
         }
         void refreshFiles();
         void refreshSessions();
@@ -448,11 +500,17 @@ export function useHomeController() {
   const stopAgent = useCallback(async () => {
     const active = activeSessionRef.current;
     if (active) {
+      setStreamingBySession((curr) => {
+        if (!curr[active.id]) return curr;
+        const { [active.id]: _dropped, ...rest } = curr;
+        return rest;
+      });
       await api.cancelHomeAgent(active.id);
     }
   }, [api]);
 
   const running = Boolean(activeSession && runningSessionIds.has(activeSession.id));
+  const streamingText = activeSession ? (streamingBySession[activeSession.id] || "") : "";
   // Stable empty identities (same pattern as useAppController's
   // EMPTY_MESSAGES/EMPTY_EVENTS): a fresh `[]` per render broke effects keyed
   // on these, re-firing them spuriously while nothing changed.
@@ -491,6 +549,8 @@ export function useHomeController() {
     deleteChat,
     truncateChat,
     forkChat,
+    switchBranch,
+    recordFeedback,
     submit,
     stopAgent,
     refreshFiles,

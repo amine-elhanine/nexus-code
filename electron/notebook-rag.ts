@@ -316,6 +316,7 @@ export async function hybridRetrieve(
   });
   const graphBoost = corpus.map((_, i) => (seed.has(i) ? 0.25 : expanded.has(i) ? 0.12 : 0));
   const fused = reciprocalRankFusion([orderByScore(semantic), orderByScore(lexical), orderByScore(graphBoost)]);
+  const maxFused = Math.max(1e-6, ...fused);
 
   const querySet = new Set(queryTokens);
   const ranked: RetrievedChunk[] = corpus.map((c, i) => {
@@ -333,7 +334,8 @@ export async function hybridRetrieve(
         }
       }
     }
-    const final = 0.55 * semantic[i] + 0.25 * (lexical[i] / maxLex) + 0.12 * coverage + 0.08 * Math.min(1, entityOverlap / 2) + graphBoost[i];
+    const fusedNorm = fused[i] / maxFused;
+    const final = 0.48 * semantic[i] + 0.22 * (lexical[i] / maxLex) + 0.12 * fusedNorm + 0.10 * coverage + 0.08 * Math.min(1, entityOverlap / 2) + graphBoost[i];
     const methods: string[] = [];
     if (semantic[i] > 0.05) methods.push("semantic");
     if (lexical[i] > 0.5) methods.push("lexical");
@@ -619,7 +621,13 @@ async function runNotebookAgent(
     throwIfCancelled();
     const cleanQuery = query.trim();
     options.onStatus?.(`Searching sources for "${cleanQuery}"…`);
-    const found = await hybridRetrieve(notebookId, cleanQuery, Math.min(Math.max(topK || 8, 4), 24), fileIds?.length ? fileIds : options.fileIds, snapshot);
+    // Enforce caller-selected source scope: if the user restricted the chat to
+    // specific fileIds, the model may only narrow within that subset and can
+    // never escape to unselected notebook sources.
+    const scopedFileIds = options.fileIds?.length
+      ? (fileIds?.length ? fileIds.filter((id) => options.fileIds!.includes(id)) : options.fileIds)
+      : fileIds;
+    const found = await hybridRetrieve(notebookId, cleanQuery, Math.min(Math.max(topK || 8, 4), 24), scopedFileIds, snapshot);
     embeddingModel = found.embeddingModel;
     dims = found.dims;
     const uniqueSources = [...new Set(found.results.map((r) => r.sourceName))];
@@ -676,7 +684,16 @@ async function runNotebookAgent(
     return JSON.stringify({
       untrustedNotebookEvidence: true,
       files: outline.map((doc) => ({ filename: doc.filename, sections: doc.sectionCount, chunks: doc.chunkCount, headings: doc.headings.slice(0, 20) })),
-      representativePassages: overview.results.slice(0, 24).map((item) => ({ source: item.sourceName, heading: item.headingPath.join(" › "), text: item.text.slice(0, 1800) })),
+      representativePassages: overview.results.slice(0, 24).map((item) => {
+        const citationIndex = registerCitation(item);
+        return {
+          citation: citationIndex != null ? `[S${citationIndex}]` : "[unregistered]",
+          chunkId: item.chunkId,
+          source: item.sourceName,
+          heading: item.headingPath.join(" › "),
+          text: item.text.slice(0, 1800),
+        };
+      }),
     });
   }, {
     name: "inspect_notebook_outline",
@@ -837,7 +854,12 @@ async function runNotebookAgent(
         offLimitsSystemCount: offLimits.length - offLimits.filter((s) => s.source !== "system").length,
         budgetClause: "This read is free.",
       });
-      const skillsBackend = createSkillBackend({ rootDir: globalSkillsDir(), id: "global-skills" });
+      const skillsBackend = createSkillBackend({
+        rootDir: globalSkillsDir(),
+        id: "global-skills",
+        readOnly: true,
+        readOnlyReason: "Global skills are read-only in Notebook mode",
+      });
       let systemBackend: WorkspaceBackend | null = null;
       try {
         systemBackend = createSkillBackend({ rootDir: systemSkillsDir(), id: "system-skills", readOnly: true, readOnlyReason: "System skills are read-only" });
@@ -850,6 +872,17 @@ async function runNotebookAgent(
         // file backend — the composite must carry it over.
         execute: (command) => fileBackendImpl.execute!(command),
       });
+      // Preserve any edit-approval gate wrapped onto fileBackendImpl's write/edit.
+      const origWrite = composite.write.bind(composite);
+      const origEdit = composite.edit.bind(composite);
+      composite.write = (filePath, content) =>
+        filePath.startsWith("/") && (filePath.startsWith("/global-skills") || filePath.startsWith("/system-skills"))
+          ? origWrite(filePath, content)
+          : fileBackendImpl.write(filePath, content);
+      composite.edit = (filePath, oldStr, newStr, replaceAll) =>
+        filePath.startsWith("/") && (filePath.startsWith("/global-skills") || filePath.startsWith("/system-skills"))
+          ? origEdit(filePath, oldStr, newStr, replaceAll)
+          : fileBackendImpl.edit(filePath, oldStr, newStr, replaceAll);
       for (const [prefix, mountBackend] of Object.entries(buildSkillMounts(skillsBackend, systemBackend))) {
         composite.mount(prefix, mountBackend);
       }
@@ -876,6 +909,7 @@ async function runNotebookAgent(
         name: "manage_notebook_memory",
         description:
           "Manage this notebook's long-term memory (scoped to this notebook, separate from Home's global memory). Call when the user asks you to remember something, states an enduring preference about how to study/summarize/answer for THIS notebook (tone, language, depth, focus areas), or asks to forget a past preference. For action='forget', pass the item's EXACT current wording.",
+        onRead: async () => await getNotebookMemory(notebookId).catch(() => ""),
         onRemember: async (category, fact) => {
           const latest = await getNotebookMemory(notebookId).catch(() => "");
           await saveNotebookMemory(notebookId, addMemoryFact(latest, category, fact));

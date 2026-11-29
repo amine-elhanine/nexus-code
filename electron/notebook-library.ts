@@ -366,7 +366,13 @@ export async function saveVectors(root: string, partition: VectorPartition): Pro
     await sqliteStore.saveVectorsSqlite(root, partition);
   } else {
     partition.updatedAt = new Date().toISOString();
-    await writeJson(file, partition);
+    // Convert Float64Array values to plain number[] before JSON.stringify so
+    // JSON fallback persistence never serializes typed arrays as `{ "0": ... }`.
+    const plainVectors: Record<string, number[]> = {};
+    for (const [id, vec] of Object.entries(partition.vectors || {})) {
+      plainVectors[id] = Array.isArray(vec) ? vec : Array.from(vec as Float64Array);
+    }
+    await writeJson(file, { ...partition, vectors: plainVectors });
   }
   lruInsert(vectorCache, file, partition);
 }

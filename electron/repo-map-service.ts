@@ -1,6 +1,7 @@
-import { promises as fs } from "node:fs";
+import { promises as fs, watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { parseSymbolsFromCode } from "./code-tools.js";
+import { ensureSymbolParsersReady } from "./symbol-parser.js";
 
 // Aider-style repo map: a cheap symbol outline of the project injected into
 // every code run so the model orients without reading files first. No
@@ -155,11 +156,119 @@ function extractLocalImports(content: string, relPath: string): string[] {
   return [];
 }
 
+// Returns weighted PageRank centrality over a directed local import graph.
+// Hubs imported by many modules receive >1.0 centrality, while leaves sit <1.0.
+export function computeImportPageRank(
+  graph: Record<string, string[]>,
+  damping = 0.85,
+  iterations = 15
+): Record<string, number> {
+  const nodes = Object.keys(graph);
+  const n = nodes.length;
+  if (n === 0) return {};
+
+  let scores: Record<string, number> = {};
+  for (const node of nodes) scores[node] = 1 / n;
+
+  for (let iter = 0; iter < iterations; iter++) {
+    const next: Record<string, number> = {};
+    let danglingSum = 0;
+    for (const node of nodes) {
+      next[node] = (1 - damping) / n;
+      const out = graph[node] || [];
+      if (out.length === 0) danglingSum += scores[node];
+    }
+    const danglingShare = (damping * danglingSum) / n;
+    for (const node of nodes) next[node] += danglingShare;
+
+    for (const from of nodes) {
+      const targets = (graph[from] || []).filter((t) => t !== from && t in next);
+      if (!targets.length) continue;
+      const share = (damping * scores[from]) / targets.length;
+      for (const to of targets) {
+        next[to] += share;
+      }
+    }
+    scores = next;
+  }
+
+  // Normalize so the average score across nodes is 1.0
+  const total = Object.values(scores).reduce((acc, v) => acc + v, 0);
+  if (total > 0) {
+    const scale = n / total;
+    for (const node of nodes) scores[node] = Number((scores[node] * scale).toFixed(4));
+  }
+  return scores;
+}
+
+function resolveRelativeImportTarget(from: string, imported: string, files: Set<string>): string | null {
+  if (!imported.startsWith(".")) return null;
+  const normalizedFrom = from.replace(/\\/g, "/");
+  const stripped = imported.replace(/\.(?:js|jsx|mjs|cjs)$/i, "");
+  const base = path.posix.normalize(path.posix.join(path.posix.dirname(normalizedFrom), stripped));
+  const rawBase = path.posix.normalize(path.posix.join(path.posix.dirname(normalizedFrom), imported));
+  const candidates = [
+    rawBase,
+    base,
+    ...[".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs"].map((ext) => `${base}${ext}`),
+    ...["index.ts", "index.tsx", "index.js", "index.jsx"].map((name) => `${base}/${name}`),
+  ];
+  return candidates.find((c) => files.has(c)) || null;
+}
+
+const memFileCache = new Map<string, MapCache>();
+const activeWatchers = new Map<string, FSWatcher>();
+
+export function invalidateRepoMapMemoryCache(projectRoot?: string): void {
+  if (projectRoot) {
+    memFileCache.delete(path.resolve(projectRoot));
+  } else {
+    memFileCache.clear();
+  }
+}
+
+export function watchRepoMapRoot(projectRoot: string): void {
+  const root = path.resolve(projectRoot);
+  if (activeWatchers.has(root)) return;
+  try {
+    if (activeWatchers.size >= 4) {
+      const oldestKey = activeWatchers.keys().next().value;
+      if (oldestKey) {
+        try { activeWatchers.get(oldestKey)?.close(); } catch { /* ignore */ }
+        activeWatchers.delete(oldestKey);
+      }
+    }
+    const watcher = watch(root, { persistent: false }, (_eventType, filename) => {
+      const f = String(filename || "").replace(/\\/g, "/");
+      if (f.startsWith(".nexus/") || f === ".nexus" || f.startsWith(".git/")) return;
+      memFileCache.delete(root);
+    });
+    watcher.unref?.();
+    activeWatchers.set(root, watcher);
+  } catch {
+    // Watching is an optimization; ignore platforms/paths where watch fails.
+  }
+}
+
+export function closeRepoMapWatchers(projectRoot?: string): void {
+  if (projectRoot) {
+    const key = path.resolve(projectRoot);
+    try { activeWatchers.get(key)?.close(); } catch { /* ignore */ }
+    activeWatchers.delete(key);
+    return;
+  }
+  for (const watcher of activeWatchers.values()) {
+    try { watcher.close(); } catch { /* ignore */ }
+  }
+  activeWatchers.clear();
+}
+
 // Returns the markdown section ("" when the project has nothing mappable).
-// Incremental: per-file mtime+size cache under .nexus/ — unchanged files are
-// never re-read or re-parsed.
+// Incremental: per-file mtime+size cache under .nexus/ + Tree-sitter AST
+// warmup + import-graph PageRank centrality.
 export async function getRepoMapSection(projectRoot: string, task = ""): Promise<string> {
   const root = path.resolve(projectRoot);
+  await ensureSymbolParsersReady().catch(() => false);
   let relPaths: string[];
   try {
     relPaths = await walkMapFiles(root);
@@ -168,7 +277,7 @@ export async function getRepoMapSection(projectRoot: string, task = ""): Promise
   }
   if (!relPaths.length) return "";
 
-  const cache = await loadMapCache(root);
+  const cache = memFileCache.get(root) ?? (await loadMapCache(root));
   const nextFiles: Record<string, MapCacheEntry> = {};
   const sections: string[] = [];
   const terms = taskTerms(task);
@@ -214,6 +323,20 @@ export async function getRepoMapSection(projectRoot: string, task = ""): Promise
     ranked.score = relevanceScore(rel, entry, terms);
   }
 
+  // Import-graph PageRank centrality boost: architectural hubs rise above leaves.
+  const fileSet = new Set(Object.keys(nextFiles));
+  const depGraph: Record<string, string[]> = {};
+  for (const [rel, entry] of Object.entries(nextFiles)) {
+    depGraph[rel] = (entry.imports || [])
+      .map((imp) => resolveRelativeImportTarget(rel, imp, fileSet))
+      .filter((t): t is string => Boolean(t));
+  }
+  const pageRank = computeImportPageRank(depGraph);
+  for (const ranked of rankedPaths) {
+    if (!ranked.entry) continue;
+    ranked.score += Math.min(18, (pageRank[ranked.rel] || 0) * 4);
+  }
+
   rankedPaths.sort((a, b) => b.score - a.score || a.index - b.index);
   for (const ranked of rankedPaths) {
     const entry = ranked.entry;
@@ -226,9 +349,10 @@ export async function getRepoMapSection(projectRoot: string, task = ""): Promise
     used += block.length;
   }
 
-  // Await the cache write so callers can rely on the cache existing when the
-  // map promise resolves (and so a follow-up run does not race the first one).
-  await saveMapCache(root, { version: MAP_CACHE_VERSION, files: nextFiles });
+  // Update both in-memory memo and disk cache.
+  const nextCache: MapCache = { version: MAP_CACHE_VERSION, files: nextFiles };
+  memFileCache.set(root, nextCache);
+  await saveMapCache(root, nextCache);
 
   if (!sections.length) return "";
   return (

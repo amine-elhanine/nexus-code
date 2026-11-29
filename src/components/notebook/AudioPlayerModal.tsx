@@ -479,7 +479,7 @@ function NativeAudioPlayer({
 
   const jumpToTurn = (idx: number) => {
     const el = audioRef.current;
-    if (!el || !timestamps[idx]) return;
+    if (!el || timestamps[idx] == null) return;
     el.currentTime = timestamps[idx] / 1000;
     void el.play().catch(() => undefined);
   };
@@ -506,6 +506,7 @@ function NativeAudioPlayer({
     if (!question || !turn) return;
     setFollowUpQuery("");
     onAskFollowUp?.(`Regarding what ${turn.speaker} said ("${turn.text.slice(0, 140)}…"): ${question}`);
+    onClose();
   };
 
   const progressPercent = durationMs > 0 ? Math.min(100, Math.round((currentTimeMs / durationMs) * 100)) : 0;

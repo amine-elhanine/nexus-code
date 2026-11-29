@@ -135,7 +135,14 @@ function inline(escaped: string) {
   text = text.replace(/(^|[\s(>])_([^_\n]+)_/g, "$1<em>$2</em>");
   text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_match, alt: string, src: string) => {
     const cleanSrc = src.trim();
-    if (/^javascript:/i.test(cleanSrc)) return "";
+    const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(cleanSrc);
+    const allowedScheme =
+      /^https?:\/\//i.test(cleanSrc) ||
+      /^nexus-attachment:\/\//i.test(cleanSrc) ||
+      /^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(cleanSrc) ||
+      (!hasScheme && !cleanSrc.startsWith("//"));
+    // Reject file://, javascript:, data:text/html, data:image/svg+xml, protocol-relative URLs, etc.
+    if (!allowedScheme) return "";
     return `<img src="${cleanSrc}" alt="${alt}" class="md-image" loading="lazy" />`;
   });
   text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
@@ -261,8 +268,13 @@ export function renderMarkdown(source: string): string {
     index++;
   }
   flushParagraph();
-  return html.join("\n").replace(/\u0000M(\d+)\u0000/g, (_match, index: string) => {
-    const item = protectedMath.math[Number(index)];
+  // Expand math placeholders ONLY in text segments outside HTML tags so a
+  // math placeholder inside an href="..." or src="..." attribute can never
+  // inject unescaped KaTeX markup into an attribute context.
+  const rendered = html.join("\n");
+  return rendered.replace(/(<[^>]*>)|\u0000M(\d+)\u0000/g, (full, tag: string | undefined, idx: string | undefined) => {
+    if (tag !== undefined) return tag.replace(/\u0000M(\d+)\u0000/g, "");
+    const item = protectedMath.math[Number(idx)];
     return item ? mathHtml(item.expression, item.display) : "";
   });
 }

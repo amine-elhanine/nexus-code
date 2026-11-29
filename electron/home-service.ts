@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { writeFileAtomic, withFileLock } from "./atomic-write.js";
 import { safePath } from "./project-tools.js";
 import { snapshotArtifactVersion } from "./home-artifact-service.js";
+import { getBlockedStatePathReason } from "./state-guard.js";
 import { SCRATCH_SCRIPT_PATTERN } from "./agent/home-files.js";
 
 const electronRequire = createRequire(import.meta.url);
@@ -90,7 +91,7 @@ export async function listHomeFiles(): Promise<HomeFileEntry[]> {
   }
   await walk(root);
   entries.sort((a, b) => (a.modified < b.modified ? 1 : -1));
-  return entries.slice(0, 200);
+  return entries.slice(0, 1000);
 }
 
 const MANIFEST_REL_PATH = path.join(".nexus", "home-manifest.json");
@@ -141,14 +142,17 @@ export async function recordHomeFilesOwnedBySession(sessionId: string, relativeP
 
 export async function recordHomeRunFiles(sessionId: string, runStartMs: number, responseText = ""): Promise<string[]> {
   if (!sessionId) return [];
-  const all = await listHomeFiles();
+  const [all, existingManifest] = await Promise.all([listHomeFiles(), loadHomeManifest()]);
   const TOLERANCE_MS = 10_000;
   const created: string[] = [];
   for (const f of all) {
     const mtime = new Date(f.modified).getTime();
     const isRecent = !Number.isNaN(mtime) && mtime >= runStartMs - TOLERANCE_MS;
     const isMentioned = responseText ? (responseText.includes(f.name) || responseText.includes(f.path)) : false;
-    if (isRecent || isMentioned) {
+    const owner = existingManifest[f.path]?.sessionId || existingManifest[f.name]?.sessionId;
+    // Never steal an existing file owned by another session (or predating this
+    // run) simply because the assistant mentioned its name in prose.
+    if (isRecent || (isMentioned && !owner && !Number.isNaN(mtime) && mtime >= runStartMs - 60_000)) {
       created.push(f.path);
     }
   }
@@ -429,5 +433,40 @@ export async function readHomeFile(relativePath: string): Promise<HomeFileConten
     path: relativePath,
     size: stat.size,
     base64: buffer.toString("base64"),
+  };
+}
+
+const BINARY_ARTIFACT_EXTS = new Set([
+  ".pdf", ".docx", ".doc", ".pptx", ".ppsx", ".xlsx", ".xls",
+  ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico",
+  ".zip", ".tar", ".gz", ".7z", ".mp3", ".wav", ".mp4", ".webm",
+]);
+
+/** Co-editor write helper for Canvas: writes UTF-8 text atomically and records a version snapshot. */
+export async function writeHomeFile(
+  relativePath: string,
+  content: string,
+  sessionId?: string
+): Promise<{ path: string; size: number; updatedAt: string }> {
+  const cleanRel = String(relativePath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!cleanRel) throw new Error("Relative file path is required.");
+  const ext = path.extname(cleanRel).toLowerCase();
+  if (BINARY_ARTIFACT_EXTS.has(ext)) {
+    throw new Error(`Cannot overwrite binary container file (${ext}) with plain text.`);
+  }
+  const root = await ensureHomeDir();
+  const blocked = getBlockedStatePathReason(cleanRel, root);
+  if (blocked) throw new Error(blocked);
+  const target = await safePath(root, cleanRel);
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await writeFileAtomic(target, content);
+  if (sessionId) {
+    await recordHomeFilesOwnedBySession(sessionId, [cleanRel]).catch(() => {});
+  }
+  await snapshotArtifactVersion(root, cleanRel).catch(() => null);
+  return {
+    path: cleanRel,
+    size: Buffer.byteLength(content, "utf8"),
+    updatedAt: new Date().toISOString(),
   };
 }

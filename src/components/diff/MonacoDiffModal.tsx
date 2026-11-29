@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { DiffEditor } from "@monaco-editor/react";
 import { GitBranch, X, Columns, Rows, RotateCcw, Check, WrapText, Map, FileCode } from "lucide-react";
 import "../../utils/monaco-setup.js";
+import { getStoredThemeId, isThemeLight } from "../../state/theme.js";
 
 interface MonacoDiffModalProps {
   fileName: string;
@@ -50,6 +51,7 @@ function parseOriginalAndModified(patch: string, currentContent: string): { orig
   if (!patch) return { original: currentContent, modified: currentContent };
 
   const lines = patch.split("\n");
+  const isNewFile = lines.some((l) => l.startsWith("--- /dev/null"));
   const origLines: string[] = [];
   const modLines: string[] = [];
 
@@ -65,7 +67,7 @@ function parseOriginalAndModified(patch: string, currentContent: string): { orig
     }
   }
 
-  const original = origLines.length ? origLines.join("\n") : currentContent;
+  const original = isNewFile ? "" : origLines.length ? origLines.join("\n") : currentContent;
   const modified = modLines.length ? modLines.join("\n") : currentContent;
 
   return { original, modified };
@@ -85,6 +87,16 @@ export const MonacoDiffModal: React.FC<MonacoDiffModalProps> = ({
   const [originalCode, setOriginalCode] = useState("");
   const [modifiedCode, setModifiedCode] = useState("");
   const [loading, setLoading] = useState(true);
+  const [isLight, setIsLight] = useState(() => isThemeLight(getStoredThemeId()));
+
+  useEffect(() => {
+    const onThemeChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ isLight?: boolean }>).detail;
+      setIsLight(typeof detail?.isLight === "boolean" ? detail.isLight : isThemeLight(getStoredThemeId()));
+    };
+    window.addEventListener("nexus-theme-change", onThemeChange);
+    return () => window.removeEventListener("nexus-theme-change", onThemeChange);
+  }, []);
 
   const language = detectLanguage(filePath);
 
@@ -95,10 +107,10 @@ export const MonacoDiffModal: React.FC<MonacoDiffModalProps> = ({
         const api = window.nexus;
         const [fileData, headContent] = await Promise.all([
           api.readFile(filePath).catch(() => ({ content: "" })),
-          api.readHead ? api.readHead(filePath).catch(() => "") : Promise.resolve(""),
+          api.readHead ? api.readHead(filePath).catch(() => null) : Promise.resolve(null),
         ]);
         if (active) {
-          if (headContent) {
+          if (typeof headContent === "string") {
             setOriginalCode(headContent);
             setModifiedCode(fileData.content || "");
           } else {
@@ -192,7 +204,7 @@ export const MonacoDiffModal: React.FC<MonacoDiffModalProps> = ({
               original={originalCode}
               modified={modifiedCode}
               language={language}
-              theme="vs-dark"
+              theme={isLight ? "vs" : "vs-dark"}
               options={{
                 renderSideBySide,
                 wordWrap,

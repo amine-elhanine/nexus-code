@@ -29,6 +29,7 @@ import {
 } from "./notebook-documents.js";
 import { validateHomeArtifact } from "./home-artifact-service.js";
 import { inspectDeliverable } from "./deliverable-inspect.js";
+import { safePath } from "./path-guard.js";
 import type { ArtifactItem } from "./artifacts-service.js";
 
 export type DeliverableFormat = "docx" | "pptx" | "xlsx" | "pdf" | "tex" | "md" | "csv" | "txt";
@@ -46,14 +47,20 @@ const FORMAT_EXTENSION: Record<DeliverableFormat, string> = {
 
 const MARKDOWN_CONTRACT = `Content contract (plain Markdown — this is ALL you write, the file is rendered for you):
 - Documents / Reports / Courses / Guides (docx/pdf):
-  * "# Title" for the main title.
+  * "# Title" followed by an optional 1-sentence subtitle paragraph renders as a designed hero header.
   * Use "## Module / Chapter / Section" and "### Subtopic" for hierarchy.
-  * Write full, comprehensive, educational content — never shallow outlines or truncated stubs. If asked for a course, tutorial, guide, or book, write complete modules with in-depth explanations and working code examples.
-  * Fenced code blocks (\`\`\`python ... \`\`\`) render as highlighted code cards with Consolas font and preserved indentation.
-  * Tables ("| col | col |" with separator rows) render as native styled tables.
-  * Callouts ("> Note: text" or "> Tip: text") render as styled callout cards.
-  * Bold (**text**), italics (*text*), and inline code (\`code\`) render cleanly throughout.
-- Presentations (pptx): "# Deck title"; one "## Slide title" per slide with 2-6 "- " bullets, descriptive paragraphs, or Markdown tables; "> Note: text" becomes a highlighted callout card; fenced code blocks render as syntax cards; standalone image lines "![alt](https://...)" or "![alt](local.png)" embed pictures. Bullets formatted "Lead — explanation" render the lead bold. The first slide is an automatic designed cover; up to 30 slides.
+  * Write full, comprehensive, educational content — never shallow outlines or truncated stubs. Include worked examples, exercises, and comparison tables for courses or technical guides.
+  * KPI metric strips: 2-4 consecutive "> KPI: Label | Value | Context" lines render as a horizontal executive metric card row.
+  * Semantic callouts: "> Key Takeaway: ...", "> Tip: ...", "> Warning: ...", "> Note: ...", "> Learning Objectives: ..." render as color-coded callout cards.
+  * Tables ("| col | col |" with separator rows), numbered steps ("1. ..."), fenced code blocks (\`\`\`python ... \`\`\`), and embedded charts/images ("![Caption](chart.svg)" in PDF or "![Caption](image.png)" in PDF/DOCX) render natively.
+  * Bold (**text**), italics (*text*), inline code (\`code\`), and Markdown links ([Name](https://...)) render cleanly throughout.
+- Presentations (pptx): "# Deck title" + optional subtitle; one "## Slide title" per slide. Vary slide archetypes:
+  * Section divider slides: "## Section: <Name>" with an optional subtitle line.
+  * KPI metric strips: 2-4 "> KPI: Label | Value | Context" lines render as metric cards above the slide body.
+  * Process / timeline steps: 3-5 numbered steps ("1. Step — detail") render as a connected horizontal process flow.
+  * Standard content, comparison tables, fenced code cards, callout cards ("> Note: text"), and images ("![alt](https://...)" or "![alt](local.png)").
+  * Speaker notes: "> Notes: talking points" attaches cleanly to PowerPoint presenter notes instead of crowding the slide.
+  * Keep bullets <=18 words ("Lead — explanation" format renders lead bold). Up to 30 slides.
 - Spreadsheets (xlsx): one "## Sheet name" heading per worksheet, each containing ONE Markdown table ("| col | col |" rows, first row = headers). 4+ data rows per sheet. Use currency ($1,200), percentages (15.5%), or formulas (=SUM(B2:B10)) as needed. Total/Summary rows are automatically highlighted.
 - tex/csv/md/txt: content is written to the file verbatim (for csv use comma-separated rows with a header row).`;
 
@@ -115,54 +122,61 @@ function parseNumericCell(raw: string): { v: number; z?: string } | null {
 }
 
 async function renderXlsxSheets(sheets: Array<{ name: string; rows: string[][] }>): Promise<Buffer> {
-  const XLSX = (await import("xlsx")).default ?? (await import("xlsx"));
-  const workbook = XLSX.utils.book_new();
+  const mod = await import("exceljs");
+  const ExcelJS = ((mod as unknown as { default?: any }).default ?? mod) as {
+    Workbook: new () => {
+      addWorksheet: (name: string) => any;
+      xlsx: { writeBuffer: () => Promise<ArrayBuffer | Buffer> };
+    };
+  };
+  const workbook = new ExcelJS.Workbook();
   const theme = pickDocumentTheme(sheets[0]?.name || "");
-  for (const sheet of sheets) {
-    const worksheet = XLSX.utils.aoa_to_sheet(sheet.rows.map((row) =>
-      row.map((cell) => {
-        const trimmed = String(cell ?? "").trim();
-        if (trimmed.startsWith("=")) return { f: trimmed.slice(1) }; // native formula
-        const numeric = parseNumericCell(trimmed);
-        return numeric ? numeric : trimmed;
-      })
-    ));
-    // Styled header row.
-    const range = XLSX.utils.decode_range(worksheet["!ref"] || "A1");
-    for (let col = range.s.c; col <= range.e.c; col++) {
-      const addr = XLSX.utils.encode_cell({ r: range.s.r, c: col });
-      if (!worksheet[addr]) continue;
-      worksheet[addr].s = { font: { bold: true, color: { rgb: "FFFFFF" } }, fill: { fgColor: { rgb: theme.ink } } };
-    }
-    // Highlight Total / Summary rows in bold
-    for (let row = range.s.r + 1; row <= range.e.r; row++) {
-      const firstCellAddr = XLSX.utils.encode_cell({ r: row, c: range.s.c });
-      const firstVal = String(worksheet[firstCellAddr]?.v || "").trim().toLowerCase();
-      if (/^(total|summary|average|subtotal|grand total)/.test(firstVal)) {
-        for (let col = range.s.c; col <= range.e.c; col++) {
-          const addr = XLSX.utils.encode_cell({ r: row, c: col });
-          if (!worksheet[addr]) continue;
-          worksheet[addr].s = { ...(worksheet[addr].s || {}), font: { bold: true } };
+  for (let sIdx = 0; sIdx < sheets.length; sIdx++) {
+    const sheet = sheets[sIdx];
+    const ws = workbook.addWorksheet(sheet.name.slice(0, 31) || `Sheet${sIdx + 1}`);
+    ws.views = [{ state: "frozen", ySplit: 1 }];
+    const colWidths: number[] = [];
+
+    for (let rIdx = 0; rIdx < sheet.rows.length; rIdx++) {
+      const rowData = sheet.rows[rIdx];
+      const isHeader = rIdx === 0;
+      const firstVal = String(rowData[0] ?? "").trim().toLowerCase();
+      const isTotal = !isHeader && /^(total|summary|average|subtotal|grand total)/.test(firstVal);
+      const excelRow = ws.getRow(rIdx + 1);
+
+      for (let cIdx = 0; cIdx < rowData.length; cIdx++) {
+        const trimmed = String(rowData[cIdx] ?? "").trim();
+        const cell = excelRow.getCell(cIdx + 1);
+        let displayLen = trimmed.length;
+        if (trimmed.startsWith("=")) {
+          cell.value = { formula: trimmed.slice(1) };
+        } else {
+          const numeric = parseNumericCell(trimmed);
+          if (numeric) {
+            cell.value = numeric.v;
+            if (numeric.z) cell.numFmt = numeric.z;
+            displayLen = String(numeric.v).length + 2;
+          } else {
+            cell.value = trimmed;
+          }
+        }
+        colWidths[cIdx] = Math.max(colWidths[cIdx] || 8, Math.min(displayLen + 3, 50));
+        if (isHeader) {
+          cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
+          cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: `FF${theme.ink.replace(/^#/, "")}` } };
+        } else if (isTotal) {
+          cell.font = { bold: true };
+          cell.border = { top: { style: "thin", color: { argb: "FFCBD5E1" } } };
         }
       }
     }
-    // Auto-fit column widths from header and cell content lengths.
-    if (!worksheet["!cols"]) worksheet["!cols"] = [];
-    for (let col = range.s.c; col <= range.e.c; col++) {
-      let maxLen = 8;
-      for (let row = range.s.r; row <= range.e.r; row++) {
-        const addr = XLSX.utils.encode_cell({ r: row, c: col });
-        const cell = worksheet[addr];
-        const len = String(cell?.v ?? cell?.f ?? "").length;
-        if (len > maxLen) maxLen = len;
-      }
-      worksheet["!cols"][col] = { wch: Math.min(maxLen + 3, 50) };
+
+    for (let cIdx = 0; cIdx < colWidths.length; cIdx++) {
+      ws.getColumn(cIdx + 1).width = colWidths[cIdx] || 10;
     }
-    worksheet["!freeze"] = { xSplit: 0, ySplit: 1 };
-    XLSX.utils.book_append_sheet(workbook, worksheet, sheet.name.slice(0, 31) || `Sheet${sheets.length}`);
   }
-  const out = XLSX.write(workbook, { type: "buffer", bookType: "xlsx", cellStyles: true });
-  return Buffer.isBuffer(out) ? out : Buffer.from(out as unknown as Uint8Array);
+  const out = await workbook.xlsx.writeBuffer();
+  return Buffer.isBuffer(out) ? out : Buffer.from(out as unknown as ArrayBuffer);
 }
 
 /** Resolves ![alt](local-file) references from the workspace into data URIs. */
@@ -174,16 +188,29 @@ async function resolveWorkspaceImages(content: string, projectRoot: string): Pro
   for (const match of matches) {
     const alt = match[1];
     const localPath = match[2];
-    const safeName = path.basename(localPath.replace(/\\/g, "/"));
-    const abs = path.join(projectRoot, safeName);
+    const relPath = localPath.replace(/\\/g, "/").replace(/^\/+/, "");
+    let abs: string;
+    try {
+      abs = await safePath(projectRoot, relPath);
+    } catch {
+      continue;
+    }
     try {
       const stat = await fsPromises.stat(abs);
       if (!stat.isFile() || stat.size > 10 * 1024 * 1024) continue;
-      const ext = path.extname(safeName).toLowerCase();
-      const mime = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" }[ext];
+      const ext = path.extname(abs).toLowerCase();
+      const mime = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".gif": "image/gif",
+        ".webp": "image/webp",
+        ".svg": "image/svg+xml",
+      }[ext];
       if (!mime) continue;
       const bytes = await fsPromises.readFile(abs);
-      resolved = resolved.replace(match[0], `![${alt}](data:${mime};base64,${bytes.toString("base64")})`);
+      const replacement = `![${alt}](data:${mime};base64,${bytes.toString("base64")})`;
+      resolved = resolved.replace(match[0], () => replacement);
     } catch { /* file not found — leave the reference as-is */ }
   }
   return resolved;

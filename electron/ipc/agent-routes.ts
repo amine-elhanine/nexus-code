@@ -6,9 +6,13 @@
 import { ipcMain } from "electron";
 import path from "node:path";
 import {
-  appendSessionMessages, getProject, getSession, listProviders, updateProjectMemory, updateProjectFacts, updateSession,
-  getAppSettings, type AppSettings, truncateSessionFromMessage, forkSessionAtMessage,
+  appendSessionMessages, appendHomeSessionMessages, getProject, getSession, listProviders, updateProjectMemory, updateProjectFacts, updateSession,
+  getAppSettings, type AppSettings, truncateSessionFromMessage, forkSessionAtMessage, switchSessionBranch, setSessionMessageFeedback,
 } from "../store.js";
+import { ensureHomeDir } from "../home-service.js";
+import { recordUserFeedback } from "../agent/run-telemetry.js";
+import { recordLessonOutcome } from "../agent/self-improvement.js";
+import { enqueueSteeringMessage, clearSteeringQueue } from "../agent/steering-queue.js";
 import {
   runProjectAgent, RunCancelledError, isContinueRequest, getLastRunCheckpoint, loadLastRunCheckpoint,
   summarizeCompletedSteps, appendEntryLog, PROJECT_MEMORY_RUN_LOG_CAP, SESSION_MEMORY_ENTRY_CAP, SESSION_MEMORY_CHAR_CAP,
@@ -17,13 +21,13 @@ import {
 import { getAgentBackend, beginCommandRun, cancelCommandRun, endCommandRun, isCommandRunCancelled } from "../command-service.js";
 import { createWorkspaceCheckpoint, getWorkspaceDiffFiles } from "../diff-service.js";
 import { commitSessionWork, getHeadCommit } from "../repo-service.js";
-import { isGitRepo, getSessionWorktree } from "../worktree-service.js";
+import { isGitRepo, getSessionWorktree, createSessionWorktree } from "../worktree-service.js";
 import { agentBrowserService } from "../browser-service.js";
 import { isProjectRunRequest } from "../task-routing.js";
 import { cancelCommandApprovals } from "../approval-service.js";
 import { pushCheckpoint } from "../checkpoint-stack.js";
 import { isLikelyDevServerCommand, extractLocalDevServerUrl, waitForLocalServer } from "../project-preview.js";
-import { assertPayload, AgentRunSchema, AgentCancelSchema } from "./schemas.js";
+import { assertPayload, AgentRunSchema, AgentCancelSchema, AgentSteerSchema } from "./schemas.js";
 import { buildResumeNote, collectResumeContext } from "../resume-note.js";
 import { acquireRunSlot, releaseRunSlot } from "./run-guard.js";
 import { messagesToHistory, resolveModelImages, processRunAttachments, seedPreviousContextTokens, createRunTranscript, withRunSlot, collectRunResume, handleRunInterruption, persistRunSuccess, type RunLaneIo } from "./run-lane.js";
@@ -40,16 +44,19 @@ type RunTranscript = {
 };
 
 export function registerAgentRoutes(ctx: MainIpcContext): void {
-  ipcMain.handle("agent:run", async (_event, payload: { request: string; images?: string[]; attachments?: Array<{ url: string; name: string; mimeType: string; size: number }>; providerId?: string; model?: string; effort?: string; contextWindow?: number; maxOutput?: number; mode?: string; sessionId?: string; projectId?: string }) => {
+  ipcMain.handle("agent:run", async (_event, payload: { request: string; images?: string[]; attachments?: Array<{ url: string; name: string; mimeType: string; size: number }>; providerId?: string; model?: string; effort?: string; contextWindow?: number; maxOutput?: number; mode?: string; sessionId?: string; projectId?: string; useWorktree?: boolean }) => {
     // Trust boundary: the renderer is untrusted — reject malformed/oversized
     // payloads before any store or service sees them (validate-and-throw; the
     // original payload is still what gets forwarded on success).
     assertPayload(AgentRunSchema, payload, "agent:run");
-    const root = ctx.requireRoot();
     const sessionId = payload.sessionId || ctx.active().sessionId;
     const projectId = payload.projectId || ctx.active().projectId;
     if (!projectId || !sessionId) throw new Error("Create a session first.");
-    ctx.setActive({ sessionId, projectId });
+    const project = await getProject(projectId);
+    const root = project?.root || ctx.requireRoot();
+    if (!ctx.active().sessionId || ctx.active().sessionId === sessionId) {
+      ctx.setActive({ sessionId, projectId, projectRoot: root });
+    }
     // Slot lifecycle handled by withRunSlot (shared with home:run).
     return await withRunSlot({ ctx, sessionId }, async () => {
     const transcript: RunTranscript = { items: [] };
@@ -57,7 +64,6 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
     // the UI shows the last reached stage instead of a mystery spinner.
     ctx.emitFor(sessionId, { type: "status", text: "Opening session…" });
     {
-      const project = await getProject(projectId);
       const session = await getSession(projectId, sessionId);
       if (!project || !session) throw new Error("Active project/session not found.");
 
@@ -91,11 +97,19 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
       const priorMessages = [...session.messages];
       await appendSessionMessages(projectId, sessionId, [{ role: "user", text: payload.request, images: payload.images, attachments: payload.attachments, createdAt: new Date().toISOString() }]);
 
-      // Check if session has an explicit active worktree
+      // Check if session has an explicit or auto-isolated active worktree
       let executionRoot = root;
       if (await isGitRepo(root)) {
         try {
-          const wt = await getSessionWorktree(root, sessionId);
+          let wt = await getSessionWorktree(root, sessionId);
+          const hasConcurrentSiblingRun = (project.sessions || []).some(
+            (s) => s.id !== sessionId && ctx.activeRunSessions.has(s.id)
+          );
+          if (!wt && (payload.useWorktree === true || (payload.useWorktree !== false && hasConcurrentSiblingRun && mode !== "plan" && mode !== "ask"))) {
+            const created = await createSessionWorktree(root, sessionId);
+            wt = { worktreePath: created.worktreePath, branch: created.branch };
+            ctx.emitFor(sessionId, { type: "status", text: `Running in isolated Git worktree branch (${created.branch})…` });
+          }
           if (wt) executionRoot = wt.worktreePath;
         } catch {
           executionRoot = root;
@@ -127,7 +141,7 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
         ctx.emitFor(sessionId, { type: "status", text: "FULL ACCESS mode: commands run without approval prompts — only the destructive guardrails stay enforced." });
       }
       ctx.emitFor(sessionId, { type: "status", text: "Preparing workspace…" });
-      const editPolicy = mode !== "full" && (await getAppSettings().catch(() => ({}) as AppSettings)).editPolicy === "ask" ? "ask" : "auto";
+      const editPolicy = mode !== "full" && (mode === "ask" || (await getAppSettings().catch(() => ({}) as AppSettings)).editPolicy === "ask") ? "ask" : "auto";
       const shouldAutoOpenPreview = mode !== "plan" && isProjectRunRequest(payload.request);
       let previewOpeningStarted = false;
       let recentCommandOutput = "";
@@ -236,11 +250,8 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
         return await handleRunInterruption(laneIo, error);
       }
 
-      // Shared success tail: flush thinking + persist transcript + final row.
-      const responseText = await persistRunSuccess(laneIo, result);
-      // Worktree-scoped auto-commit: isolated session branches get a durable
-      // per-task commit (undo resets it); the user's main branch is never
-      // auto-committed. Best-effort — a commit failure never fails the run.
+      // Worktree-scoped auto-commit before persisting transcript so the commit
+      // event is captured cleanly on disk as part of the session transcript.
       if (mode !== "plan") {
         try {
           const wt = await getSessionWorktree(root, sessionId).catch(() => null);
@@ -258,6 +269,8 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
           }
         } catch { /* best effort */ }
       }
+      // Shared success tail: flush thinking + persist transcript + final row.
+      const responseText = await persistRunSuccess(laneIo, result);
       // Multi-level Undo: push (never clear) so each click steps one run back.
       await pushCheckpoint(projectId, sessionId, executionRoot, checkpointId);
       // Memories are rolling windows of WHOLE entries, not append-only logs:
@@ -287,7 +300,33 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
     assertPayload(AgentCancelSchema, [sessionId], "agent:cancel");
     cancelCommandRun(sessionId);
     cancelCommandApprovals(sessionId);
+    if (sessionId) clearSteeringQueue(sessionId);
     return true;
+  });
+
+  ipcMain.handle("agent:steer", async (_event, payload: {
+    sessionId: string;
+    projectId?: string;
+    scope?: "code" | "home";
+    message: string;
+  }) => {
+    assertPayload(AgentSteerSchema, payload, "agent:steer");
+    const msgText = payload.message.trim();
+    const userItem = { role: "user" as const, text: msgText, createdAt: new Date().toISOString() };
+    if (payload.scope === "home") {
+      await appendHomeSessionMessages(payload.sessionId, [userItem]).catch(() => {});
+    } else if (payload.projectId) {
+      await appendSessionMessages(payload.projectId, payload.sessionId, [userItem]).catch(() => {});
+    }
+    if (ctx.activeRunSessions.has(payload.sessionId)) {
+      const queueLength = enqueueSteeringMessage(payload.sessionId, msgText);
+      ctx.emitFor(payload.sessionId, {
+        type: "status",
+        text: "Queued live steering message for next agent step…",
+      });
+      return { queued: true, activeRun: true, queueLength };
+    }
+    return { queued: false, activeRun: false, queueLength: 0 };
   });
 
   // ── Conversation Branching & Truncation IPC (ChatGPT / Claude Parity) ──
@@ -296,5 +335,35 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
   });
   ipcMain.handle("agent:session:fork", async (_event, projectId: string, sessionId: string, messageIndex: number, newTitle?: string) => {
     return forkSessionAtMessage(projectId, sessionId, messageIndex, newTitle);
+  });
+  ipcMain.handle("agent:session:switchBranch", async (_event, projectId: string, sessionId: string, forkIndex: number, targetIndex: number) => {
+    return switchSessionBranch(projectId, sessionId, forkIndex, targetIndex);
+  });
+  ipcMain.handle("session:feedback", async (_event, payload: {
+    scope: "home" | "code";
+    projectId?: string;
+    sessionId: string;
+    messageIndex: number;
+    feedback: "up" | "down" | null;
+  }) => {
+    const projectId = payload.scope === "code" ? (payload.projectId || null) : null;
+    const updated = await setSessionMessageFeedback(projectId, payload.sessionId, payload.messageIndex, payload.feedback);
+    try {
+      let telemetryRoot = "";
+      if (payload.scope === "home") {
+        telemetryRoot = await ensureHomeDir();
+      } else if (projectId) {
+        const proj = await getProject(projectId);
+        telemetryRoot = proj?.root || ctx.active().projectRoot || "";
+      }
+      if (telemetryRoot) {
+        const runFeedback = payload.feedback === "up" ? "positive" : payload.feedback === "down" ? "negative" : "none";
+        const { appliedLessonIds } = await recordUserFeedback(telemetryRoot, payload.sessionId, runFeedback);
+        if (appliedLessonIds.length > 0 && (payload.feedback === "up" || payload.feedback === "down")) {
+          await recordLessonOutcome(telemetryRoot, appliedLessonIds, payload.feedback === "up" ? "passed" : "failed");
+        }
+      }
+    } catch { /* telemetry is best-effort */ }
+    return updated;
   });
 }

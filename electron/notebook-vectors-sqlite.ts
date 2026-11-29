@@ -172,10 +172,24 @@ async function sqliteExists(root: string): Promise<boolean> {
   }
 }
 
+const MAX_PARTITION_CACHE_ENTRIES = 16;
+function setBoundedPartitionCache(key: string, partition: VectorPartition): void {
+  if (partitionCache.has(key)) partitionCache.delete(key);
+  partitionCache.set(key, partition);
+  while (partitionCache.size > MAX_PARTITION_CACHE_ENTRIES) {
+    const oldest = partitionCache.keys().next().value;
+    if (oldest !== undefined) partitionCache.delete(oldest);
+    else break;
+  }
+}
+
 export async function loadVectorsSqlite(root: string, sessionId: string): Promise<VectorPartition> {
   const key = cacheKey(root, sessionId);
   const cached = partitionCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    setBoundedPartitionCache(key, cached);
+    return cached;
+  }
   if (!(await sqliteExists(root))) return emptyPartition(sessionId);
   const db = await openDb(root);
   try {
@@ -191,7 +205,7 @@ export async function loadVectorsSqlite(root: string, sessionId: string): Promis
       updatedAt: new Date().toISOString(),
       vectors,
     };
-    partitionCache.set(key, loaded);
+    setBoundedPartitionCache(key, loaded);
     return loaded;
   } finally {
     db.close();

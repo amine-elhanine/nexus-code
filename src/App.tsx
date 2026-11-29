@@ -22,16 +22,16 @@ import { CodeOverviewCard } from "./components/code/CodeOverviewCard.js";
 import { extractLatestPlan } from "./components/chat/SlidingPlanDrawer.js";
 import { buildInspectorGoals, buildInspectorTasks } from "./utils/inspector.js";
 const MonacoDiffModal = lazy(() => import("./components/diff/MonacoDiffModal.js").then((module) => ({ default: module.MonacoDiffModal })));
-const ArtifactViewer = lazy(() => import("./components/artifacts/ArtifactViewer.js").then((module) => ({ default: module.ArtifactViewer })));
 const FilePreviewModal = lazy(() => import("./components/home/FilePreviewModal.js").then((module) => ({ default: module.FilePreviewModal })));
 const AttachmentPreviewModal = lazy(() => import("./components/home/AttachmentPreviewModal.js").then((module) => ({ default: module.AttachmentPreviewModal })));
+const ArtifactViewer = lazy(() => import("./components/artifacts/ArtifactViewer.js").then((module) => ({ default: module.ArtifactViewer })));
 import { SidebarBrowser } from "./components/browser/SidebarBrowser.js";
 import { AgentBrowserHost } from "./components/browser/AgentBrowserHost.js";
 const XTermView = lazy(() => import("./components/terminal/XTermView.js").then((module) => ({ default: module.XTermView })));
 import { VisualFullscreenLayer } from "./components/common/VisualFullscreen.js";
 import { AgentView } from "./views/AgentView.js";
 const HomeView = lazy(() => import("./views/HomeView.js").then((module) => ({ default: module.HomeView })));
-import { HomeCanvasDrawer } from "./components/home/HomeCanvasDrawer.js";
+const HomeCanvasDrawer = lazy(() => import("./components/home/HomeCanvasDrawer.js").then((module) => ({ default: module.HomeCanvasDrawer })));
 const NotebookView = lazy(() => import("./views/NotebookView.js").then((module) => ({ default: module.NotebookView })));
 const MonacoEditorView = lazy(() => import("./components/editor/MonacoEditorView.js").then((module) => ({ default: module.MonacoEditorView })));
 import { useNotebookController } from "./state/useNotebookController.js";
@@ -99,6 +99,7 @@ export function App() {
     fileContent,
     setFileContent,
     dirty,
+    dirtyFiles,
     diff,
     draft,
     setDraft,
@@ -160,7 +161,10 @@ export function App() {
     renameSession,
     gitStatus,
     openFile,
+    closeFile,
     saveFile,
+    refreshWorktreeStatus,
+    createWorktreeForActiveSession,
     workspacePreviewPath,
     setWorkspacePreviewPath,
     toggleFolder,
@@ -169,6 +173,21 @@ export function App() {
     revertSingleFile,
     revertSingleHunk,
     revertAllChanges,
+    stageFile,
+    unstageFile,
+    stageAll,
+    unstageAll,
+    stageHunk,
+    commitChanges,
+    checkoutBranch,
+    branches,
+    revealLocation,
+    openFileAtLine,
+    isolateWorktree,
+    setIsolateWorktree,
+    steerSession,
+    runningSessionIds,
+    liveEventsBySession,
     undoRun,
     undoLatest,
     undoLevels,
@@ -184,6 +203,8 @@ export function App() {
     stopAgent,
     truncateSession,
     forkSession,
+    switchSessionBranch,
+    recordMessageFeedback,
     setActiveFile,
     setOpenFiles,
   } = useAppController();
@@ -531,12 +552,15 @@ export function App() {
 
       if (tab === "editor" && filePath) {
         nextOpenFiles = openFiles.filter((f) => f !== filePath);
-        setOpenFiles(nextOpenFiles);
+        closeFile(filePath);
         if (activeFile === filePath) {
-          setActiveFile(nextOpenFiles[nextOpenFiles.length - 1] || "");
+          const fallbackFile = nextOpenFiles[nextOpenFiles.length - 1] || "";
+          if (fallbackFile) void openFile(fallbackFile);
+          else setActiveFile("");
         }
       } else if (tab === "editor") {
         nextOpenFiles = [];
+        for (const f of openFiles) closeFile(f);
         setOpenFiles([]);
         setActiveFile("");
       } else if (tab === "inspector") {
@@ -573,7 +597,7 @@ export function App() {
         if (nextOpenFiles.length > 0) {
           setCodeRightSidebarTab("editor");
           if (filePath && activeFile === filePath) {
-            setActiveFile(nextOpenFiles[nextOpenFiles.length - 1]);
+            void openFile(nextOpenFiles[nextOpenFiles.length - 1]);
           }
         } else if (nextDiff) {
           setCodeRightSidebarTab("diff");
@@ -601,6 +625,7 @@ export function App() {
   const [inspectorDaemons, setInspectorDaemons] = useState<any[]>([]);
 
   useEffect(() => {
+    if (area !== "code") return;
     let mounted = true;
     const fetchDaemons = async () => {
       try {
@@ -624,7 +649,7 @@ export function App() {
       mounted = false;
       clearInterval(interval);
     };
-  }, []);
+  }, [area]);
 
   // Assemble dynamic tasks from background daemons and executed session tool calls
   const inspectorTasks = useMemo(
@@ -683,7 +708,8 @@ export function App() {
   // Electron Updater & System status
   const [updater, setUpdater] = useState<UpdaterState>({ status: "idle" });
   const [appVersion, setAppVersion] = useState("");
-  const [approvalRequest, setApprovalRequest] = useState<{ id: string; runId?: string; command: string; cwd: string; reason: string; approvalKey?: string } | null>(null);
+  const [approvalQueue, setApprovalQueue] = useState<Array<{ id: string; runId?: string; command: string; cwd: string; reason: string; approvalKey?: string }>>([]);
+  const approvalRequest = approvalQueue[0] ?? null;
   const [userQuestion, setUserQuestion] = useState<{ id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> } | null>(null);
   const [questionAnswers, setQuestionAnswers] = useState<Record<string, string>>({});
 
@@ -695,7 +721,7 @@ export function App() {
     return api.onUpdaterStatus((state) => setUpdater(state as UpdaterState));
   }, [api]);
 
-  useEffect(() => api.onCommandApprovalRequest((request) => setApprovalRequest(request)), [api]);
+  useEffect(() => api.onCommandApprovalRequest((request) => setApprovalQueue((prev) => [...prev, request])), [api]);
   useEffect(() => {
     const off = (api as unknown as { onUserQuestionRequest?: (l: (r: { id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> }) => void) => () => void }).onUserQuestionRequest?.((request) => {
       setQuestionAnswers({});
@@ -705,11 +731,33 @@ export function App() {
   }, [api]);
 
   async function answerApproval(decision: "once" | "session" | "deny") {
-    const request = approvalRequest;
+    const request = approvalQueue[0];
     if (!request) return;
-    setApprovalRequest(null);
+    setApprovalQueue((prev) => prev.filter((item) => item.id !== request.id));
     await api.resolveCommandApproval(request.id, decision).catch(() => {});
   }
+
+  useEffect(() => {
+    if (!approvalRequest) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = (e.target instanceof Element ? e.target : document.activeElement) as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
+      const key = e.key.toLowerCase();
+      let decision: "once" | "session" | "deny" | null = null;
+      if (key === "y") decision = "once";
+      else if (key === "a") decision = "session";
+      else if (key === "n" || e.key === "Escape") decision = "deny";
+      if (!decision) return;
+      e.preventDefault();
+      const requestId = approvalRequest.id;
+      setApprovalQueue((prev) => prev.filter((item) => item.id !== requestId));
+      void api.resolveCommandApproval(requestId, decision).catch(() => {});
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [approvalRequest, api]);
 
   function openImagePreview(src: string) {
     const match = attachments.find((a) => a.url === src);
@@ -727,8 +775,42 @@ export function App() {
   // recreated on every render of useAppController, so listing them as deps
   // removed and re-added this window keydown listener on EVERY App render —
   // i.e. once per streamed token.
-  const areaActionsRef = useRef({ enterHome, enterCode, enterNotebook, openSettingsSection });
-  areaActionsRef.current = { enterHome, enterCode, enterNotebook, openSettingsSection };
+  const areaActionsRef = useRef({
+    area,
+    enterHome,
+    enterCode,
+    enterNotebook,
+    openSettingsSection,
+    createHomeChat: () => void home.createChat(),
+    createCodeSession: () => void createSession(),
+    createNotebook: () => void notebook.createNotebook("New notebook"),
+    toggleTerminalDrawer: () => {
+      setTerminalTabOpen(true);
+      setCodeRightSidebarOpen((open) => {
+        if (open && codeRightSidebarTab === "terminal") return false;
+        setCodeRightSidebarTab("terminal");
+        return true;
+      });
+    },
+  });
+  areaActionsRef.current = {
+    area,
+    enterHome,
+    enterCode,
+    enterNotebook,
+    openSettingsSection,
+    createHomeChat: () => void home.createChat(),
+    createCodeSession: () => void createSession(),
+    createNotebook: () => void notebook.createNotebook("New notebook"),
+    toggleTerminalDrawer: () => {
+      setTerminalTabOpen(true);
+      setCodeRightSidebarOpen((open) => {
+        if (open && codeRightSidebarTab === "terminal") return false;
+        setCodeRightSidebarTab("terminal");
+        return true;
+      });
+    },
+  };
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       const mod = event.ctrlKey || event.metaKey;
@@ -740,6 +822,17 @@ export function App() {
       } else if (key === "b") {
         event.preventDefault();
         setSidebarCollapsed((v) => !v);
+      } else if (key === "n") {
+        event.preventDefault();
+        const curArea = areaActionsRef.current.area;
+        if (curArea === "home") areaActionsRef.current.createHomeChat();
+        else if (curArea === "code") areaActionsRef.current.createCodeSession();
+        else areaActionsRef.current.createNotebook();
+      } else if (key === "j") {
+        if (areaActionsRef.current.area === "code") {
+          event.preventDefault();
+          areaActionsRef.current.toggleTerminalDrawer();
+        }
       } else if (key === ",") {
         event.preventDefault();
         areaActionsRef.current.openSettingsSection("appearance");
@@ -776,10 +869,11 @@ export function App() {
 
   const handleCommitRename = () => {
     if (editingSessionId && editingSessionTitle.trim()) {
+      const nextTitle = editingSessionTitle.trim();
       if (area === "home") {
-        home.commitRename();
+        void api.updateHomeSession(editingSessionId, { title: nextTitle }).then(() => home.refreshSessions());
       } else {
-        void renameSession(editingSessionId, editingSessionTitle);
+        void renameSession(editingSessionId, nextTitle);
       }
     }
     setEditingSessionId(null);
@@ -819,7 +913,7 @@ export function App() {
               <button
                 className={`mode-pill mode-home ${area === "home" ? "active" : ""}`}
                 onClick={() => void enterHome()}
-                title="Home (ChatGPT conversation mode)"
+                title="Home (Conversation & canvas)"
               >
                 <Sparkles size={14} />
                 <span>Home</span>
@@ -827,7 +921,7 @@ export function App() {
               <button
                 className={`mode-pill mode-code ${area === "code" ? "active" : ""}`}
                 onClick={() => void enterCode()}
-                title="Code (Codex developer mode)"
+                title="Code (Agentic engineering workspace)"
               >
                 <Code2 size={14} />
                 <span>Code</span>
@@ -835,7 +929,7 @@ export function App() {
               <button
                 className={`mode-pill mode-notebook ${area === "notebook" ? "active" : ""}`}
                 onClick={() => enterNotebook()}
-                title="Notebook (NotebookLM research studio)"
+                title="Notebook (Grounded research studio)"
               >
                 <BookOpen size={14} />
                 <span>Notebook</span>
@@ -1066,6 +1160,12 @@ export function App() {
                             <div className="project-sessions">
                               {visible.map((s) => {
                                 const isActive = activeSession?.id === s.id && isActiveProject;
+                                const isSessRunning = runningSessionIds?.has(s.id);
+                                const needsApproval = approvalQueue.some((req) => req.runId === s.id);
+                                const sessEvents = liveEventsBySession?.[s.id] || [];
+                                const lastPlanEv = [...sessEvents].reverse().find((ev) => ev.kind === "plan" && ev.plan?.length);
+                                const stepDone = lastPlanEv?.plan?.filter((it) => it.status === "completed").length ?? 0;
+                                const stepTotal = lastPlanEv?.plan?.length ?? 0;
                                 return (
                                   <div
                                     key={s.id}
@@ -1082,7 +1182,22 @@ export function App() {
                                   >
                                     <MessageSquare size={12} style={{ flexShrink: 0 }} />
                                     <span className="history-item-label">{s.title || "Untitled task"}</span>
-                                    <span className="session-time">{relativeTime(s.updatedAt || s.createdAt)}</span>
+                                    {needsApproval ? (
+                                      <span className="session-live-badge approval" title="Waiting for command approval">
+                                        Approval
+                                      </span>
+                                    ) : isSessRunning ? (
+                                      <span className="session-live-badge running" title="Agent run in progress">
+                                        <span className="session-live-dot" />
+                                        {stepTotal > 0 ? `${stepDone}/${stepTotal}` : "Running"}
+                                      </span>
+                                    ) : isActive && diff.length > 0 ? (
+                                      <span className="session-live-badge diff" title={`${diff.length} changed file(s)`}>
+                                        {diff.length}Δ
+                                      </span>
+                                    ) : (
+                                      <span className="session-time">{relativeTime(s.updatedAt || s.createdAt)}</span>
+                                    )}
                                     <div className="history-actions" onClick={(e) => e.stopPropagation()}>
                                       <button
                                         className="btn btn-icon-sm btn-ghost"
@@ -1145,6 +1260,15 @@ export function App() {
                             {isFolder ? <Folder size={13} /> : fileIcon(name)}
                           </span>
                           <span className="fname">{name}</span>
+                          {!isFolder && gitStatus[entry.path] && (
+                            <span
+                              className={`tree-git-badge git-${gitStatus[entry.path].trim().charAt(0).toLowerCase()}`}
+                              style={{ marginLeft: "auto", fontSize: 10, fontWeight: 600, opacity: 0.85, paddingRight: 4 }}
+                              title={`Git status: ${gitStatus[entry.path]}`}
+                            >
+                              {gitStatus[entry.path]}
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -1189,7 +1313,7 @@ export function App() {
             </button>
             <button
               className="footer-btn"
-              onClick={() => openSettingsSection("general")}
+              onClick={() => openSettingsSection("appearance")}
               title="Settings (⌘,)"
             >
               <SlidersHorizontal size={14} />
@@ -1210,7 +1334,7 @@ export function App() {
                   messages={home.currentMessages}
                   draft={home.draft}
                   setDraft={home.setDraft}
-                  submit={(override) => void home.submit(override, { providerId: selectedProviderId, model: selectedModel, effort: selectedEffort })}
+                  submit={(override, toolModeOverride) => void home.submit(override, { providerId: selectedProviderId, model: selectedModel, effort: selectedEffort }, toolModeOverride)}
                   running={home.running}
                   onStop={() => void home.stopAgent()}
                   streamingText={home.streamingText}
@@ -1227,8 +1351,15 @@ export function App() {
                   contextUsage={getSessionContextUsage(home.activeSession)}
                   activeSessionId={home.activeSession?.id}
                   sessionTitle={home.activeSession?.title}
+                  homeFiles={home.homeFiles}
+                  homeSessionFiles={home.homeSessionFiles}
+                  onRefreshSessionFiles={() => {
+                    if (home.activeSession?.id) void home.refreshSessionFiles(home.activeSession.id);
+                  }}
                   onTruncateSession={(idx) => home.truncateChat(idx)}
                   onForkSession={(idx) => home.forkChat(idx)}
+                  onSwitchBranch={(forkIdx, targetIdx) => home.switchBranch(forkIdx, targetIdx)}
+                  onRecordFeedback={(idx, fb) => home.recordFeedback(idx, fb)}
                   onHandoffToCode={(text) => {
                     void enterCode();
                     setDraft(text);
@@ -1391,6 +1522,18 @@ export function App() {
                         sessionUsage={currentSessionUsage}
                         contextUsage={currentSessionContextUsage}
                         activeSessionId={activeSession?.id}
+                        worktreeStatus={worktreeStatus}
+                        onCreateWorktree={() => void createWorktreeForActiveSession()}
+                        onMergeSuccess={() => {
+                          void refreshWorktreeStatus();
+                          void loadWorkspace();
+                          void refreshDiff();
+                        }}
+                        onDiscardSuccess={() => {
+                          void refreshWorktreeStatus();
+                          void loadWorkspace();
+                          void refreshDiff();
+                        }}
                         attachedImages={attachedImages}
                         setAttachedImages={setAttachedImages}
                         attachments={attachments}
@@ -1407,6 +1550,17 @@ export function App() {
                         onRefreshSkills={refreshSkills}
                         onTruncateSession={(idx: number) => truncateSession(idx)}
                         onForkSession={(idx: number) => forkSession(idx)}
+                        onSwitchBranch={(forkIdx: number, targetIdx: number) => switchSessionBranch(forkIdx, targetIdx)}
+                        onRecordFeedback={(idx: number, fb: "up" | "down" | null) => recordMessageFeedback(idx, fb)}
+                        activeSession={activeSession}
+                        onOpenFile={(filePath) => {
+                          void openFileAtLine(filePath, 1, 1);
+                          setCodeRightSidebarOpen(true);
+                          setCodeRightSidebarTab("editor");
+                        }}
+                        onSteer={(msg?: string) => void steerSession(msg)}
+                        isolateWorktree={isolateWorktree}
+                        onToggleIsolateWorktree={setIsolateWorktree}
                       />
                     </div>
                     {codeRightSidebarOpen && (
@@ -1474,12 +1628,12 @@ export function App() {
                                   tabIndex={0}
                                   className={`sidebar-tab ${codeRightSidebarTab === "editor" && activeFile === filePath ? "active" : ""}`}
                                   onClick={() => {
-                                    setActiveFile(filePath);
+                                    if (activeFile !== filePath) void openFile(filePath);
                                     setCodeRightSidebarTab("editor");
                                   }}
                                   onKeyDown={(e) => {
                                     if (e.key === "Enter" || e.key === " ") {
-                                      setActiveFile(filePath);
+                                      if (activeFile !== filePath) void openFile(filePath);
                                       setCodeRightSidebarTab("editor");
                                     }
                                   }}
@@ -1487,6 +1641,9 @@ export function App() {
                                 >
                                   <FileCode2 size={12} />
                                   <span className="sidebar-tab-text">{filePath.split("/").pop() || filePath}</span>
+                                  {dirtyFiles?.[filePath] && (
+                                    <span className="monaco-dirty-dot" title="Unsaved changes" style={{ marginLeft: 4 }}>●</span>
+                                  )}
                                   <button
                                     type="button"
                                     className="sidebar-tab-close-btn"
@@ -1873,6 +2030,7 @@ export function App() {
                                 setContent={setFileContent}
                                 dirty={dirty}
                                 save={() => void saveFile()}
+                                revealLocation={revealLocation}
                               />
                             </div>
                           )}
@@ -1899,6 +2057,15 @@ export function App() {
                                 onRevertAll={() => void revertAllChanges()}
                                 onInspectFile={(file) => setInspectDiffFile(file)}
                                 onRevertHunk={(path, hunkHeader) => void revertSingleHunk(path, hunkHeader)}
+                                onStageFile={(path) => void stageFile(path)}
+                                onUnstageFile={(path) => void unstageFile(path)}
+                                onStageAll={() => void stageAll()}
+                                onUnstageAll={() => void unstageAll()}
+                                onStageHunk={(path, hunkHeader) => void stageHunk(path, hunkHeader)}
+                                onCommit={(msg) => commitChanges(msg)}
+                                branches={branches}
+                                currentBranch={gitBranch}
+                                onCheckoutBranch={(br, create) => checkoutBranch(br, create)}
                               />
                             </div>
                           )}
@@ -1916,9 +2083,22 @@ export function App() {
                               }}
                             >
                               <XTermView
-                                projectRoot={activeProject?.root}
+                                projectRoot={worktreeStatus?.worktree?.worktreePath || activeProject?.root}
                                 files={files}
                                 isVisible={codeRightSidebarTab === "terminal"}
+                                onOpenFileAtLine={(filePath, line, col) => {
+                                  void openFileAtLine(filePath, line, col);
+                                  setCodeRightSidebarOpen(true);
+                                  setCodeRightSidebarTab("editor");
+                                }}
+                                onFixInAgent={(selection) => {
+                                  const prompt = `Fix this terminal error:\n\`\`\`\n${selection.slice(0, 4000)}\n\`\`\``;
+                                  if (running) {
+                                    void steerSession(prompt);
+                                  } else {
+                                    void submit(prompt);
+                                  }
+                                }}
                               />
                             </div>
                           )}
@@ -2002,22 +2182,25 @@ export function App() {
                                 height: "100%",
                               }}
                             >
-                              <HomeCanvasDrawer
-                                filePath={codeSelectedArtifact}
-                                scope="code"
-                                width="100%"
-                                isExpanded={codeSidebarExpanded}
-                                onToggleExpand={() => setCodeSidebarExpanded((p) => !p)}
-                                refreshToken={running ? "running" : `${currentMessages.length}`}
-                                onClose={() => {
-                                  setCodeSelectedArtifact(null);
-                                  setCodeRightSidebarTab("inspector");
-                                }}
-                                onDownload={(path: string) => {
-                                  void (api.downloadWorkspaceFile ? api.downloadWorkspaceFile(path) : api.downloadHomeFile(path));
-                                }}
-                                onRefine={(prompt: string) => void submit(prompt)}
-                              />
+                              <Suspense fallback={null}>
+                                <HomeCanvasDrawer
+                                  filePath={codeSelectedArtifact}
+                                  sessionId={activeSession?.id}
+                                  scope="code"
+                                  width="100%"
+                                  isExpanded={codeSidebarExpanded}
+                                  onToggleExpand={() => setCodeSidebarExpanded((p) => !p)}
+                                  refreshToken={running ? "running" : `${currentMessages.length}`}
+                                  onClose={() => {
+                                    setCodeSelectedArtifact(null);
+                                    setCodeRightSidebarTab("inspector");
+                                  }}
+                                  onDownload={(path: string) => {
+                                    void (api.downloadWorkspaceFile ? api.downloadWorkspaceFile(path) : api.downloadHomeFile(path));
+                                  }}
+                                  onRefine={(prompt: string) => void submit(prompt)}
+                                />
+                              </Suspense>
                             </div>
                           )}
 
@@ -2203,7 +2386,7 @@ export function App() {
                       quiz: "Create a short quiz about this passage. Ask me one question at a time and wait for my answer.",
                     } as const;
                     notebook.closePassage();
-                    void notebook.ask(selectedProviderId, selectedModel, "8", `${prompts[action]}\n\nPassage from ${passage.sourceName} (${passage.headingPath.join(" › ")}):\n${passage.text}`);
+                    void notebook.ask(selectedProviderId, selectedModel, selectedEffort || undefined, 8, `${prompts[action]}\n\nPassage from ${passage.sourceName} (${passage.headingPath.join(" › ")}):\n${passage.text}`);
                   }}
                   onSaveInstructions={(value) => void notebook.saveInstructions(value)}
                   onSaveNote={(note) => void notebook.saveNote(note)}
@@ -2292,8 +2475,28 @@ export function App() {
           onNewNotebook={() => void notebook.createNotebook("New notebook")}
           onOpenProject={() => void openProjectFromDialog()}
           onToggleLeftSidebar={() => setSidebarCollapsed((v) => !v)}
-          onToggleRightDrawer={() => {}}
-          onOpenContextTab={() => {}}
+          onToggleRightDrawer={() => {
+            if (area === "code") setCodeRightSidebarOpen((v) => !v);
+          }}
+          onOpenContextTab={(tab) => {
+            if (area !== "code") void enterCode();
+            setCodeRightSidebarOpen(true);
+            if (tab === "diff") {
+              setDiffTabOpen(true);
+              setCodeRightSidebarTab("diff");
+            } else if (tab === "terminal") {
+              setTerminalTabOpen(true);
+              setCodeRightSidebarTab("terminal");
+            } else if (tab === "browser") {
+              addUserBrowserTab();
+            } else if (tab === "memory") {
+              setMemoryTabOpen(true);
+              setCodeRightSidebarTab("memory");
+            } else if (tab === "artifacts") {
+              setInspectorTabOpen(true);
+              setCodeRightSidebarTab("inspector");
+            }
+          }}
           onOpenSettingsSection={(sec) => openSettingsSection(sec)}
           sessions={sessions}
           homeSessions={home.sessions}
@@ -2379,23 +2582,31 @@ export function App() {
 
       {/* Human in the loop approval request modal */}
       {approvalRequest && (
-        <div className="modal-overlay" onClick={() => void answerApproval("deny")}>
+        <div className="modal-overlay">
           <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <div className="modal-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <TriangleAlert size={18} style={{ color: "var(--warning)" }} />
                 <span>Command Approval Request</span>
+                {approvalQueue.length > 1 && (
+                  <span style={{ fontSize: 11, padding: "2px 7px", borderRadius: 999, background: "var(--bg-elevated)", border: "1px solid var(--border-default)", color: "var(--text-secondary)" }}>
+                    1 of {approvalQueue.length}
+                  </span>
+                )}
               </div>
             </div>
             <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <p>{approvalRequest.reason}</p>
               <pre><code>{approvalRequest.command}</code></pre>
               <small style={{ color: "var(--text-tertiary)" }}>Working directory: {approvalRequest.cwd}</small>
+              {approvalRequest.runId && (
+                <small style={{ color: "var(--text-tertiary)" }}>Run: {approvalRequest.runId}</small>
+              )}
             </div>
             <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={() => void answerApproval("deny")}>Deny</button>
-              <button className="btn btn-secondary" onClick={() => void answerApproval("session")}>Allow for run</button>
-              <button className="btn btn-primary" onClick={() => void answerApproval("once")}>Allow once</button>
+              <button className="btn btn-secondary" onClick={() => void answerApproval("deny")}>Deny (N)</button>
+              <button className="btn btn-secondary" onClick={() => void answerApproval("session")}>Allow for run (A)</button>
+              <button className="btn btn-primary" onClick={() => void answerApproval("once")}>Allow once (Y)</button>
             </div>
           </div>
         </div>
@@ -2426,6 +2637,13 @@ export function App() {
                       ))}
                     </div>
                   )}
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="Or type a custom answer…"
+                    value={questionAnswers[q.header] || ""}
+                    onChange={(e) => setQuestionAnswers((curr) => ({ ...curr, [q.header]: e.target.value }))}
+                  />
                 </div>
               ))}
             </div>
@@ -2465,6 +2683,47 @@ export function App() {
         </Suspense>
       )}
 
+      {workspacePreviewPath && (
+        <Suspense fallback={null}>
+          <FilePreviewModal
+            filePath={workspacePreviewPath}
+            onClose={() => setWorkspacePreviewPath(null)}
+            onDownload={(file) => { void api.downloadWorkspaceFile(file); }}
+            load={() => api.readWorkspaceFileBase64(workspacePreviewPath)}
+          />
+        </Suspense>
+      )}
+
+      {inspectDiffFile && (
+        <Suspense fallback={null}>
+          <MonacoDiffModal
+            fileName={inspectDiffFile.name || inspectDiffFile.path.split("/").pop() || inspectDiffFile.path}
+            filePath={inspectDiffFile.path}
+            patch={inspectDiffFile.patch}
+            additions={inspectDiffFile.additions}
+            deletions={inspectDiffFile.deletions}
+            onClose={() => setInspectDiffFile(null)}
+            onRevertFile={(file) => {
+              setInspectDiffFile(null);
+              void revertSingleFile(file);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {activeArtifact && (
+        <Suspense fallback={null}>
+          <ArtifactViewer
+            artifact={activeArtifact}
+            onClose={() => setActiveArtifact(null)}
+            onApproveAndExecute={(plan) => {
+              setActiveArtifact(null);
+              void submit(`Approved plan — proceed to implement:\n\n${plan}`);
+            }}
+          />
+        </Suspense>
+      )}
+
       {confirmDialog && (
         <ConfirmModal
           title={confirmDialog.title}
@@ -2493,6 +2752,9 @@ export function App() {
         )}
         <WindowControls />
       </div>
+
+      {/* Fullscreen overlay for inline visual blocks & mermaid diagrams */}
+      <VisualFullscreenLayer />
 
       {/* Background Agent Webviews Host for real in-browser navigation & inspection */}
       <AgentBrowserHost />

@@ -5,7 +5,7 @@
 import { ipcMain } from "electron";
 import { autoDiscoverModelContextWindow, autoDiscoverModelEfforts, fetchRemoteModels, resolveModelContextWindow, resolveModelEfforts, resolveModelMaxOutput, PROVIDERS } from "../providers.js";
 import {
-  createProviderConnection, isMaskedSecret, listMcpServersMasked, listProviders, removeMcpServer,
+  createProviderConnection, isMaskedSecret, listMcpServersMasked, listProviders, maskMcpServers, removeMcpServer,
   removeProvider, removeProviderModel, setProviderEnabled, updateProviderConnection, updateProviderKey,
   upsertMcpServer, addProviderModels, updateProviderModel,
   type ChatEndpointKind, type McpServerConfig, type ProviderConfig,
@@ -21,15 +21,23 @@ import {
 import type { MainIpcContext } from "./context.js";
 
 const maskProviders = (list: ProviderConfig[]) => list.map((provider) => ({ ...provider, apiKey: provider.apiKey ? "********" : "" }));
+const discoveredMetadataKeys = new Set<string>();
 
 export function registerProviderRoutes(_ctx: MainIpcContext): void {
   ipcMain.handle("providers:definitions", () => PROVIDERS);
   ipcMain.handle("providers:list", async () => {
     const list = await listProviders();
-    // Non-blocking background fill for legacy models that have no modelEfforts entry
+    // Non-blocking background fill for legacy models that have no modelEfforts entry,
+    // deduplicated per providerId:model so repeated UI polls never spawn discovery storms.
     for (const p of list) {
       if (!p.models || !p.models.length) continue;
-      const missing = p.models.filter((m) => !p.modelEfforts || p.modelEfforts[m] === undefined || !p.modelContextWindows || p.modelContextWindows[m] === undefined);
+      const missing = p.models.filter((m) => {
+        if (p.modelEfforts?.[m] !== undefined && p.modelContextWindows?.[m] !== undefined) return false;
+        const key = `${p.id}::${m}`;
+        if (discoveredMetadataKeys.has(key)) return false;
+        discoveredMetadataKeys.add(key);
+        return true;
+      });
       if (missing.length > 0) {
         setTimeout(async () => {
           for (const m of missing) {
@@ -41,8 +49,8 @@ export function registerProviderRoutes(_ctx: MainIpcContext): void {
                 contextWindow: ctx?.contextWindow,
                 maxOutput: ctx?.maxOutput,
               });
-            } catch (err) {
-              // Best-effort metadata discovery failure during background fill; ignore so provider listing stays fast
+            } catch {
+              // Best-effort metadata discovery failure during background fill; keep key marked for this session
             }
           }
         }, 100);
@@ -165,25 +173,55 @@ export function registerProviderRoutes(_ctx: MainIpcContext): void {
     return maskProviders(await removeProvider(providerId));
   });
   // Model discovery: when the renderer has no key (it never does — only a
-  // mask), the server resolves the STORED key for the given provider.
+  // mask), the server resolves the STORED key for the given provider, ONLY
+  // when the requested baseUrl matches the stored provider's origin so a
+  // compromised renderer cannot exfiltrate stored keys to an arbitrary host.
   ipcMain.handle("providers:fetch-models", async (_event, input: { providerId?: string; baseUrl?: string; apiKey?: string }) => {
     assertPayload(ProviderFetchModelsSchema, input, "providers:fetch-models");
     let apiKey = (input?.apiKey || "").trim();
+    let targetBaseUrl = (input?.baseUrl || "").trim();
     if ((!apiKey || isMaskedSecret(apiKey)) && input?.providerId) {
       const stored = (await listProviders()).find((provider) => provider.id === input.providerId);
-      if (stored?.apiKey) apiKey = stored.apiKey;
+      if (stored?.apiKey) {
+        const providerDef = PROVIDERS.find((def) => def.id === stored.provider);
+        const builtinDefaultBases: Record<string, string> = {
+          openai: "https://api.openai.com",
+          anthropic: "https://api.anthropic.com",
+          google: "https://generativelanguage.googleapis.com",
+          gemini: "https://generativelanguage.googleapis.com",
+        };
+        const expectedBase = (stored.baseUrl || providerDef?.defaultBaseUrl || builtinDefaultBases[stored.provider] || "").trim();
+        if (!targetBaseUrl) {
+          targetBaseUrl = expectedBase;
+        } else if (expectedBase) {
+          let requestedOrigin = "";
+          let expectedOrigin = "";
+          try {
+            requestedOrigin = new URL(targetBaseUrl).origin;
+            expectedOrigin = new URL(expectedBase).origin;
+          } catch {
+            throw new Error("Invalid base URL for model discovery.");
+          }
+          if (requestedOrigin !== expectedOrigin) {
+            throw new Error("Refusing to send stored API key to a different base URL origin.");
+          }
+        } else {
+          throw new Error("Refusing to send stored API key to an unverified base URL.");
+        }
+        apiKey = stored.apiKey;
+      }
     }
-    return fetchRemoteModels(input?.baseUrl || "", apiKey);
+    return fetchRemoteModels(targetBaseUrl, apiKey);
   });
 
   ipcMain.handle("mcp:list", async () => listMcpServersMasked());
-  ipcMain.handle("mcp:save", (_event, input: Omit<McpServerConfig, "id"> & { id?: string }) => {
+  ipcMain.handle("mcp:save", async (_event, input: Omit<McpServerConfig, "id"> & { id?: string }) => {
     assertPayload(McpSaveSchema, input, "mcp:save");
-    return upsertMcpServer(input);
+    return maskMcpServers(await upsertMcpServer(input));
   });
-  ipcMain.handle("mcp:remove", (_event, serverId: string) => {
+  ipcMain.handle("mcp:remove", async (_event, serverId: string) => {
     assertPayload(McpRemoveSchema, [serverId], "mcp:remove");
-    return removeMcpServer(serverId);
+    return maskMcpServers(await removeMcpServer(serverId));
   });
   ipcMain.handle("mcp:test", async (_event, input: Omit<McpServerConfig, "id" | "enabled">) => {
     assertPayload(McpTestSchema, input, "mcp:test");

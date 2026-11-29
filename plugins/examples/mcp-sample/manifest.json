@@ -1,0 +1,10 @@
+{
+  "id": "mcp-sample",
+  "name": "MCP Sample",
+  "version": "1.0.0",
+  "apiVersion": "1",
+  "description": "Sample plugin bundling a local MCP server, encrypted secret placeholder, and usage skill.",
+  "capabilities": ["mcp", "skills"],
+  "modes": ["home", "code"],
+  "permissions": ["mcp.connect"]
+}

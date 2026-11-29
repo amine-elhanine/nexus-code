@@ -1,6 +1,7 @@
 import { tool, type AgentTool } from "./agentcore/tools.js";
 import { userMsg, textJoined, type ChatMessage } from "./agentcore/messages.js";
 import { runAgentLoop, buildSkillsSection, type SkillListing } from "./agentcore/loop.js";
+import type { ChatClient } from "./agentcore/llm/types.js";
 import { z } from "zod";
 import { createChatModel } from "./providers.js";
 import { createCodeIntelligenceTools } from "./code-tools.js";
@@ -9,6 +10,7 @@ import { createFilesystemTools } from "./agentcore/builtin-file-tools.js";
 import { withRateLimitRetry, createProgressTracker, sanitizeResumeCheckpoint } from "./rate-limit.js";
 import { StreamUsageTracker } from "./context-service.js";
 import { loopPreventionMiddleware } from "./loop-prevention.js";
+import type { PluginMode } from "./plugin-manifest.js";
 import type { ProviderConfig } from "./store.js";
 import type { AgentUsage } from "./agent-service.js";
 
@@ -207,6 +209,15 @@ export function buildSubagentCatalog(projectRoot?: string, maxDescChars = 90, mo
  */
 const SUBAGENT_TOOL_NOTES = `
 [Tool mapping — this environment's actual tools: read_file / read_file_range (Read), glob (Glob), grep_search (Grep), write_file (Write), edit_file (Edit), execute (Bash/shell), plus any listed MCP tools. There is NO Task tool and you cannot spawn further subagents — if these instructions mention delegating to or launching other agents, do that work yourself and cover it in your report.]`;
+
+function buildSubagentToolNotes(tools: AgentTool[]): string {
+  const names = new Set(tools.map((t) => t.name));
+  const webTools: string[] = [];
+  if (names.has("web_search")) webTools.push("web_search (WebSearch)");
+  if (names.has("fetch_url")) webTools.push("fetch_url (WebFetch)");
+  if (!webTools.length) return SUBAGENT_TOOL_NOTES;
+  return `\n[Tool mapping — this environment's actual tools: read_file / read_file_range (Read), glob (Glob), grep_search (Grep), write_file (Write), edit_file (Edit), execute (Bash/shell), ${webTools.join(", ")}, plus any listed MCP tools. There is NO Task tool and you cannot spawn further subagents — if these instructions mention delegating to or launching other agents, do that work yourself and cover it in your report.]`;
+}
 
 export type SubagentStep = {
   toolName: string;
@@ -479,16 +490,23 @@ export const MODEL_PRICING: Record<string, ModelPricing> = {
   "gpt-4o-mini": { inputPerMillion: 0.15, outputPerMillion: 0.60 },
   "gpt-4.1": { inputPerMillion: 2.00, outputPerMillion: 8.00 },
   "gpt-4.1-mini": { inputPerMillion: 0.15, outputPerMillion: 0.60 },
+  "gpt-5": { inputPerMillion: 1.25, outputPerMillion: 10.00 },
+  "gpt-5-mini": { inputPerMillion: 0.25, outputPerMillion: 2.00 },
+  "gpt-5.2": { inputPerMillion: 1.75, outputPerMillion: 14.00 },
+  "gpt-5.3-codex": { inputPerMillion: 1.75, outputPerMillion: 14.00 },
   "gpt-5.5": { inputPerMillion: 3.00, outputPerMillion: 12.00 },
   "gpt-5.5-mini": { inputPerMillion: 0.20, outputPerMillion: 0.80 },
   "o3": { inputPerMillion: 5.00, outputPerMillion: 20.00 },
   "o4-mini": { inputPerMillion: 1.10, outputPerMillion: 4.40 },
   "claude-3-5-sonnet": { inputPerMillion: 3.00, outputPerMillion: 15.00 },
+  "claude-sonnet-4-5": { inputPerMillion: 3.00, outputPerMillion: 15.00 },
   "claude-sonnet-4-6": { inputPerMillion: 3.00, outputPerMillion: 15.00 },
+  "claude-opus-4-5": { inputPerMillion: 5.00, outputPerMillion: 25.00 },
   "claude-opus-4-6": { inputPerMillion: 15.00, outputPerMillion: 75.00 },
   "claude-haiku-4-5": { inputPerMillion: 0.80, outputPerMillion: 4.00 },
   "gemini-1.5-pro": { inputPerMillion: 1.25, outputPerMillion: 5.00 },
   "gemini-1.5-flash": { inputPerMillion: 0.075, outputPerMillion: 0.30 },
+  "gemini-2.5-pro": { inputPerMillion: 1.25, outputPerMillion: 10.00 },
   "gemini-2.5-flash": { inputPerMillion: 0.10, outputPerMillion: 0.40 },
   "gemini-3.7-pro": { inputPerMillion: 1.25, outputPerMillion: 5.00 },
   "gemini-3.7-flash": { inputPerMillion: 0.10, outputPerMillion: 0.40 },
@@ -511,10 +529,27 @@ export function getModelPricing(modelName?: string): ModelPricing | null {
   return bestKey ? MODEL_PRICING[bestKey] : null;
 }
 
-export function calculateAgentUsage(inputTokens: number, outputTokens: number, modelName?: string): AgentUsage {
+export function calculateAgentUsage(
+  inputTokens: number,
+  outputTokens: number,
+  modelName?: string,
+  cacheReadTokens = 0,
+  cacheCreationTokens = 0
+): AgentUsage {
   const pricing = getModelPricing(modelName);
   const totalTokens = inputTokens + outputTokens;
-  const cost = pricing === null ? null : Number(((inputTokens / 1_000_000) * pricing.inputPerMillion + (outputTokens / 1_000_000) * pricing.outputPerMillion).toFixed(4));
+  let cost: number | null = null;
+  if (pricing !== null) {
+    const cachedRead = Math.max(0, Math.min(inputTokens, cacheReadTokens));
+    const cachedCreate = Math.max(0, Math.min(inputTokens - cachedRead, cacheCreationTokens));
+    const uncachedInput = Math.max(0, inputTokens - cachedRead - cachedCreate);
+    const inputCost =
+      (uncachedInput / 1_000_000) * pricing.inputPerMillion +
+      (cachedRead / 1_000_000) * pricing.inputPerMillion * 0.1 +
+      (cachedCreate / 1_000_000) * pricing.inputPerMillion * 1.25;
+    const outputCost = (outputTokens / 1_000_000) * pricing.outputPerMillion;
+    cost = Number((inputCost + outputCost).toFixed(4));
+  }
   return {
     inputTokens,
     outputTokens,
@@ -540,10 +575,22 @@ export async function executeSubagentTask(options: {
   runId?: string;
   /** Inherit the parent run's Full Access mode: subagent commands skip approval prompts. */
   fullAccess?: boolean;
+  /** Parent run's reasoning effort (forwarded to chat model creation and loop). */
+  reasoningEffort?: string;
+  /** Active session mode ("home" | "code" | ...) so agents, hooks, tools, and loop guardrails match the mode. */
+  mode?: PluginMode;
+  /** Mode-specific extra tools (for example Home's web_search and fetch_url). */
+  extraTools?: AgentTool[];
+  /** Optional pre-built client for deterministic tests. */
+  clientOverride?: ChatClient;
+  /** Optional explicit abort signal to cancel execution and retry backoff. */
+  signal?: AbortSignal;
+  /** Optional override for retry backoff base delay (primarily for tests). */
+  retryBaseDelayMs?: number;
 }): Promise<string> {
   const { role, task, projectRoot, provider, modelName, projectRecord, mcpTools, skills, skillListings, skillsBackend, onEvent, isCancelled, runId } = options;
-  const signal = runId ? getRunAbortSignal(runId) : undefined;
-  const availableAgents = getAvailableAgents(projectRoot);
+  const signal = options.signal ?? (runId ? getRunAbortSignal(runId) : undefined);
+  const availableAgents = getAvailableAgents(projectRoot, options.mode);
   const config = (SUBAGENT_CONFIGS as any)[role] || availableAgents.get(role) || SUBAGENT_CONFIGS.researcher;
   const subagentId = `sub-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -575,14 +622,32 @@ export async function executeSubagentTask(options: {
       fullAccess: options.fullAccess,
     });
 
-    const client = await createChatModel(provider, modelName);
-    const codeTools = createCodeIntelligenceTools(projectRoot, { readOnly: config.readOnly });
-    const fileTools = createFilesystemTools(skillsBackend || backend);
-    const tools: AgentTool[] = [...fileTools, ...codeTools, ...(mcpTools || [])];
+    const client = options.clientOverride ?? await createChatModel(provider, modelName, {
+      reasoningEffort: options.reasoningEffort,
+    });
+    const rawCodeTools = createCodeIntelligenceTools(projectRoot, { readOnly: config.readOnly });
+    const codeTools = options.mode === "home"
+      ? rawCodeTools.filter((t) => t.name === "grep_search" || t.name === "read_file_range")
+      : rawCodeTools;
+    // Read-only subagents MUST stay on the read-only backend; never swap in
+    // the parent's writable composite/skills backend.
+    const fileTools = createFilesystemTools(config.readOnly ? backend : (skillsBackend || backend));
+    const mergedTools: AgentTool[] = [
+      ...fileTools,
+      ...codeTools,
+      ...(options.extraTools || []),
+      ...(config.readOnly ? [] : (mcpTools || [])),
+    ];
+    const seenToolNames = new Set<string>();
+    const tools = mergedTools.filter((t) => {
+      if (!t?.name || seenToolNames.has(t.name)) return false;
+      seenToolNames.add(t.name);
+      return true;
+    });
 
-    // Autonomous execution: subagents work until the delegated subtask finishes
-    // without an arbitrary step-count cutoff. Loop prevention still stops identical repeats.
-    const stepBudget = Infinity;
+    // Bounded autonomy: honor per-role recursionLimit without arbitrary starvation,
+    // while still preventing runaway loops in delegated subtasks.
+    const stepBudget = Math.max((config.recursionLimit ?? 25) * 2, 40);
     const usage = new StreamUsageTracker();
 
     // Mirrors the main agent: a provider 429 or dropped connection during a
@@ -610,13 +675,20 @@ export async function executeSubagentTask(options: {
       }
       let lastThinkingEmitAt = 0;
       let sawToolCalls = false;
-      const result = await runAgentLoop({
+      const { discoverTrustedHooks, createHooksMiddleware } = await import("./hooks-service.js");
+      const { hooks: subagentHooks } = await discoverTrustedHooks(projectRoot, options.mode).catch(() => ({ hooks: [] }));
+      const subagentHooksMw = createHooksMiddleware({ projectRoot, hooks: subagentHooks, runId });
+      for await (const _loopEvent of runAgentLoop({
         client,
-        system: `${config.systemPrompt(projectRoot)}\n${SUBAGENT_TOOL_NOTES}${buildSkillsSection(skillListings, skills)}`,
+        system: `${config.systemPrompt(projectRoot)}${buildSubagentToolNotes(tools)}${buildSkillsSection(skillListings, skills)}`,
         messages: runMessages,
         tools,
-        middleware: [loopPreventionMiddleware({ autonomous: true })],
+        middleware: [
+          loopPreventionMiddleware({ autonomous: true, general: options.mode === "home" }),
+          ...(subagentHooksMw ? [subagentHooksMw] : []),
+        ],
         stepBudget,
+        reasoningEffort: options.reasoningEffort,
         signal,
         runId,
         onEvent: (event) => {
@@ -654,8 +726,9 @@ export async function executeSubagentTask(options: {
             answer = event.answer;
           }
         },
-      });
-      void result;
+      })) {
+        // Events handled above in onEvent
+      }
       // Silent SSE failure (provider error payload inside HTTP 200): a stream
       // that ends with an empty final assistant message must be retried, not
       // turned into a fabricated "completed without text output" report — an
@@ -666,6 +739,11 @@ export async function executeSubagentTask(options: {
     };
 
     await withRateLimitRetry(runLoopOnce, {
+      ...(options.retryBaseDelayMs !== undefined ? { baseDelayMs: options.retryBaseDelayMs } : {}),
+      signal,
+      prepareAttempt: () => {
+        if (isCancelled?.() || signal?.aborted) throw new Error("Subagent cancelled by user");
+      },
       madeProgress: () => progress.madeProgress(),
       onRetry: ({ delayMs, attempt, maxAttempts, kind, reason, reset }) => {
         const prefix = reset
@@ -691,7 +769,7 @@ export async function executeSubagentTask(options: {
 
     subagentItem.status = "completed";
     subagentItem.output = answer;
-    subagentItem.usage = calculateAgentUsage(totalInputTokens, totalOutputTokens, modelName);
+    subagentItem.usage = calculateAgentUsage(totalInputTokens, totalOutputTokens, modelName, usage.cacheReadTokens, usage.cacheCreationTokens);
 
     onEvent?.({ type: "subagent_finish", subagent: { ...subagentItem } });
     return `[Subagent: ${config.title}]\n${answer}`;
@@ -711,6 +789,8 @@ export function createSubagentDelegationTool(options: {
   projectRoot: string;
   provider: ProviderConfig;
   modelName: string;
+  getProvider?: () => ProviderConfig;
+  getModelName?: () => string;
   projectRecord: any;
   mcpTools?: any[];
   skills?: string[];
@@ -721,6 +801,16 @@ export function createSubagentDelegationTool(options: {
   runId?: string;
   /** Inherit the parent run's Full Access mode: subagent commands skip approval prompts. */
   fullAccess?: boolean;
+  /** Forward parent run's reasoning effort to delegated subagents. */
+  reasoningEffort?: string;
+  /** Active mode ("home" | "code" | ...) so subagents match the session contract. */
+  mode?: PluginMode;
+  /** Mode-specific extra tools (e.g., Home's web_search and fetch_url). */
+  extraTools?: AgentTool[];
+  /** Optional pre-built client for deterministic tests. */
+  clientOverride?: ChatClient;
+  /** Optional explicit abort signal to cancel execution and retry backoff. */
+  signal?: AbortSignal;
 }) {
   return tool(
     async ({ role, task }: { role: SubagentRole; task: string }) => {
@@ -728,8 +818,8 @@ export function createSubagentDelegationTool(options: {
         role,
         task,
         projectRoot: options.projectRoot,
-        provider: options.provider,
-        modelName: options.modelName,
+        provider: options.getProvider ? options.getProvider() : options.provider,
+        modelName: options.getModelName ? options.getModelName() : options.modelName,
         projectRecord: options.projectRecord,
         mcpTools: options.mcpTools,
         skills: options.skills,
@@ -739,6 +829,11 @@ export function createSubagentDelegationTool(options: {
         isCancelled: options.isCancelled,
         runId: options.runId,
         fullAccess: options.fullAccess,
+        reasoningEffort: options.reasoningEffort,
+        mode: options.mode,
+        extraTools: options.extraTools,
+        clientOverride: options.clientOverride,
+        signal: options.signal,
       });
     },
     {

@@ -12,7 +12,8 @@ import {
   Clock,
   CheckCircle2,
   CircleDot,
-  Circle
+  Circle,
+  FolderOpen,
 } from "lucide-react";
 
 export interface InspectorTask {
@@ -36,6 +37,8 @@ export interface CodeInspectorSidebarProps {
   onOpenTerminal?: () => void;
   onOpenBrowser: () => void;
   onOpenMemory?: () => void;
+  onOpenArtifacts?: () => void;
+  artifactsCount?: number;
   onNavigateUrl: (url: string) => void;
   onOpenAllDaemons: () => void;
 }
@@ -48,6 +51,8 @@ export const CodeInspectorSidebar: React.FC<CodeInspectorSidebarProps> = ({
   onOpenTerminal,
   onOpenBrowser,
   onOpenMemory,
+  onOpenArtifacts,
+  artifactsCount,
   onNavigateUrl,
   onOpenAllDaemons,
 }) => {
@@ -75,19 +80,9 @@ export const CodeInspectorSidebar: React.FC<CodeInspectorSidebarProps> = ({
     setSearchQuery("");
   };
 
-  // Fallback seed tasks if none exist so it looks immediately populated like the Antigravity design
-  const displayTasks: InspectorTask[] = tasks.length > 0 ? tasks : [
-    { id: "task-1", name: "Run unit tests", status: "stopped", command: "npm test" },
-    { id: "task-2", name: "Run npm.cmd test", status: "stopped", command: "npm.cmd test" },
-    { id: "task-3", name: "Run all test files", status: "crashed", command: "npm test --all" },
-    { id: "task-4", name: "10s timer", status: "timer", command: "timer" },
-  ];
+  const displayTasks: InspectorTask[] = tasks;
 
-  // Fallback seed goals if none exist yet
-  const displayGoals: InspectorGoal[] = goals.length > 0 ? goals : [
-    { id: "goal-1", text: "fix it", status: "completed" },
-    { id: "goal-2", text: "make that artifact sidebar fully functional, and remove buttons i...", status: "completed" },
-  ];
+  const displayGoals: InspectorGoal[] = goals;
 
   return (
     <div className="code-inspector-sidebar" role="region" aria-label="Workbench Inspector">
@@ -165,13 +160,25 @@ export const CodeInspectorSidebar: React.FC<CodeInspectorSidebarProps> = ({
             <span>Memory</span>
           </button>
         )}
+
+        {onOpenArtifacts && (
+          <button
+            type="button"
+            className="inspector-action-item"
+            onClick={onOpenArtifacts}
+            title="View artifacts generated in this session"
+          >
+            <FolderOpen size={14} className="inspector-action-icon" />
+            <span>Artifacts{typeof artifactsCount === "number" && artifactsCount > 0 ? ` (${artifactsCount})` : ""}</span>
+          </button>
+        )}
       </div>
 
       {/* Background Tasks Section */}
       <div className="inspector-section">
         <div className="inspector-section-header">
           <span className="inspector-section-title">Background Tasks</span>
-          <span className="inspector-section-count">{tasks.length > 0 ? tasks.length : 31}</span>
+          <span className="inspector-section-count">{tasks.length}</span>
         </div>
 
         <div className="inspector-tasks-list">

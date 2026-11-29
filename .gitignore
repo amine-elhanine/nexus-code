@@ -18,3 +18,4 @@ reports/
 test-output.log
 .tmp-*
 test/.renderer-build/
+.agents/teamwork/
