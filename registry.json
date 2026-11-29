@@ -12,7 +12,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/a11y-architect.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/a11y-architect.zip",
+      "sha256": "d23043560acdab71e3fbbdd2ae7fa8867e21e3e85fddb8b333b9d2ec52eca0ad"
     },
     {
       "id": "agent-evaluator",
@@ -26,7 +27,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/agent-evaluator.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/agent-evaluator.zip",
+      "sha256": "b2f996afdd069b9d1eb7f6b5f231284c0a49dda690b86fac016cdb665b0a39a7"
     },
     {
       "id": "agent-self-evaluation",
@@ -37,7 +39,8 @@
       "capabilities": [
         "skills"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/agent-self-evaluation.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/agent-self-evaluation.zip",
+      "sha256": "54bef9abe64084f77e7180c08325dcea55e7cdda3603f9f3d72b8d122a76b4e9"
     },
     {
       "id": "rules-angular",
@@ -51,7 +54,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-angular.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-angular.zip",
+      "sha256": "9f01b94179f03399e0d89ddf08bdab1a6e798846109308556b560ba9bfd8ed51"
     },
     {
       "id": "api-design",
@@ -65,7 +69,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/api-design.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/api-design.zip",
+      "sha256": "14edbbb4fb96c585cdbe4a4dd8a41f1daf690c2d4434f292d5302073da919923"
     },
     {
       "id": "architecture-decision-records",
@@ -79,7 +84,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/architecture-decision-records.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/architecture-decision-records.zip",
+      "sha256": "bdd8409b9dc685ed72094e2b50b3b8f07a63f7b5876390e990c6587f9886d988"
     },
     {
       "id": "rules-arkts",
@@ -93,7 +99,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-arkts.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-arkts.zip",
+      "sha256": "cf2e19300d46d7889f7c1215e01e859e1c83a8d141e949ccf03b0b06267f7538"
     },
     {
       "id": "article-writing",
@@ -107,7 +114,8 @@
       "modes": [
         "home"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/article-writing.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/article-writing.zip",
+      "sha256": "3dae118143331215c1387339161b05a062697ef21510fc5f840815f971f2a5f4"
     },
     {
       "id": "backend-patterns",
@@ -121,7 +129,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/backend-patterns.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/backend-patterns.zip",
+      "sha256": "e164d2544471cfd8503c5a2438cc3a5cadd61ad2fe942027bdd0646d317bf8c4"
     },
     {
       "id": "build-fix",
@@ -135,7 +144,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/build-fix.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/build-fix.zip",
+      "sha256": "c80fe79317e73e14766b37b619deb49c2a4aaabdbd71940537cc2aff6e0d3747"
     },
     {
       "id": "bun-runtime",
@@ -149,7 +159,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/bun-runtime.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/bun-runtime.zip",
+      "sha256": "12d625242d67e6c8774086dcb775023fba099643e06224a4b4ae3c6a34030d46"
     },
     {
       "id": "code-architect",
@@ -163,7 +174,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/code-architect.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/code-architect.zip",
+      "sha256": "afd55d5543081928b506f67c8d9c51cc1fbf3401917f60d50c2bee7ed5b043a6"
     },
     {
       "id": "code-explorer",
@@ -177,7 +189,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/code-explorer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/code-explorer.zip",
+      "sha256": "2304d3fe832eb0a3d13eaeb65444e20ca847cc8359b8a265dac7ab6afc0cb66c"
     },
     {
       "id": "code-review",
@@ -191,7 +204,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/code-review.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/code-review.zip",
+      "sha256": "6079762c867a6f2f74079c5744b646f1add8caa831da3e4e4ce439ba0393a6ab"
     },
     {
       "id": "code-simplifier",
@@ -205,7 +219,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/code-simplifier.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/code-simplifier.zip",
+      "sha256": "c92308802142901fd8195295f1fc2944ec3049917243f125316ee610f5b9dfbf"
     },
     {
       "id": "codebase-onboarding",
@@ -219,7 +234,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/codebase-onboarding.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/codebase-onboarding.zip",
+      "sha256": "f9597abb2a00859d8b2e5166b08406440789ee53dde7d50deac615d3671306c8"
     },
     {
       "id": "comment-analyzer",
@@ -233,7 +249,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/comment-analyzer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/comment-analyzer.zip",
+      "sha256": "b32b49bc9d512b43dd7191e661384962f475ade5815da22c16894c647f09db1b"
     },
     {
       "id": "rules-common",
@@ -247,7 +264,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-common.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-common.zip",
+      "sha256": "f52d6914af6c390879c288a16d6d82d1ec84da01024919423a3bb4d62ff46b08"
     },
     {
       "id": "content-engine",
@@ -261,7 +279,8 @@
       "modes": [
         "home"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/content-engine.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/content-engine.zip",
+      "sha256": "456aed840d147285586dc2990f8012b0c282fbfb366de3be160bd451910554a2"
     },
     {
       "id": "cpp-build",
@@ -275,7 +294,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/cpp-build.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/cpp-build.zip",
+      "sha256": "561dd96144336701ef1bbd6ec65a3a64544f579f6db266c2bc76f5865137907c"
     },
     {
       "id": "cpp-build-resolver",
@@ -289,7 +309,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/cpp-build-resolver.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/cpp-build-resolver.zip",
+      "sha256": "f10fb45f5af74c9b7531a6c49add9798592a0b91f907c4295d326461cb08314f"
     },
     {
       "id": "cpp-review",
@@ -303,7 +324,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/cpp-review.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/cpp-review.zip",
+      "sha256": "f978cfbfc743cf1714943a6287e100436481cfb037e1d190842fac97adbc0e4c"
     },
     {
       "id": "cpp-reviewer",
@@ -317,7 +339,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/cpp-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/cpp-reviewer.zip",
+      "sha256": "1e6ed463d9008514bb3cd5eb9a650ce4d3ba868455c9ffee4cf98f55bf16d07b"
     },
     {
       "id": "rules-cpp",
@@ -331,7 +354,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-cpp.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-cpp.zip",
+      "sha256": "1c44242df90ad40666654797631424703b08f3b081b779cea4793442ebd06dd9"
     },
     {
       "id": "cpp-test",
@@ -345,7 +369,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/cpp-test.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/cpp-test.zip",
+      "sha256": "863fb26c2f84a9eb257b424e3e61d642df05cdd61f14dcb672bcfb05725f1a8e"
     },
     {
       "id": "csharp-reviewer",
@@ -359,7 +384,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/csharp-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/csharp-reviewer.zip",
+      "sha256": "1c9e0f37ffdb25cdfeaa46487e01b3324bb35b776c6ad5204d46f4f830cc8002"
     },
     {
       "id": "rules-csharp",
@@ -373,7 +399,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-csharp.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-csharp.zip",
+      "sha256": "6f9e30cf7045544aa4e0f76350d335c8d2831347384379dc5eff7738739a6b65"
     },
     {
       "id": "dart-build-resolver",
@@ -387,7 +414,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/dart-build-resolver.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/dart-build-resolver.zip",
+      "sha256": "59cac80218b772f971ef7daab31ba84801ab0e95b496393c07bc8d68784d8c9b"
     },
     {
       "id": "rules-dart",
@@ -401,7 +429,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-dart.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-dart.zip",
+      "sha256": "5d66d9ec274d06954fbf65f614f30b0dac79e506eb28a8aa7998da459a305883"
     },
     {
       "id": "data-scraper-agent",
@@ -415,7 +444,8 @@
       "modes": [
         "home"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/data-scraper-agent.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/data-scraper-agent.zip",
+      "sha256": "4245ce2c488e95d3249833b3e54def186a58b1ac21984cb2d76feb1f188f97dc"
     },
     {
       "id": "database-migrations",
@@ -429,7 +459,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/database-migrations.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/database-migrations.zip",
+      "sha256": "15f855f5e341ada367c64be65f12127d8883219c880e46a8d37561f99cbe3535"
     },
     {
       "id": "deep-research",
@@ -440,7 +471,8 @@
       "capabilities": [
         "skills"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/deep-research.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/deep-research.zip",
+      "sha256": "56404fa1f3d812fe770a40c6fe5da2b4af2060f271f44f8ab76c064f923db5aa"
     },
     {
       "id": "deployment-patterns",
@@ -454,7 +486,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/deployment-patterns.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/deployment-patterns.zip",
+      "sha256": "21ccb16ea1b4abd25ff2698800cd40e20282c19b58d0ca7b1473bb3dcd683cc8"
     },
     {
       "id": "design-system",
@@ -468,7 +501,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/design-system.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/design-system.zip",
+      "sha256": "108b2326f032cfb5f3856151490970b35ab051b4168668a8e0284a1499726c09"
     },
     {
       "id": "django-build-resolver",
@@ -482,7 +516,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/django-build-resolver.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/django-build-resolver.zip",
+      "sha256": "9f63c7333570be5e9c20c0a0dcd4ae0a41d709ed95c2f047ed2ff8b95c1ae04e"
     },
     {
       "id": "django-reviewer",
@@ -496,7 +531,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/django-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/django-reviewer.zip",
+      "sha256": "8c02a793fa8d54e7315529eaa4117ba267f95f2db67f200f5d311e699b2abfaf"
     },
     {
       "id": "doc-updater",
@@ -510,7 +546,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/doc-updater.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/doc-updater.zip",
+      "sha256": "9a5269f77210ac79d3d59adad2db1e2c4ebaa371925e398fd27b67140cb466cf"
     },
     {
       "id": "docker-patterns",
@@ -524,7 +561,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/docker-patterns.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/docker-patterns.zip",
+      "sha256": "9c62c0601705ecb913d4aa54469f38628d7e34e368fd25f12920384e3904f707"
     },
     {
       "id": "docs-lookup",
@@ -538,7 +576,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/docs-lookup.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/docs-lookup.zip",
+      "sha256": "9ead034b5fd567ae7fa501c624a8fe85b31a95bb91397b76277c2583132fecc2"
     },
     {
       "id": "documentation-lookup",
@@ -549,7 +588,8 @@
       "capabilities": [
         "skills"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/documentation-lookup.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/documentation-lookup.zip",
+      "sha256": "9e3ae694509d25f0289c0833aaa0cbd9ed04a803fde39af71a84d2b866b57497"
     },
     {
       "id": "docx",
@@ -560,7 +600,8 @@
       "capabilities": [
         "skills"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/docx.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/docx.zip",
+      "sha256": "c61c0852176073ceb241cdcefd6f060406cbf67afb4122ef5de6bda660e5ea99"
     },
     {
       "id": "e2e-runner",
@@ -574,7 +615,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/e2e-runner.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/e2e-runner.zip",
+      "sha256": "077d41563a9976fa99d4fccff26e02dda10a3d43d2d37b6799d4624c9a7391e0"
     },
     {
       "id": "error-handling",
@@ -588,7 +630,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/error-handling.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/error-handling.zip",
+      "sha256": "63bdc162d8d6206aab0df5d0e99c6309576c6157c8022f4cd0e8273c35858931"
     },
     {
       "id": "eval-harness",
@@ -602,7 +645,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/eval-harness.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/eval-harness.zip",
+      "sha256": "46e137515d99379bc18b245668d7e12a66b9ee462a97a8dd5811a62af468971e"
     },
     {
       "id": "exa-search",
@@ -613,7 +657,8 @@
       "capabilities": [
         "skills"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/exa-search.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/exa-search.zip",
+      "sha256": "600c56e9d7aecc96e52433d52717e746a49e83db7fb0f428ea1f8ff0a1452a1e"
     },
     {
       "id": "fastapi-review",
@@ -627,7 +672,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/fastapi-review.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/fastapi-review.zip",
+      "sha256": "a8fc3ec355215889c02472783cd036f3a3c19ca81c4d28162d3ace7e3c4df953"
     },
     {
       "id": "fastapi-reviewer",
@@ -641,7 +687,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/fastapi-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/fastapi-reviewer.zip",
+      "sha256": "befcf0f323bb4143161ec8231936aeb5385a4aed2dcc79fc3953b2acf5cbff42"
     },
     {
       "id": "feature-dev",
@@ -655,7 +702,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/feature-dev.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/feature-dev.zip",
+      "sha256": "2269f3b6388e0368f623ef6ec290dee37b4108313e486bcebf3c7a0bee93c14b"
     },
     {
       "id": "flox-environments",
@@ -669,7 +717,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/flox-environments.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/flox-environments.zip",
+      "sha256": "b7ad0c605983cc1466e03c08fed61b34d8c72aa053600db8ae1b0bea2bb07636"
     },
     {
       "id": "flutter-build",
@@ -683,7 +732,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/flutter-build.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/flutter-build.zip",
+      "sha256": "8d3ce95fe4d7791b01ad8d9abe4ec59f526de800d9c492134dd553e1b39ef73e"
     },
     {
       "id": "flutter-review",
@@ -697,7 +747,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/flutter-review.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/flutter-review.zip",
+      "sha256": "46454ff18e720982233e646a875bd82e3861410c05c500581a7ebd8e22d4ee33"
     },
     {
       "id": "flutter-reviewer",
@@ -711,7 +762,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/flutter-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/flutter-reviewer.zip",
+      "sha256": "e5b16a2a2d781caba03b71d5ed51db545481488ae04aae05f015bc26569941cf"
     },
     {
       "id": "flutter-test",
@@ -725,7 +777,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/flutter-test.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/flutter-test.zip",
+      "sha256": "2879073ffb36cd4cc37d4bbbd96cd749f18dbef837c938201740f62a8ad688e6"
     },
     {
       "id": "frontend-a11y",
@@ -739,7 +792,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/frontend-a11y.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/frontend-a11y.zip",
+      "sha256": "c56441a4808ed22b2c7533a35a4c9e1c56a28b867b5eb11482d2c61f5839a596"
     },
     {
       "id": "frontend-design-direction",
@@ -753,7 +807,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/frontend-design-direction.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/frontend-design-direction.zip",
+      "sha256": "050a731b897cd9c47b1ca976c8f26108e45bbb331ba144d68767b20f96c668a8"
     },
     {
       "id": "frontend-patterns",
@@ -767,7 +822,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/frontend-patterns.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/frontend-patterns.zip",
+      "sha256": "58f3a01c6d4f520dd92f5fde334bbe497adab5a9306622d8b883c8bdd2a00aca"
     },
     {
       "id": "fsharp-reviewer",
@@ -781,7 +837,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/fsharp-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/fsharp-reviewer.zip",
+      "sha256": "5434ce8d47dd99080e58b733f9c9afe29ce098e5aeeef8cc5a99083e39b21762"
     },
     {
       "id": "rules-fsharp",
@@ -795,7 +852,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-fsharp.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-fsharp.zip",
+      "sha256": "7617cef67e012a75c0e5ad3efb88d47394845610ba787e1b1811f86489c59852"
     },
     {
       "id": "gan-build",
@@ -809,7 +867,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/gan-build.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/gan-build.zip",
+      "sha256": "3f1ea1a0786e5f281c920b2a7af1c8e4cc3a3a3cfeaa63f681f6fecf56d5251e"
     },
     {
       "id": "gan-design",
@@ -823,7 +882,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/gan-design.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/gan-design.zip",
+      "sha256": "067848cdc78eb8fbdfaff8a5c31a70b75d49dab2c710cf80482af2d8725a162c"
     },
     {
       "id": "gan-evaluator",
@@ -837,7 +897,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/gan-evaluator.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/gan-evaluator.zip",
+      "sha256": "47290d18ae0637e369e000123eee3fe6e2b5f111533caf2d7d4b713118d3eecb"
     },
     {
       "id": "gan-generator",
@@ -851,7 +912,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/gan-generator.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/gan-generator.zip",
+      "sha256": "7e9b2728482927d085e3f0cba4bcee8a30bd493f29f8977cd6c553c96aa74d3d"
     },
     {
       "id": "gan-planner",
@@ -865,7 +927,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/gan-planner.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/gan-planner.zip",
+      "sha256": "07c35dba2585fc4b91b2589e3028d0802d8273d10c0770affeeba91d45290f46"
     },
     {
       "id": "go-build",
@@ -879,7 +942,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/go-build.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/go-build.zip",
+      "sha256": "0429b1773ae9e6ac9b8f9b7b5a07dd11664b48cebea60f951cf640d87bec49e7"
     },
     {
       "id": "go-build-resolver",
@@ -893,7 +957,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/go-build-resolver.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/go-build-resolver.zip",
+      "sha256": "f3edf24fee6a82b3b95a4e5d267e3520d3556793760ee9d1e3a0170bec66aa80"
     },
     {
       "id": "go-review",
@@ -907,7 +972,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/go-review.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/go-review.zip",
+      "sha256": "4371d0d311154c9226afa949877f2ca7c910b35f6e1725858b7fd12898ab5987"
     },
     {
       "id": "go-reviewer",
@@ -921,7 +987,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/go-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/go-reviewer.zip",
+      "sha256": "f11f73df198b305430b64e29cfd5024c34194fb423a1d18baa5a0f3a4ff9d63c"
     },
     {
       "id": "go-test",
@@ -935,7 +1002,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/go-test.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/go-test.zip",
+      "sha256": "52bca9a8f76ae1e2bab917f944d5eea41d5eb1907109d9cf5273d446acd7f221"
     },
     {
       "id": "rules-golang",
@@ -949,7 +1017,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-golang.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-golang.zip",
+      "sha256": "afb5357f13c265ac3d88d4f6d254cd6fb92051c8ea0b20827acde5528a8cc858"
     },
     {
       "id": "gradle-build",
@@ -963,7 +1032,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/gradle-build.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/gradle-build.zip",
+      "sha256": "16e40230e4c831cc53ca7a3e484b53e23e25a8a3eb88398c0239698c93993b04"
     },
     {
       "id": "harmonyos-app-resolver",
@@ -977,7 +1047,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/harmonyos-app-resolver.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/harmonyos-app-resolver.zip",
+      "sha256": "4134bba6144ec6a7b7ee1ce5949768151e10198e6eead3af5b49ffc5dcaadf2e"
     },
     {
       "id": "hexagonal-architecture",
@@ -991,7 +1062,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/hexagonal-architecture.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/hexagonal-architecture.zip",
+      "sha256": "4c0a4284d71d8802289d54f33c07d0b656fca4ece7ae61a663627973faf82d08"
     },
     {
       "id": "init",
@@ -1005,7 +1077,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/init.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/init.zip",
+      "sha256": "d50910717e17c97c0b62224007f1ac3870999c96b87382ba2f2fee109dcb316b"
     },
     {
       "id": "java-build-resolver",
@@ -1019,7 +1092,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/java-build-resolver.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/java-build-resolver.zip",
+      "sha256": "94e3dae62428ccf5aea98b0d0443aaa18e6a1919daecbaea153748e3b6ce3221"
     },
     {
       "id": "java-reviewer",
@@ -1033,7 +1107,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/java-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/java-reviewer.zip",
+      "sha256": "b8d30a2bb4b6e4bdb7360a6aaeac4db25bfab56169d69de7630f449553b2149e"
     },
     {
       "id": "rules-java",
@@ -1047,7 +1122,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-java.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-java.zip",
+      "sha256": "fd875872ad1d11d9163b61b85cddfa9646bd307bc1c594256b6d90c8a0dc500c"
     },
     {
       "id": "knowledge-ops",
@@ -1058,7 +1134,8 @@
       "capabilities": [
         "skills"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/knowledge-ops.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/knowledge-ops.zip",
+      "sha256": "20664e2d94f95ea52786c466d1240d1332d2340928161ce1ed3e89902d731919"
     },
     {
       "id": "kotlin-build",
@@ -1072,7 +1149,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/kotlin-build.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/kotlin-build.zip",
+      "sha256": "bb4d16d49263f7da03f3b5cc31db553e901c98106cbddc6b5c362cb6ecfc173a"
     },
     {
       "id": "kotlin-build-resolver",
@@ -1086,7 +1164,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/kotlin-build-resolver.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/kotlin-build-resolver.zip",
+      "sha256": "4b67582ca79fcebe1e95c3a950dc14ef0259ab56bab630e6b555f6862623c917"
     },
     {
       "id": "kotlin-review",
@@ -1100,7 +1179,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/kotlin-review.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/kotlin-review.zip",
+      "sha256": "6be820b8e8c442da77719628008cc22d7dac3f9966300b2ee1bfc488fdbea5ce"
     },
     {
       "id": "kotlin-reviewer",
@@ -1114,7 +1194,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/kotlin-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/kotlin-reviewer.zip",
+      "sha256": "bd8ab39e925c8caf4406505d25d386369fce967fb23726785fdee9fbe5b57f73"
     },
     {
       "id": "rules-kotlin",
@@ -1128,7 +1209,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-kotlin.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-kotlin.zip",
+      "sha256": "dbfd8221e961497fd4eb29d229265970cad96aea434de19eb4a0acd465db9ee0"
     },
     {
       "id": "kotlin-test",
@@ -1142,7 +1224,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/kotlin-test.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/kotlin-test.zip",
+      "sha256": "88372113870dddd9e9b4019abfbc503d87e6aa2b39a915db6dc23076353693a3"
     },
     {
       "id": "latency-critical-systems",
@@ -1156,7 +1239,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/latency-critical-systems.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/latency-critical-systems.zip",
+      "sha256": "494960c6db621698967fb3635b624360064a9130296af66eec776dc97af000c0"
     },
     {
       "id": "loop-operator",
@@ -1170,7 +1254,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/loop-operator.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/loop-operator.zip",
+      "sha256": "3662dd41218204d8c550bfb10bb891d5e096f3ba8ae9182062a1e7f0754d9681"
     },
     {
       "id": "mle-reviewer",
@@ -1184,7 +1269,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/mle-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/mle-reviewer.zip",
+      "sha256": "97ae6c98b48c02c163c9efbeec4be05ff8a17efbb5e22b7ccb3b895652e73697"
     },
     {
       "id": "rules-nuxt",
@@ -1198,7 +1284,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-nuxt.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-nuxt.zip",
+      "sha256": "f8f4951f319d3e6e5ffe2c95c603f47376bdd973f1ad6799951479b0e6bff3d4"
     },
     {
       "id": "opensource-forker",
@@ -1212,7 +1299,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/opensource-forker.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/opensource-forker.zip",
+      "sha256": "222a22925f2c78c38e4d564cf98e7dcb70be2c32fcacb34f743c8978712f4284"
     },
     {
       "id": "opensource-packager",
@@ -1226,7 +1314,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/opensource-packager.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/opensource-packager.zip",
+      "sha256": "10d447365809b65bfcbc906885086ebb78d992a79e647b2c929c7938ac57e270"
     },
     {
       "id": "opensource-pipeline",
@@ -1240,7 +1329,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/opensource-pipeline.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/opensource-pipeline.zip",
+      "sha256": "29d510127993a092c9be6e23fb5e25a9a9fed1642e01d04a01471932b07bc6cf"
     },
     {
       "id": "opensource-sanitizer",
@@ -1254,7 +1344,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/opensource-sanitizer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/opensource-sanitizer.zip",
+      "sha256": "db2f53acecd8911958099b37e48660b9f064cace0b4a06ae14b8ace52a321057"
     },
     {
       "id": "pdf",
@@ -1265,7 +1356,8 @@
       "capabilities": [
         "skills"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/pdf.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/pdf.zip",
+      "sha256": "6b725441fa7ff0970b8e2a82997ada9c3738c68c8a7457322bc05b752f68517d"
     },
     {
       "id": "performance-optimizer",
@@ -1279,7 +1371,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/performance-optimizer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/performance-optimizer.zip",
+      "sha256": "8ed1c401c650334fc8af4e6bd3c074003a239d996248781e3337a039df821c91"
     },
     {
       "id": "rules-perl",
@@ -1293,7 +1386,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-perl.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-perl.zip",
+      "sha256": "d0911d3d8d877091f57485d1be0305f4183b3b48056c3ec5d31678ff512bdc19"
     },
     {
       "id": "php-reviewer",
@@ -1307,7 +1401,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/php-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/php-reviewer.zip",
+      "sha256": "d472a3719b05b30ed8d186477e6b146c52046706784c3190c4de45d312b3fc0c"
     },
     {
       "id": "rules-php",
@@ -1321,7 +1416,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-php.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-php.zip",
+      "sha256": "97e6d6be493dc2a37d1693b54eca179f506d7d5ea3c55b72a1e6265bfefbccb8"
     },
     {
       "id": "planner",
@@ -1335,7 +1431,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/planner.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/planner.zip",
+      "sha256": "d97a1e1f12bd942edcc62ba575166c5a863f6ce28674d20c422b79856e68fb3a"
     },
     {
       "id": "postgres-patterns",
@@ -1349,7 +1446,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/postgres-patterns.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/postgres-patterns.zip",
+      "sha256": "6dd94b5c47c1cf063e8449a07adf271eecdb2d67fe825e27ba737b896c8ed5d4"
     },
     {
       "id": "pptx",
@@ -1360,7 +1458,8 @@
       "capabilities": [
         "skills"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/pptx.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/pptx.zip",
+      "sha256": "11704f5db6a0a5cbc1f88a733c5bfeee454c36535f22e56f9482044b721f4282"
     },
     {
       "id": "pr",
@@ -1374,7 +1473,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/pr.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/pr.zip",
+      "sha256": "075289d016755c8924d87f4bee873e2b3d09fa924ef570660e3ab73f6ca70645"
     },
     {
       "id": "pr-test-analyzer",
@@ -1388,7 +1488,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/pr-test-analyzer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/pr-test-analyzer.zip",
+      "sha256": "c2b770e61fe775d1a1799201478784d1946eb5c4a884aaa16fe1091f7d6b751f"
     },
     {
       "id": "prisma-patterns",
@@ -1402,7 +1503,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/prisma-patterns.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/prisma-patterns.zip",
+      "sha256": "03e0a84debf55b382fb9579fc71f0955f106e80a541472d66dc8d277040bccd4"
     },
     {
       "id": "prompt-optimizer",
@@ -1413,7 +1515,8 @@
       "capabilities": [
         "skills"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/prompt-optimizer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/prompt-optimizer.zip",
+      "sha256": "eb4dce65aebea96f85059a6eda41068b69ba6cf05d0ad96c95bfc9270a92637b"
     },
     {
       "id": "python-patterns",
@@ -1427,7 +1530,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/python-patterns.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/python-patterns.zip",
+      "sha256": "2f3ecf87c3a98d0a445fd3f17a68014fbb33d4a3d20e59622390a56ada11067a"
     },
     {
       "id": "python-review",
@@ -1441,7 +1545,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/python-review.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/python-review.zip",
+      "sha256": "95b7c72c157fb1011496fe825ec5b36a918dd0944a4427a62618b86fe452d2d4"
     },
     {
       "id": "python-reviewer",
@@ -1455,7 +1560,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/python-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/python-reviewer.zip",
+      "sha256": "62ee903841a49cf96df4d420f0a304b08e854c3eb2435f5d853e73c976b07650"
     },
     {
       "id": "rules-python",
@@ -1469,7 +1575,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-python.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-python.zip",
+      "sha256": "7627a301430ce70a38fc80419ff769bda5ce76d57cac77a6c1dd0ab0a76bca4c"
     },
     {
       "id": "python-testing",
@@ -1483,7 +1590,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/python-testing.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/python-testing.zip",
+      "sha256": "7f69d3d46c8f2794ee5d91d307c159d4770684f5ee0903c06ff64362330ffb83"
     },
     {
       "id": "pytorch-build-resolver",
@@ -1497,7 +1605,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/pytorch-build-resolver.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/pytorch-build-resolver.zip",
+      "sha256": "fac6f65747ced3e889cd28b31ddaedf40fd95464b870764091d8d3a936416ec7"
     },
     {
       "id": "rag-pipeline-reviewer",
@@ -1511,7 +1620,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rag-pipeline-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rag-pipeline-reviewer.zip",
+      "sha256": "66c8a570e509c4de30a50c13287e354c9c129db42576d25245ba5d9fa64b2904"
     },
     {
       "id": "react-build",
@@ -1525,7 +1635,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-build.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-build.zip",
+      "sha256": "a25262cbe2024436350d1cca97241deb49263db4411dcb894426cd55710e7f15"
     },
     {
       "id": "react-build-resolver",
@@ -1539,7 +1650,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-build-resolver.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-build-resolver.zip",
+      "sha256": "87ee58a7363b72f56b41a0c5e2e322e5b6107c45fda61c8e6b78803cb1349a0c"
     },
     {
       "id": "rules-react-native",
@@ -1553,7 +1665,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-react-native.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-react-native.zip",
+      "sha256": "000cfccc5eb9026b5fee6dbbbcf90ed05c12d47c2ca5c05b08e02e762ecafcad"
     },
     {
       "id": "react-patterns",
@@ -1567,7 +1680,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-patterns.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-patterns.zip",
+      "sha256": "29a11a10dd362eccbea0ea874d81cc5e80c457a8bcdaf9a80c6aca63137fdb4e"
     },
     {
       "id": "react-performance",
@@ -1581,7 +1695,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-performance.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-performance.zip",
+      "sha256": "b2d8d0e9233b9c087835ed79c1907ac89a5d4499b448d4cff31ca2009e033ec3"
     },
     {
       "id": "react-review",
@@ -1595,7 +1710,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-review.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-review.zip",
+      "sha256": "2512245071e50487b72332b3b152cda567d2685f23b85c68d6be3aeaf9a47bcf"
     },
     {
       "id": "react-reviewer",
@@ -1609,7 +1725,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-reviewer.zip",
+      "sha256": "20e2ce2beb0cc8eedd84f2f5ac6ae3d53e41ab0d16afcbc4d9a4e084ad4ab2da"
     },
     {
       "id": "rules-react",
@@ -1623,7 +1740,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-react.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-react.zip",
+      "sha256": "239a7cdfaf4b50b27d68cbff62ca26a68e8051b87827394d66e744910bee4889"
     },
     {
       "id": "react-test",
@@ -1637,7 +1755,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-test.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-test.zip",
+      "sha256": "094e3c5ec646214d57df36b131678e4db81e12af32da99a13af77fcae1c16e67"
     },
     {
       "id": "react-testing",
@@ -1651,7 +1770,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-testing.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/react-testing.zip",
+      "sha256": "46d2082f0b5162ded4ebb967ea824c6870f6536dc144f353f414f7c7fb12ed50"
     },
     {
       "id": "recursive-decision-ledger",
@@ -1665,7 +1785,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/recursive-decision-ledger.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/recursive-decision-ledger.zip",
+      "sha256": "9a42b125bd3bd1b998f470f7ad4422b48ddfafe6a6c95807123761c7aa9495a7"
     },
     {
       "id": "refactor-clean",
@@ -1679,7 +1800,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/refactor-clean.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/refactor-clean.zip",
+      "sha256": "c9840bfe32feec209f2986f24c66862154e38075df4d57964437af37118faf67"
     },
     {
       "id": "research-ops",
@@ -1690,7 +1812,8 @@
       "capabilities": [
         "skills"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/research-ops.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/research-ops.zip",
+      "sha256": "3a4c3cc10b3f14c8f0dd88a08f440b2a0b61da81354ee5746ae1f30fdd8185c4"
     },
     {
       "id": "review-pr",
@@ -1704,7 +1827,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/review-pr.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/review-pr.zip",
+      "sha256": "c87c1fec289b983d34f289ae929687a4ba0e593958aaf912124ff966c4ced202"
     },
     {
       "id": "rules-ruby",
@@ -1718,7 +1842,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-ruby.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-ruby.zip",
+      "sha256": "fb712b7e389dc373bbee1eaa336ef6fd8a737283a1a68f9fa1725be1e6397740"
     },
     {
       "id": "rust-build",
@@ -1732,7 +1857,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rust-build.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rust-build.zip",
+      "sha256": "6db45eebb7cde0df44653928a63d1c706b8167ebb97bb2407d222ca708509f0e"
     },
     {
       "id": "rust-build-resolver",
@@ -1746,7 +1872,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rust-build-resolver.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rust-build-resolver.zip",
+      "sha256": "14c828419674f71a92e569ca56f6204727e5ddf4c5bba959baf3f1eb8774e063"
     },
     {
       "id": "rust-review",
@@ -1760,7 +1887,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rust-review.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rust-review.zip",
+      "sha256": "2c83216b1e25d0e5a1449e7d4bd37df2d1f04b2b2bdf5ebd919da613aff4cdef"
     },
     {
       "id": "rust-reviewer",
@@ -1774,7 +1902,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rust-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rust-reviewer.zip",
+      "sha256": "bea202d0cc51dc06d8a27c05283e5fdcf9a978996f7ed2974ae969c0ed910c5f"
     },
     {
       "id": "rules-rust",
@@ -1788,7 +1917,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-rust.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-rust.zip",
+      "sha256": "e4e51bec6ed3ce08c095a24542da2a1531608a1a2ad8072218fc909bdb1af6de"
     },
     {
       "id": "rust-test",
@@ -1802,7 +1932,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rust-test.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rust-test.zip",
+      "sha256": "636dbc5f41a4ca9ec2a91ca2abf49e0190b3808b4dba3b9c2d4d61fbc88ed248"
     },
     {
       "id": "search-first",
@@ -1813,7 +1944,8 @@
       "capabilities": [
         "skills"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/search-first.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/search-first.zip",
+      "sha256": "ef3a18aa9b003e9e47c0130247a966fbf842962e98a2d90d982f952f895ef685"
     },
     {
       "id": "security-review",
@@ -1827,7 +1959,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/security-review.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/security-review.zip",
+      "sha256": "27212c6d393564c564221dcdbcf06d50ef2fe56708f68aedb5e5ec031ab442b8"
     },
     {
       "id": "silent-failure-hunter",
@@ -1841,7 +1974,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/silent-failure-hunter.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/silent-failure-hunter.zip",
+      "sha256": "83a268aa0fbfe8ddf3d81b47baf82f0f2d48ff0923ae24b8664f0e4a0f8bfbd4"
     },
     {
       "id": "spec-miner",
@@ -1855,7 +1989,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/spec-miner.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/spec-miner.zip",
+      "sha256": "018f35b01ee36d39fa384d212eda8e6b4796c0a8b2544285f70a3d11795caaf8"
     },
     {
       "id": "swift-build-resolver",
@@ -1869,7 +2004,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/swift-build-resolver.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/swift-build-resolver.zip",
+      "sha256": "9894272b011072f9806f33fbac85efe962c5f88bc1eaea14caa919f629aff016"
     },
     {
       "id": "swift-reviewer",
@@ -1883,7 +2019,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/swift-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/swift-reviewer.zip",
+      "sha256": "87b02997d09cc270af64d24047f3c975b87f97c0e702d53ac70dc80b5755c23f"
     },
     {
       "id": "rules-swift",
@@ -1897,7 +2034,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-swift.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-swift.zip",
+      "sha256": "9de738dcbf193e829e9f291a69d843a9a95474b83ebeeec955a20bc73dbde4a4"
     },
     {
       "id": "tdd-workflow",
@@ -1911,7 +2049,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/tdd-workflow.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/tdd-workflow.zip",
+      "sha256": "6e6b064ae5455a2e3c40c8dbe33a7a694c4f12e4766f500fdafba46ba51c9f30"
     },
     {
       "id": "test-coverage",
@@ -1925,7 +2064,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/test-coverage.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/test-coverage.zip",
+      "sha256": "8d137320b74bf68526ddb4279149952c3c6b27187a5b43f70b23e8e46dd29913"
     },
     {
       "id": "type-design-analyzer",
@@ -1939,7 +2079,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/type-design-analyzer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/type-design-analyzer.zip",
+      "sha256": "03dc45ff0329bc1c27b0dcb04d62cea296da744ce9da0f296ac2cdb79028ebd2"
     },
     {
       "id": "typescript-reviewer",
@@ -1953,7 +2094,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/typescript-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/typescript-reviewer.zip",
+      "sha256": "c25ebec2ee6dd14301ca53c966c8c56eaa82fc7e01d24f4dbfc578591c5951ff"
     },
     {
       "id": "rules-typescript",
@@ -1967,7 +2109,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-typescript.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-typescript.zip",
+      "sha256": "369baa8ec40810c84b33c02218f10ada37653a524c3b468ffe58bfaa63f446dd"
     },
     {
       "id": "update-codemaps",
@@ -1981,7 +2124,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/update-codemaps.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/update-codemaps.zip",
+      "sha256": "c912d1b8a3d0cfaa54695c828e9aa33c43fc922866677212077df9c621d2a76c"
     },
     {
       "id": "update-docs",
@@ -1995,7 +2139,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/update-docs.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/update-docs.zip",
+      "sha256": "a512dd3afd4a5a03d529a7aa740eb1225ef6cf2767a9c06362e6efc1162d9d65"
     },
     {
       "id": "vite-patterns",
@@ -2009,7 +2154,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/vite-patterns.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/vite-patterns.zip",
+      "sha256": "62b3c25e5bd0d4820cd5e883471dac542aab553568ff1fc64abdac34058deb79"
     },
     {
       "id": "vue-patterns",
@@ -2023,7 +2169,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/vue-patterns.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/vue-patterns.zip",
+      "sha256": "aeab855ce4731cc191a9c04b6557608709d0562207dbcaad0b7547188c0ac900"
     },
     {
       "id": "vue-review",
@@ -2037,7 +2184,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/vue-review.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/vue-review.zip",
+      "sha256": "97a59932a241cf370d5d5a8af2e90ad7590762d2f12888dddb3843abe79b8e95"
     },
     {
       "id": "vue-reviewer",
@@ -2051,7 +2199,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/vue-reviewer.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/vue-reviewer.zip",
+      "sha256": "06c2544945d19ea1d1e70402ba1fa7f7683efffb08c59a2e95577502f065c533"
     },
     {
       "id": "rules-vue",
@@ -2065,7 +2214,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-vue.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-vue.zip",
+      "sha256": "980a2748c9e8168c41045eedd4ab757159b5ac34edbc8ea589af016032b09dab"
     },
     {
       "id": "rules-web",
@@ -2079,7 +2229,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-web.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/rules-web.zip",
+      "sha256": "6e94479b68e6fdff57b8430de4683b1c3d58fe24204c08923395f998daedf2be"
     },
     {
       "id": "windows-desktop-e2e",
@@ -2093,7 +2244,8 @@
       "modes": [
         "code"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/windows-desktop-e2e.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/windows-desktop-e2e.zip",
+      "sha256": "c7e28183c4beaa10411b920c1a4cbe2b086bc051faa1fef3a980e1f12e6a4d72"
     },
     {
       "id": "xlsx",
@@ -2104,7 +2256,8 @@
       "capabilities": [
         "skills"
       ],
-      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/xlsx.zip"
+      "source": "https://github.com/amine-elhanine/nexus-code/releases/download/plugins-latest/xlsx.zip",
+      "sha256": "434bf0a1dfadba0ec78606d3a109bdfdaa57b20b353fdb3dd42b68c17eafa656"
     }
   ]
 }
