@@ -344,9 +344,9 @@ export function createDeliverableTool(options: {
     },
     {
       name: "create_deliverable",
-      description: `PREFERRED fast path for standard document files: generates a polished .docx/.pptx/.xlsx/.pdf/.tex/.md/.csv/.txt from your Markdown content — deterministic, no pip, no generator script, no shell. You write ONLY the content (title, sections, slides, tables) in the contract below; the file is rendered and validated for you, and the result reports the artifact's structure + content quality so you can fix problems in one follow-up call.
+      description: `PREFERRED fast path for standard .docx/.pdf/.xlsx/.tex/.md/.csv/.txt documents (and a fallback for quick rough-draft .pptx files or when script execution is unavailable): generates a polished file from your Markdown content — deterministic, no pip, no generator script, no shell. You write ONLY the content (title, sections, slides, tables) in the contract below; the file is rendered and validated for you, and the result reports the artifact's structure + content quality so you can fix problems in one follow-up call.
 ${MARKDOWN_CONTRACT}
-Use the bundled skill + generator-script path instead ONLY when the user asks for a highly custom design (specific template, charts embedded in the file, exact corporate styling). Overwrite an existing file by passing the same file_name.`,
+For full presentations (.pptx) on capable models, prefer the \`pptx\` skill + bespoke \`pptxgenjs\` generator script path so slides get custom topic-matched backgrounds, real embedded images/diagrams, bespoke varied layouts, and native charts. Use the bundled skill + generator-script path as well whenever the user asks for a highly custom design (specific template, exact corporate styling). Overwrite an existing file by passing the same file_name.`,
       schema: z.object({
         file_name: z.string().min(1).max(150).describe("Output file name, e.g. 'Quarterly Report.pptx' or 'study-guide.docx'. The correct extension is appended automatically."),
         format: z.enum(["docx", "pptx", "xlsx", "pdf", "tex", "md", "csv", "txt"]).describe("Target file format."),

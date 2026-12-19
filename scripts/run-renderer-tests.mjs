@@ -23,6 +23,7 @@ const RENDERER_TESTS = [
   "test/renderer/agent-event-pipeline.test.mjs",
   "test/renderer/extract-deliverables.test.mjs",
   "test/renderer/sanitize-html.test.mjs",
+  "test/renderer/task-timer.test.mjs",
 ];
 
 async function bundle(entry) {

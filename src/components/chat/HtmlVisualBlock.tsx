@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Code2, Eye, Maximize2, RotateCcw, Sparkles } from "lucide-react";
+import { Code2, Download, Eye, Maximize2, RotateCcw, Sparkles, Wrench } from "lucide-react";
 import {
   VISUAL_DEFAULT_HEIGHT,
   buildVisualSrcDoc,
   clampVisualHeight,
   extractVisualTitle,
+  isCanvasOr3dVisual,
 } from "../../utils/html-visual.js";
 import { useSandboxedVisualUrl } from "../../hooks/useSandboxedVisualUrl.js";
 import { clearWidgetState, loadWidgetState, saveWidgetState } from "../../utils/widget-state.js";
@@ -41,7 +42,7 @@ export function HtmlVisualBlock({
   const title = useMemo(() => extractVisualTitle(source), [source]);
 
   const [isLight, setIsLight] = useState<boolean>(readIsLightTheme);
-  const [height, setHeight] = useState<number>(VISUAL_DEFAULT_HEIGHT);
+  const [height, setHeight] = useState<number>(() => (isCanvasOr3dVisual(source) ? 540 : VISUAL_DEFAULT_HEIGHT));
   const [showSource, setShowSource] = useState<boolean>(false);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
@@ -102,6 +103,31 @@ export function HtmlVisualBlock({
   );
   const frameSource = useSandboxedVisualUrl(showSource ? undefined : srcDoc);
 
+  const handleDownloadHtml = () => {
+    try {
+      const hasShell = /<!doctype\s+html|<html[\s>]/i.test(source);
+      const htmlContent = hasShell
+        ? source
+        : `<!doctype html>\n<html>\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>${title.replace(/[<>&]/g, "")}</title>\n</head>\n<body>\n${source}\n</body>\n</html>`;
+      const blob = new Blob([htmlContent], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const slug = (title || "interactive-visual").replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase() || "interactive-visual";
+      a.download = `${slug}.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      // Best-effort download
+    }
+  };
+
+  const handleFixRuntimeError = () => {
+    if (!runtimeError) return;
+    const prompt = `Fix this JavaScript runtime error in the "${title}" interactive visual and re-output the complete fixed \`\`\`visual block:\n\n${runtimeError}`.slice(0, 600);
+    window.dispatchEvent(new CustomEvent("nexus:widget-ask", { detail: prompt }));
+  };
+
   return (
     <div
       className={`html-visual-block${fullscreen ? " is-fullscreen" : ""}`}
@@ -119,6 +145,15 @@ export function HtmlVisualBlock({
           <span className="html-visual-badge">INTERACTIVE VISUAL</span>
         )}
         <div className="html-visual-actions">
+          <button
+            type="button"
+            className="html-visual-icon-btn"
+            onClick={handleDownloadHtml}
+            title="Download standalone HTML"
+            aria-label="Download HTML"
+          >
+            <Download size={12} />
+          </button>
           <button
             type="button"
             className="html-visual-icon-btn"
@@ -154,6 +189,23 @@ export function HtmlVisualBlock({
           ) : null}
         </div>
       </div>
+
+      {runtimeError && !showSource ? (
+        <div className="html-visual-error-bar" role="alert">
+          <span className="html-visual-error-text" title={runtimeError}>
+            {runtimeError}
+          </span>
+          <button
+            type="button"
+            className="html-visual-fix-btn"
+            onClick={handleFixRuntimeError}
+            title="Ask Nexus to fix this runtime error"
+          >
+            <Wrench size={11} />
+            <span>Fix error</span>
+          </button>
+        </div>
+      ) : null}
 
       {showSource ? (
         <pre className="html-visual-source">

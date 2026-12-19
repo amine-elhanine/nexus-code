@@ -61,6 +61,7 @@ export function detectIncompleteAgentTurn(input: IncompleteTurnInput): Incomplet
   const trimmed = String(response || "").trim();
 
   if (stopReason === "length") {
+    if (!trimmed) return { incomplete: false };
     return {
       incomplete: true,
       reason: "truncated",

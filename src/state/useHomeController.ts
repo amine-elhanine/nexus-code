@@ -58,6 +58,15 @@ export function useHomeController() {
   const [streamingBySession, setStreamingBySession] = useState<Record<string, string>>({});
   const [liveEvents, setLiveEvents] = useState<Record<string, ChatItem[]>>({});
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(new Set());
+  const [runStartedAtBySession, setRunStartedAtBySession] = useState<Record<string, number>>({});
+
+  const clearRunStartedAt = useCallback((bucket: string) => {
+    setRunStartedAtBySession((curr) => {
+      if (curr[bucket] === undefined) return curr;
+      const { [bucket]: _dropped, ...rest } = curr;
+      return rest;
+    });
+  }, []);
 
   // In-line session rename state
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
@@ -186,11 +195,14 @@ export function useHomeController() {
       onContextItem: (bucket, item) => setActiveSession((current) => current?.id === bucket
         ? { ...current, messages: [...current.messages, item] }
         : current),
-      onRunEnded: (bucket) => setRunningSessionIds((curr) => {
-        const next = new Set(curr);
-        next.delete(bucket);
-        return next;
-      }),
+      onRunEnded: (bucket) => {
+        setRunningSessionIds((curr) => {
+          const next = new Set(curr);
+          next.delete(bucket);
+          return next;
+        });
+        clearRunStartedAt(bucket);
+      },
       onFinal: (bucket, event, log) => {
         // Deterministic display (Code parity): fold the final item into the
         // local transcript NOW from the event itself. The backend refetch
@@ -414,6 +426,7 @@ export function useHomeController() {
         return rest;
       });
       setRunningSessionIds((curr) => new Set(curr).add(sessionId));
+      setRunStartedAtBySession((curr) => ({ ...curr, [sessionId]: Date.now() }));
 
       // Optimistic auto-title (backend persists the same rule): name the chat
       // after the first sent message while it still has the default title.
@@ -474,6 +487,7 @@ export function useHomeController() {
           next.delete(sessionId);
           return next;
         });
+        clearRunStartedAt(sessionId);
         const fresh = await api.activateHomeSession(sessionId);
         if (fresh) {
           // Same never-clobber AND never-hijack rule as the event path: if
@@ -510,6 +524,7 @@ export function useHomeController() {
   }, [api]);
 
   const running = Boolean(activeSession && runningSessionIds.has(activeSession.id));
+  const runStartedAt = activeSession ? (runStartedAtBySession[activeSession.id] ?? null) : null;
   const streamingText = activeSession ? (streamingBySession[activeSession.id] || "") : "";
   // Stable empty identities (same pattern as useAppController's
   // EMPTY_MESSAGES/EMPTY_EVENTS): a fresh `[]` per render broke effects keyed
@@ -536,6 +551,8 @@ export function useHomeController() {
     streamingText,
     liveEvents: liveEventsForActive,
     running,
+    runStartedAt,
+    runStartedAtBySession,
     sessionUsage: currentSessionUsage,
     currentMessages,
     editingSessionId,

@@ -30,12 +30,13 @@ import { toolCallSummary } from "./tool-describe.js";
 export const HOME_RESEARCH_DIGEST_CAP = 2_000;
 export const HOME_RESEARCH_MAX_STEPS = 12;
 export const HOME_RESEARCH_TIMEOUT_MS = 180_000;
+export const HOME_RESEARCH_MAX_CONCURRENT = 3;
 
 const RESEARCH_SYSTEM_PROMPT = `You are a research specialist working inside a larger task. Your ONLY job is to answer the delegated research question thoroughly, quickly, and concisely using the web/search/browse/read tools available to you.
 
 Rules:
 - You cannot write, edit, or create anything. Research and report only.
-- Stay focused and fast: run 1–2 broad searches, read at most 2–4 high-signal sources using fetch_url first (faster and cleaner Markdown), and reserve browser_inspect only for pages that fail static fetch or require JS rendering. Do not read the same source twice. Stop searching once the core facts are answered.
+- Stay focused and fast: batch independent \`web_search\` and \`fetch_url\` calls IN PARALLEL in the same turn. Run 1–2 broad searches, read at most 2–4 high-signal sources using \`fetch_url\` first (faster and cleaner Markdown), and reserve \`browser_inspect\` only for pages that fail static fetch or require JS rendering. Do not read the same source twice. Stop searching once the core facts are answered.
 - Your FINAL response is a digest delivered back to the orchestrating agent. Structure it as:
   1. Direct answer / key findings (bullet points)
   2. Concrete specifics worth reusing (names, numbers, dates, file paths, exact quotes)
@@ -63,8 +64,8 @@ export function createHomeResearchTool(options: {
 
   return tool(
     async ({ question }: { question: string }) => {
-      if (active >= 1) {
-        return "[Research failed: a research delegation is already running. Wait for it to finish, or work from its result once it returns.]";
+      if (active >= HOME_RESEARCH_MAX_CONCURRENT) {
+        return "[Research failed: too many concurrent research delegations running. Wait for one to finish before starting another.]";
       }
       const trimmed = String(question || "").trim();
       if (!trimmed) return "[Research failed: the question is required.]";
@@ -102,10 +103,16 @@ export function createHomeResearchTool(options: {
       try {
         const activeProvider = options.getProvider ? options.getProvider() : options.provider;
         const activeModel = options.getModelName ? options.getModelName() : options.modelName;
+        // Fast search/fetch gathering does not benefit from extended 32k thinking per turn;
+        // step high/max down to medium while preserving explicit low/medium settings.
+        const effectiveEffort =
+          options.reasoningEffort && /^(high|max)$/i.test(options.reasoningEffort)
+            ? "medium"
+            : options.reasoningEffort;
         const client =
           options.clientOverride ??
           (await import("./providers.js").then((m) =>
-            m.createChatModel(activeProvider, activeModel, { reasoningEffort: options.reasoningEffort })
+            m.createChatModel(activeProvider, activeModel, { reasoningEffort: effectiveEffort })
           ));
         if (!client) {
           throw new Error("Failed to initialize research model client.");
@@ -117,9 +124,21 @@ export function createHomeResearchTool(options: {
         let messages: ChatMessage[] = [userMsg(trimmed)];
         let retryCount = 0;
 
+        const microcompactResearchMessages = (msgs: ChatMessage[]) => {
+          if (msgs.length <= 8) return;
+          const keepTail = 4;
+          for (let i = 1; i < msgs.length - keepTail; i++) {
+            const m = msgs[i];
+            if (m?.role === "tool" && typeof m.content === "string" && m.content.length > 1200) {
+              m.content = `${m.content.slice(0, 1000)}\n[... earlier page content trimmed for speed (${m.content.length} chars) ...]`;
+            }
+          }
+        };
+
         const consumeStream = async () => {
           retryCount++;
           messages = sanitizeResumeCheckpoint(messages) as ChatMessage[];
+          microcompactResearchMessages(messages);
           progress.beginAttempt(messages.length);
           if (retryCount > 1 && messages.length > 1) {
             messages.push(
@@ -164,6 +183,7 @@ export function createHomeResearchTool(options: {
                 options.onEvent?.({ type: "subagent_step", subagent: { ...subagentItem } });
               } else if (event.type === "tool_result") {
                 progress.noteToolResult();
+                microcompactResearchMessages(messages);
               } else if (event.type === "done") {
                 finalText = event.answer;
               }
@@ -179,8 +199,10 @@ export function createHomeResearchTool(options: {
         try {
           answer = await withRateLimitRetry(consumeStream, {
             maxAttempts: 3,
-            baseDelayMs: 5_000,
+            baseDelayMs: 3_000,
+            maxProgressResets: 2,
             signal: activeSignal,
+            madeProgress: () => progress.madeProgress(),
             prepareAttempt: () => {
               if (isCancelled()) throw new Error("Research subagent cancelled by user");
             },

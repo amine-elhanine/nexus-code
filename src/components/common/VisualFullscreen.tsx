@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { X, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
 import { WidgetBlock } from "../chat/WidgetBlock.js";
 import { HtmlVisualBlock } from "../chat/HtmlVisualBlock.js";
@@ -114,7 +115,7 @@ export function VisualFullscreenLayer() {
   if (!detail) return null;
   const title = detail.title || (detail.kind === "widget" ? "Interactive tool" : "Visual");
 
-  return (
+  const overlay = (
     <div className="visual-fullscreen-layer" onClick={close} role="dialog" aria-modal="true" aria-label={`${title} — fullscreen view`}>
       <div className="visual-fullscreen-shell" onClick={(event) => event.stopPropagation()}>
         <div className="visual-fullscreen-toolbar" onClick={(event) => event.stopPropagation()}>
@@ -161,4 +162,6 @@ export function VisualFullscreenLayer() {
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(overlay, document.body) : overlay;
 }

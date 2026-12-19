@@ -419,6 +419,71 @@ export async function searxngSearch(query: string, baseUrl: string, maxResults: 
   }), maxResults);
 }
 
+export function parseBingRssResponse(xml: string, limit = MAX_RESULTS): WebSearchResult[] {
+  if (!xml) return [];
+  const results: WebSearchResult[] = [];
+  const stripCdata = (raw: string) => raw.replace(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/i, "$1");
+  const itemRe = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = itemRe.exec(xml)) !== null && results.length < limit) {
+    const block = match[1] || "";
+    const rawTitle = stripCdata(block.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "");
+    const rawLink = stripCdata(block.match(/<link\b[^>]*>([\s\S]*?)<\/link>/i)?.[1] || "").trim();
+    const rawDesc = stripCdata(block.match(/<description\b[^>]*>([\s\S]*?)<\/description>/i)?.[1] || "");
+    const url = safeHttpUrl(decodeHtmlEntities(rawLink));
+    if (!url) continue;
+    const title = htmlToText(decodeHtmlEntities(rawTitle)).slice(0, 160) || url;
+    const snippet = htmlToText(decodeHtmlEntities(rawDesc)).slice(0, 300);
+    results.push({ title, url, snippet });
+  }
+  return results;
+}
+
+export async function bingRssSearch(query: string, maxResults = MAX_RESULTS, _dateFilter?: string | null): Promise<WebSearchResult[]> {
+  const params = new URLSearchParams({ format: "rss", q: query });
+  const response = await fetch(`https://www.bing.com/search?${params}`, {
+    headers: {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      Accept: "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+    },
+    signal: AbortSignal.timeout(DDG_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error(`Bing RSS returned HTTP ${response.status}`);
+  return parseBingRssResponse(await response.text(), maxResults);
+}
+
+export function parseWikipediaSearchResponse(payload: unknown, limit = MAX_RESULTS): WebSearchResult[] {
+  const rows = (payload as any)?.query?.search;
+  if (!Array.isArray(rows)) return [];
+  const results: WebSearchResult[] = [];
+  for (const row of rows) {
+    if (results.length >= limit) break;
+    const title = String(row?.title || "").trim();
+    if (!title) continue;
+    const url = `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`;
+    const snippet = htmlToText(decodeHtmlEntities(String(row?.snippet || ""))).slice(0, 300);
+    results.push({ title: title.slice(0, 160), url, snippet });
+  }
+  return results;
+}
+
+export async function wikipediaSearch(query: string, maxResults = MAX_RESULTS): Promise<WebSearchResult[]> {
+  const params = new URLSearchParams({
+    action: "query",
+    list: "search",
+    format: "json",
+    utf8: "1",
+    srlimit: String(Math.min(Math.max(maxResults, 1), 10)),
+    srsearch: query,
+  });
+  const response = await fetch(`https://en.wikipedia.org/w/api.php?${params}`, {
+    headers: { "User-Agent": "nexus/0.5.0 (desktop-assistant)" },
+    signal: AbortSignal.timeout(DDG_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error(`Wikipedia search returned HTTP ${response.status}`);
+  return parseWikipediaSearchResponse(await response.json(), maxResults);
+}
+
 export type SearchConfig = {
   backend?: "auto" | "tavily" | "brave" | "exa" | "searxng" | "ddg";
   tavilyKey?: string;
@@ -427,11 +492,31 @@ export type SearchConfig = {
   searxngBaseUrl?: string;
 };
 
+const SEARCH_CACHE_TTL_MS = 5 * 60_000;
+const SEARCH_CACHE_MAX = 100;
+const BACKEND_COOLDOWN_MS = 2 * 60_000;
+const DDG_COOLDOWN_MS = 5 * 60_000;
+const searchResultCache = new Map<string, { expiresAt: number; payload: { results: WebSearchResult[]; backend: string } }>();
+const failedBackendUntil = new Map<string, number>();
+
+export function clearWebSearchCacheForTesting(): void {
+  searchResultCache.clear();
+  failedBackendUntil.clear();
+}
+
 /** Backend routing: explicit choice first, then "auto" = first configured
- *  key (Tavily > Brave > Exa > SearXNG), then the zero-config DDG scrape.
- *  A failing API backend falls back to DDG rather than failing the run. */
+ *  key (Tavily > Brave > Exa > SearXNG), then keyless DDG → Bing RSS → Wikipedia.
+ *  A failing backend enters a short cooldown so subsequent queries stay fast. */
 export async function webSearchWithFallback(query: string, maxResults: number, dateFilter: string | null, config?: SearchConfig): Promise<{ results: WebSearchResult[]; backend: string }> {
   const cfg = config || {};
+  const chosen = cfg.backend || "auto";
+  const cacheKey = `${chosen}::${maxResults}::${dateFilter || ""}::${query.trim().toLowerCase()}`;
+  const now = Date.now();
+  const cached = searchResultCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.payload;
+  }
+
   // Normalize to long form ("day"|"week"|"month"|"year") and DDG short form
   // ("d"|"w"|"m"|"y") per backend so structured APIs receive what they expect.
   const LONG_MAP: Record<string, string> = { d: "day", w: "week", m: "month", y: "year" };
@@ -439,21 +524,66 @@ export async function webSearchWithFallback(query: string, maxResults: number, d
   const longFilter = dateFilter ? (LONG_MAP[dateFilter.toLowerCase()] ?? dateFilter.toLowerCase()) : null;
   const ddgFilter = dateFilter ? (SHORT_MAP[dateFilter.toLowerCase()] ?? dateFilter.toLowerCase()) : null;
   const order: Array<{ name: string; run: () => Promise<WebSearchResult[]> }> = [];
-  const chosen = cfg.backend || "auto";
   const wants = (name: string) => chosen === "auto" || chosen === name;
+  const notCooledDown = (name: string) => (failedBackendUntil.get(name) ?? 0) <= now;
   if (chosen !== "ddg") {
-    if (wants("tavily") && cfg.tavilyKey) order.push({ name: "tavily", run: () => tavilySearch(query, cfg.tavilyKey!, maxResults, longFilter) });
-    if (wants("brave") && cfg.braveKey) order.push({ name: "brave", run: () => braveSearch(query, cfg.braveKey!, maxResults, longFilter) });
-    if (wants("exa") && cfg.exaKey) order.push({ name: "exa", run: () => exaSearch(query, cfg.exaKey!, maxResults, longFilter) });
-    if (wants("searxng") && cfg.searxngBaseUrl) order.push({ name: "searxng", run: () => searxngSearch(query, cfg.searxngBaseUrl!, maxResults, longFilter) });
+    if (wants("tavily") && cfg.tavilyKey && notCooledDown("tavily")) order.push({ name: "tavily", run: () => tavilySearch(query, cfg.tavilyKey!, maxResults, longFilter) });
+    if (wants("brave") && cfg.braveKey && notCooledDown("brave")) order.push({ name: "brave", run: () => braveSearch(query, cfg.braveKey!, maxResults, longFilter) });
+    if (wants("exa") && cfg.exaKey && notCooledDown("exa")) order.push({ name: "exa", run: () => exaSearch(query, cfg.exaKey!, maxResults, longFilter) });
+    if (wants("searxng") && cfg.searxngBaseUrl && notCooledDown("searxng")) order.push({ name: "searxng", run: () => searxngSearch(query, cfg.searxngBaseUrl!, maxResults, longFilter) });
   }
+  const cacheSuccess = (payload: { results: WebSearchResult[]; backend: string }) => {
+    if (payload.results.length > 0) {
+      if (searchResultCache.size >= SEARCH_CACHE_MAX) {
+        const oldest = searchResultCache.keys().next().value;
+        if (oldest) searchResultCache.delete(oldest);
+      }
+      searchResultCache.set(cacheKey, { expiresAt: Date.now() + SEARCH_CACHE_TTL_MS, payload });
+    }
+    return payload;
+  };
   for (const candidate of order) {
     try {
       const results = await candidate.run();
-      if (results.length) return { results, backend: candidate.name };
-    } catch { /* next backend, then DDG */ }
+      if (results.length) return cacheSuccess({ results, backend: candidate.name });
+    } catch {
+      failedBackendUntil.set(candidate.name, Date.now() + BACKEND_COOLDOWN_MS);
+    }
   }
-  return { results: await duckDuckGoSearch(query, maxResults, ddgFilter), backend: "ddg" };
+  if (chosen === "ddg") {
+    return cacheSuccess({ results: await duckDuckGoSearch(query, maxResults, ddgFilter), backend: "ddg" });
+  }
+
+  let lastError: unknown = null;
+  if (notCooledDown("ddg")) {
+    try {
+      const ddgResults = await duckDuckGoSearch(query, maxResults, ddgFilter);
+      return cacheSuccess({ results: ddgResults, backend: "ddg" });
+    } catch (error) {
+      lastError = error;
+      failedBackendUntil.set("ddg", Date.now() + DDG_COOLDOWN_MS);
+    }
+  }
+  if (notCooledDown("bing-rss")) {
+    try {
+      const bingResults = await bingRssSearch(query, maxResults, longFilter);
+      if (bingResults.length) return cacheSuccess({ results: bingResults, backend: "bing-rss" });
+    } catch (error) {
+      lastError = error;
+      failedBackendUntil.set("bing-rss", Date.now() + BACKEND_COOLDOWN_MS);
+    }
+  }
+  if (notCooledDown("wikipedia")) {
+    try {
+      const wikiResults = await wikipediaSearch(query, maxResults);
+      if (wikiResults.length) return cacheSuccess({ results: wikiResults, backend: "wikipedia" });
+    } catch (error) {
+      lastError = error;
+      failedBackendUntil.set("wikipedia", Date.now() + BACKEND_COOLDOWN_MS);
+    }
+  }
+  if (lastError) throw lastError;
+  return { results: [], backend: "ddg" };
 }
 
 export async function duckDuckGoSearch(query: string, maxResults = MAX_RESULTS, dateFilter?: string | null): Promise<WebSearchResult[]> {
@@ -514,14 +644,14 @@ export function createWebSearchTools(opts?: { onSearch?: (query: string, url: st
         const { results, backend } = await webSearchWithFallback(cleanQuery, Math.min(Math.max(maxResults, 1), 10), freshnessToDateFilter(freshness), searchConfig);
         if (!results.length) return `No web results found for "${cleanQuery}". Try different keywords.`;
         const lines = results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ""}`);
-        return `Web results for "${cleanQuery}" (via ${backend})${freshness ? ` (freshness: ${freshness})` : ""}:\n${lines.join("\n")}\n\nUse browser_fetch_api or browser_inspect on a result URL to read the full page before citing facts. For time-sensitive topics, note each source's publication date and prefer the most recent.`;
+        return `Web results for "${cleanQuery}" (via ${backend})${freshness ? ` (freshness: ${freshness})` : ""}:\n${lines.join("\n")}\n\nUse fetch_url in parallel on promising result URLs to read full pages quickly before citing facts (reserve browser_inspect for JS-rendered pages). For time-sensitive topics, note each source's publication date and prefer the most recent.`;
       } catch (error) {
         return `Web search failed: ${error instanceof Error ? error.message : String(error)}. Continue with local knowledge and say so.`;
       }
     },
     {
       name: "web_search",
-      description: "Search the public web for current facts, docs, prices, news (free, no API key). Returns titles, URLs and snippets — then read promising pages with browser_fetch_api/browser_inspect before answering. For anything time-sensitive (latest releases, current prices, rankings, news), pass freshness so results are filtered to the requested window.",
+      description: "Search the public web for current facts, docs, prices, news (free, no API key). Returns titles, URLs and snippets — then read promising pages in parallel with fetch_url before answering (reserve browser_inspect for JS-heavy SPAs). For anything time-sensitive (latest releases, current prices, rankings, news), pass freshness so results are filtered to the requested window.",
       schema: z.object({
         query: z.string().describe("Search keywords, e.g. 'python-pptx add image to slide'. For time-sensitive topics include the current year."),
         maxResults: z.number().optional().describe("How many results to return (1-10, default 8)"),

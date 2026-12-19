@@ -197,47 +197,49 @@ export function createBrowserTools(_projectRoot?: string, opts?: { renderedInspe
 
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 10000);
+        try {
+          const startTime = Date.now();
+          const response = await fetchWithRedirectControl(targetUrl, {
+            signal: controller.signal,
+            headers: {
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 Nexus/1.0",
+              Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            },
+          });
 
-        const startTime = Date.now();
-        const response = await fetchWithRedirectControl(targetUrl, {
-          signal: controller.signal,
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 Nexus/1.0",
-            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-          },
-        });
-        clearTimeout(timeoutId);
+          const durationMs = Date.now() - startTime;
+          const contentType = response.headers.get("content-type") || "";
+          const rawBody = (await response.text()).slice(0, 2_000_000);
 
-        const durationMs = Date.now() - startTime;
-        const contentType = response.headers.get("content-type") || "";
-        const rawBody = await response.text();
+          if (contentType.includes("application/json")) {
+            return `[HTTP ${response.status} ${response.statusText} (${durationMs}ms)]\nContent-Type: ${contentType}\n\nJSON Body:\n${rawBody.slice(0, 4000)}`;
+          }
 
-        if (contentType.includes("application/json")) {
-          return `[HTTP ${response.status} ${response.statusText} (${durationMs}ms)]\nContent-Type: ${contentType}\n\nJSON Body:\n${rawBody.slice(0, 4000)}`;
+          const { title, headings, buttons, links, inputs } = extractHeadingsAndControls(rawBody);
+          const textContent = cleanHtmlToText(rawBody).slice(0, 3000);
+
+          let report = `=== Page Inspection: ${targetUrl} ===\n`;
+          report += `Status: ${response.status} ${response.statusText} (${durationMs}ms)\n`;
+          report += `Page Title: "${title}"\n\n`;
+
+          if (headings.length > 0) {
+            report += `Headings Structure:\n${headings.map((h) => `  • ${h}`).join("\n")}\n\n`;
+          }
+          if (buttons.length > 0) {
+            report += `Interactive Buttons:\n${buttons.map((b) => `  [Button: "${b}"]`).join("\n")}\n\n`;
+          }
+          if (inputs.length > 0) {
+            report += `Form Inputs:\n${inputs.map((i) => `  <${i}>`).join("\n")}\n\n`;
+          }
+          if (links.length > 0) {
+            report += `Navigation Links:\n${links.map((l) => `  • ${l}`).join("\n")}\n\n`;
+          }
+
+          report += `Visible Page Text Content (Excerpt):\n----------------------------------------\n${textContent}\n----------------------------------------`;
+          return report;
+        } finally {
+          clearTimeout(timeoutId);
         }
-
-        const { title, headings, buttons, links, inputs } = extractHeadingsAndControls(rawBody);
-        const textContent = cleanHtmlToText(rawBody).slice(0, 3000);
-
-        let report = `=== Page Inspection: ${targetUrl} ===\n`;
-        report += `Status: ${response.status} ${response.statusText} (${durationMs}ms)\n`;
-        report += `Page Title: "${title}"\n\n`;
-
-        if (headings.length > 0) {
-          report += `Headings Structure:\n${headings.map((h) => `  • ${h}`).join("\n")}\n\n`;
-        }
-        if (buttons.length > 0) {
-          report += `Interactive Buttons:\n${buttons.map((b) => `  [Button: "${b}"]`).join("\n")}\n\n`;
-        }
-        if (inputs.length > 0) {
-          report += `Form Inputs:\n${inputs.map((i) => `  <${i}>`).join("\n")}\n\n`;
-        }
-        if (links.length > 0) {
-          report += `Navigation Links:\n${links.map((l) => `  • ${l}`).join("\n")}\n\n`;
-        }
-
-        report += `Visible Page Text Content (Excerpt):\n----------------------------------------\n${textContent}\n----------------------------------------`;
-        return report;
       } catch (error: any) {
         if (error.name === "AbortError") {
           return `Failed to inspect ${url}: Request timed out after 10 seconds. Verify the server is running on that port.`;
@@ -271,23 +273,25 @@ export function createBrowserTools(_projectRoot?: string, opts?: { renderedInspe
 
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 10000);
+        try {
+          const startTime = Date.now();
+          const response = await fetchWithRedirectControl(targetUrl, {
+            method: requested,
+            headers: {
+              "User-Agent": "Nexus-Agent/1.0",
+              ...headers,
+            },
+            body: body && requested !== "GET" && requested !== "HEAD" ? body : undefined,
+            signal: controller.signal,
+          });
 
-        const startTime = Date.now();
-        const response = await fetchWithRedirectControl(targetUrl, {
-          method: requested,
-          headers: {
-            "User-Agent": "Nexus-Agent/1.0",
-            ...headers,
-          },
-          body: body && requested !== "GET" && requested !== "HEAD" ? body : undefined,
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
+          const durationMs = Date.now() - startTime;
+          const resText = (await response.text()).slice(0, 2_000_000);
 
-        const durationMs = Date.now() - startTime;
-        const resText = await response.text();
-
-        return `[HTTP ${response.status} ${response.statusText} (${durationMs}ms)]\nHeaders: ${JSON.stringify(Object.fromEntries(response.headers.entries()), null, 2)}\n\nResponse Body:\n${resText.slice(0, 4000)}`;
+          return `[HTTP ${response.status} ${response.statusText} (${durationMs}ms)]\nHeaders: ${JSON.stringify(Object.fromEntries(response.headers.entries()), null, 2)}\n\nResponse Body:\n${resText.slice(0, 4000)}`;
+        } finally {
+          clearTimeout(timeoutId);
+        }
       } catch (error: any) {
         return `API Request to ${url} failed: ${error instanceof Error ? error.message : String(error)}`;
       }

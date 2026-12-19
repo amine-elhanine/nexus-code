@@ -15,6 +15,21 @@ export function isVisualHtmlFence(kind: string): boolean {
   return VISUAL_HTML_KINDS.has(kind.trim().toLowerCase());
 }
 
+/** True when a plain ```html block is actually a full standalone interactive app (HTML + script + canvas/SVG/listeners). */
+export function isStandaloneInteractiveHtml(source: string): boolean {
+  const raw = (source || "").trim();
+  return (
+    raw.length >= 400 &&
+    /(?:<!doctype\s+html|<html[\s>])/i.test(raw) &&
+    /<script[\s>]/i.test(raw) &&
+    /(?:<canvas\b|<svg\b|requestAnimationFrame|addEventListener)/i.test(raw)
+  );
+}
+
+export function isCanvasOr3dVisual(source: string): boolean {
+  return /<canvas\b|webgl|getContext\s*\(/i.test(source || "");
+}
+
 export function clampVisualHeight(raw: unknown, fallback = VISUAL_DEFAULT_HEIGHT): number {
   const n = typeof raw === "number" ? raw : Number(raw);
   if (!Number.isFinite(n) || n <= 0) return fallback;
@@ -105,7 +120,7 @@ html, body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
-body { padding: 14px; overflow-x: hidden; }
+:where(body) { padding: 14px; overflow-x: hidden; }
 button, input, select { font-family: inherit; }
 </style>`;
 }
@@ -180,6 +195,7 @@ function buildBridgeScript(token: string, initialState?: unknown): string {
     var offsetH = body.offsetHeight || 0;
     var best = Math.max(childSpan, offsetH);
     if (best <= 0) best = Math.max(body.scrollHeight || 0, bodyRect || 0);
+    if (best < 200 && document.querySelector("canvas")) best = 420;
     return best > 0 ? best + 4 : 0;
   }
 
@@ -289,6 +305,17 @@ function stripAuthorCsp(html: string): string {
   return html.replace(/<meta[^>]+http-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi, "");
 }
 
+/**
+ * Strip HTML comments outside <script>/<style> blocks so crafted `<!-- <head> -->`
+ * comments cannot trap injected CSP tags without corrupting JS string literals.
+ */
+function stripHtmlCommentsOutsideCodeBlocks(html: string): string {
+  return html.replace(
+    /(<(?:script|style)(?:\s[^>]*)?>[\s\S]*?<\/(?:script|style)>)|<!--[\s\S]*?-->/gi,
+    (match, codeBlock) => (codeBlock ? codeBlock : "")
+  );
+}
+
 export function buildVisualSrcDoc(source: string, opts: BuildVisualSrcDocOptions): string {
   const cleaned = stripAuthorCsp(source || "");
   const cspMeta = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${STRICT_CSP}">`;
@@ -312,9 +339,10 @@ ${bridge}
 </html>`;
   }
 
-  // Strip HTML comments before injecting CSP so a crafted `<!-- <head> -->`
-  // comment cannot trap the CSP <meta> tag inside a comment and bypass it.
-  let doc = cleaned.replace(/<!--[\s\S]*?-->/g, "");
+  // Strip HTML comments outside <script>/<style> before injecting CSP so a
+  // crafted `<!-- <head> -->` comment cannot trap the CSP <meta> tag while
+  // JS string literals remain untouched.
+  let doc = stripHtmlCommentsOutsideCodeBlocks(cleaned);
   if (/<head(?:\s[^>]*)?>/i.test(doc)) {
     doc = doc.replace(/<head(?:\s[^>]*)?>/i, (m) => `${m}\n${headInject}`);
   } else if (/<html(?:\s[^>]*)?>/i.test(doc)) {

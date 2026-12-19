@@ -281,4 +281,60 @@ console.log("with-charts verdict:", withCharts.outcome);
 if (withCharts.outcome !== "chat-answer") {
   throw new Error(`expected chat-answer when visuals are present, got ${withCharts.outcome}`);
 }
-console.log("\nchart-request guard tests passed");
+
+const pptxStructureRepair = decideHomeVerification({
+  ...base,
+  request: "Make a presentation about dark matter",
+  missingFormats: ["pptx"],
+});
+if (pptxStructureRepair.outcome !== "failed-structure" || !/pptxgenjs generator script/i.test(pptxStructureRepair.verifyFeedback)) {
+  throw new Error(`expected pptx structure repair to steer toward pptxgenjs script, got ${pptxStructureRepair.verifyFeedback}`);
+}
+
+const pptxContentRepair = decideHomeVerification({
+  ...base,
+  request: "Make a presentation about dark matter",
+  freshFiles: ["dark-matter.pptx"],
+  createdDeliverable: true,
+  artifactValid: true,
+  contentInspections: [
+    {
+      path: "dark-matter.pptx",
+      kind: "pptx",
+      ok: false,
+      metrics: { kind: "pptx", primaryCount: 1, wordCount: 15, titles: [], textSample: "" },
+      problems: ["deck has only 1 slide"],
+      summary: "1 slide",
+    },
+  ],
+});
+if (
+  pptxContentRepair.outcome !== "failed-content" ||
+  !/pptxgenjs generator script/i.test(pptxContentRepair.verifyFeedback) ||
+  !/do NOT overwrite/i.test(pptxContentRepair.verifyFeedback)
+) {
+  throw new Error(`expected pptx content repair to protect custom pptxgenjs deck, got ${pptxContentRepair.verifyFeedback}`);
+}
+
+const docxContentRepair = decideHomeVerification({
+  ...base,
+  request: "Write a report.docx about dark matter",
+  freshFiles: ["report.docx"],
+  createdDeliverable: true,
+  artifactValid: true,
+  contentInspections: [
+    {
+      path: "report.docx",
+      kind: "docx",
+      ok: false,
+      metrics: { kind: "docx", primaryCount: 1, wordCount: 15, titles: [], textSample: "" },
+      problems: ["document has only 15 words"],
+      summary: "15 words",
+    },
+  ],
+});
+if (docxContentRepair.outcome !== "failed-content" || !/call create_deliverable again/i.test(docxContentRepair.verifyFeedback)) {
+  throw new Error(`expected docx content repair to prefer create_deliverable, got ${docxContentRepair.verifyFeedback}`);
+}
+
+console.log("\nchart-request guard and pptx repair tests passed");

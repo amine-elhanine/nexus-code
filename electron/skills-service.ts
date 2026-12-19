@@ -95,11 +95,8 @@ export async function listSystemSkills(): Promise<SkillInfo[]> {
     }
     for (const entry of entries) {
       try {
-        const info = await readSkillInfo(path.join(modeRoot, entry), "system");
+        const info = await readSkillInfo(path.join(modeRoot, entry), "system", folderModes);
         if (!info) continue;
-        const content = await fs.readFile(info.path, "utf8").catch(() => "");
-        const parsed = parseSkillModes(content);
-        info.modes = parsed.explicit ? parsed.modes : folderModes;
         skills.push(info);
       } catch { /* skip unreadable skill folders */ }
     }
@@ -167,7 +164,11 @@ function parseFrontmatter(content: string) {
   return result;
 }
 
-async function readSkillInfo(skillDir: string, source: SkillInfo["source"]): Promise<SkillInfo | null> {
+async function readSkillInfo(
+  skillDir: string,
+  source: SkillInfo["source"],
+  defaultModes?: SkillMode[]
+): Promise<SkillInfo | null> {
   const skillMdPath = path.join(skillDir, "SKILL.md");
   try {
     const stat = await fs.stat(skillMdPath);
@@ -177,12 +178,13 @@ async function readSkillInfo(skillDir: string, source: SkillInfo["source"]): Pro
   }
   const content = await fs.readFile(skillMdPath, "utf8");
   const frontmatter = parseFrontmatter(content);
+  const parsedModes = parseSkillModes(content);
   return {
     name: frontmatter?.name || path.basename(skillDir),
     description: frontmatter?.description || "",
     path: skillMdPath,
     source,
-    modes: parseSkillModes(content).modes,
+    modes: parsedModes.explicit ? parsedModes.modes : defaultModes ? [...defaultModes] : [],
     ...(frontmatter?.status === "draft" ? { status: "draft" as const } : {}),
   };
 }
@@ -228,12 +230,8 @@ export async function listSkills(projectRoot?: string | null): Promise<SkillInfo
     }
     for (const entry of entries) {
       try {
-        const info = await readSkillInfo(path.join(root, entry), scope);
+        const info = await readSkillInfo(path.join(root, entry), scope, defaultModes);
         if (!info) continue;
-        if (defaultModes?.length) {
-          const content = await fs.readFile(info.path, "utf8").catch(() => "");
-          if (!parseSkillModes(content).explicit) info.modes = [...defaultModes];
-        }
         if (scope === "project") {
           if (seenProject.has(info.name)) continue;
           seenProject.add(info.name);

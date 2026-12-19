@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { planItemsFromArgs } from "../dist-electron/agent/tool-context.js";
 
 // Mirror extractLatestPlan logic for node environment verification
 function extractLatestPlan(liveEvents, messages) {
@@ -116,4 +117,59 @@ test("Steps Isolation: Plan events are skipped from step groups so they never cl
 
   assert.equal(steps.length, 2);
   assert.ok(!steps.some((s) => s.kind === "plan"));
+});
+
+// Mirror resolveActivePlanStepIndex logic from SlidingPlanDrawer.tsx
+function resolveActivePlanStepIndex(plan) {
+  if (!plan || plan.length === 0) return -1;
+  for (let i = plan.length - 1; i >= 0; i--) {
+    if (plan[i]?.status === "in_progress") return i;
+  }
+  const firstPending = plan.findIndex((p) => p?.status === "pending");
+  if (firstPending >= 0) return firstPending;
+  return plan.length - 1;
+}
+
+test("resolveActivePlanStepIndex: Follows latest in_progress step instead of sticking on first", () => {
+  const plan = [
+    { content: "Step 1", status: "in_progress" },
+    { content: "Step 2", status: "completed" },
+    { content: "Step 3", status: "in_progress" },
+    { content: "Step 4", status: "pending" },
+  ];
+  assert.equal(resolveActivePlanStepIndex(plan), 2);
+});
+
+test("resolveActivePlanStepIndex: Infers next pending step when earlier items complete without explicit in_progress", () => {
+  const plan = [
+    { content: "Step 1", status: "completed" },
+    { content: "Step 2", status: "completed" },
+    { content: "Step 3", status: "pending" },
+  ];
+  assert.equal(resolveActivePlanStepIndex(plan), 2);
+});
+
+test("resolveActivePlanStepIndex: Returns last index when all steps are completed", () => {
+  const plan = [
+    { content: "Step 1", status: "completed" },
+    { content: "Step 2", status: "completed" },
+  ];
+  assert.equal(resolveActivePlanStepIndex(plan), 1);
+});
+
+test("planItemsFromArgs: Normalizes hyphenated, spaced, and milestone status aliases", () => {
+  const parsed = planItemsFromArgs({
+    milestones: [
+      { title: "Scaffold project", status: "verified" },
+      { title: "Build views", status: "in-progress" },
+      { title: "Write docs", status: "working" },
+      { title: "Ship release", status: "queued" },
+    ],
+  });
+  assert.ok(parsed);
+  assert.equal(parsed.length, 4);
+  assert.deepEqual(
+    parsed.map((item) => item.status),
+    ["completed", "in_progress", "in_progress", "pending"]
+  );
 });

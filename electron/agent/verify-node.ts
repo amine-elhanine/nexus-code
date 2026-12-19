@@ -17,6 +17,7 @@ import { getWorkspaceDiffFiles } from "../diff-service.js";
 import { inspectDeliverable, inspectDeliverables, type DeliverableInspection } from "../deliverable-inspect.js";
 import { validateHomeArtifact } from "../home-artifact-service.js";
 import { decideHomeVerification, responseHasVisualBlocks, hasChartFences, matchChartFences } from "./verify-home.js";
+import { isExplicitInChatRequest, wantsHtmlVisual } from "../prompt-modules.js";
 import { detectIncompleteAgentTurn } from "./completion-guard.js";
 import { codeVerificationOutcome, parseBlockingReviewFindings, recordCodeTaskAction, shouldRunCodeReview, type CodeTaskContract, type CodeTaskJournal } from "../code-task-service.js";
 import { homeRequestNamesFileFormat } from "../agent-prompt.js";
@@ -144,7 +145,7 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
   // chart-dump cleanup, event emission.
   if (isGeneral) {
     const currentRepairs = Number(stateRepairs) || 0;
-    const maxRepairs = mode === "plan" ? 0 : Math.max(MAX_REPAIRS[mode] ?? 2, 6);
+    const maxRepairs = mode === "plan" ? 0 : isGeneral ? (MAX_REPAIRS[mode] ?? 2) : Math.max(MAX_REPAIRS[mode] ?? 2, 6);
     const wantsDeliverable = Boolean(homeTaskContract?.expectsOutput);
     const freshFiles = wantsDeliverable
       ? await findFreshHomeFiles(projectRoot, getInitialHomeFiles(), runStartMs)
@@ -166,6 +167,22 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
     const responseTextTrimmed = String(stateResponse || "").trimEnd();
     const hasVisualBlocks = responseHasVisualBlocks(responseTextTrimmed);
     const requestWantsVisuals = /\b(chart|charts|graph|graphs|diagram|diagrams|plot|plots|visual|visuals|visualization)\b/i.test(request);
+    const isInChatVisualRequest =
+      !homeRequestNamesFileFormat(request) &&
+      !(homeTaskContract?.expectedFormats?.length) &&
+      (wantsHtmlVisual(request) || isExplicitInChatRequest(request));
+    if (isInChatVisualRequest && !hasVisualBlocks && !createdDeliverable) {
+      if (currentRepairs < maxRepairs) {
+        emit("tool", "Verification · interactive visual missing from chat response");
+        return {
+          verification: "failed",
+          repairs: currentRepairs + 1,
+          verifyFeedback:
+            "The user asked for an interactive visual directly in chat, not a workspace file. Do NOT call create_deliverable or write files. Respond NOW with a brief 1-2 sentence intro and ONE complete self-contained HTML/CSS/JS application inside a ```visual fenced block (starting with <!-- title: Short Title --> and using zero external dependencies).",
+        };
+      }
+      return { verification: "none" };
+    }
     const mdFilesWithCharts: Array<{ path: string }> = [];
     // Contents cached during the scan so the chat-answer cleanup below can
     // decide chart-dump deletion without re-reading the same files.
@@ -284,10 +301,12 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
         return { verification: "failed", repairs: decision.repairs, verifyFeedback: decision.verifyFeedback };
       case "passed":
       case "passed-with-warnings": {
-        const turnCheck = checkHomeCompleteness();
-        if (turnCheck.incomplete) {
-          emit("tool", "Verification · continuing incomplete work");
-          return { verification: "failed", continued: true, verifyFeedback: turnCheck.nudge };
+        if (getLastStopReason?.() === "length" && continuationsLeft()) {
+          const turnCheck = checkHomeCompleteness();
+          if (turnCheck.incomplete) {
+            emit("tool", "Verification · continuing truncated response");
+            return { verification: "failed", continued: true, verifyFeedback: turnCheck.nudge };
+          }
         }
         if (unfinishedHomePlan) return { verification: "failed" };
         if (deps.supervisor && currentRepairs < maxRepairs) {

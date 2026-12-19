@@ -489,11 +489,20 @@ export const KNOWN_MODEL_CONTEXT_WINDOWS: Record<string, number> = {
 };
 
 export const KNOWN_MODEL_MAX_OUTPUTS: Record<string, number> = {
+  "claude-opus-4-6": 64_000,
+  "claude-sonnet-4-6": 64_000,
+  "claude-haiku-4-5": 16_384,
   "claude-3-7-sonnet": 64_000,
   "claude-3.7-sonnet": 64_000,
   "claude-3-5-sonnet": 8_192,
   "claude-3.5-sonnet": 8_192,
   "claude-3-5-haiku": 8_192,
+  "gpt-5.5": 65_536,
+  "gpt-5.5-mini": 65_536,
+  "gpt-5": 65_536,
+  "gpt-5-mini": 65_536,
+  "gpt-4.1": 32_768,
+  "gpt-4.1-mini": 32_768,
   "o3": 100_000,
   "o3-mini": 100_000,
   "o4-mini": 100_000,
@@ -501,11 +510,23 @@ export const KNOWN_MODEL_MAX_OUTPUTS: Record<string, number> = {
   "o1-mini": 65_536,
   "gpt-4o": 16_384,
   "gpt-4o-mini": 16_384,
-  "deepseek-reasoner": 8_192,
-  "deepseek-r1": 8_192,
+  "deepseek-reasoner": 32_768,
+  "deepseek-r1": 32_768,
+  "deepseek-v4-pro": 32_768,
+  "deepseek-v4-flash": 32_768,
+  "gemini-3.7-pro": 65_536,
+  "gemini-3.7-flash": 65_536,
   "gemini-2.5-pro": 65_536,
   "gemini-2.5-flash": 65_536,
   "gemini-2.0-flash": 8_192,
+  "mistral-large-latest": 32_768,
+  "kimi-k2.5": 32_768,
+  "kimi-k2.6": 32_768,
+  "kimi-k3": 32_768,
+  "glm-5": 32_768,
+  "glm-5.2": 32_768,
+  "glm-5.3": 32_768,
+  "grok-4": 32_768,
 };
 
 export function resolveModelContextWindow(
@@ -563,7 +584,19 @@ export function resolveModelMaxOutput(
     if (providerConfig.modelMaxOutputs[modelName]) return providerConfig.modelMaxOutputs[modelName];
     if (providerConfig.modelMaxOutputs[basename]) return providerConfig.modelMaxOutputs[basename];
   }
-  return KNOWN_MODEL_MAX_OUTPUTS[normalized] || KNOWN_MODEL_MAX_OUTPUTS[basename];
+  const known = KNOWN_MODEL_MAX_OUTPUTS[normalized] || KNOWN_MODEL_MAX_OUTPUTS[basename];
+  if (known) return known;
+
+  if (/^claude-(?:opus-4|sonnet-4|3[-.]7)/.test(basename)) return 64_000;
+  if (/^claude-haiku-4/.test(basename)) return 16_384;
+  if (/^gpt-5/.test(basename)) return 65_536;
+  if (/^gpt-4\.1/.test(basename)) return 32_768;
+  if (/^(?:o1|o3|o4-mini)(?:-|$)/.test(basename)) return 100_000;
+  if (/^gemini-(?:2\.5|3)/.test(basename)) return 65_536;
+  if (/^(?:mistral-large|deepseek-(?:v4|r1|reasoner)|qwen3|kimi-k[23]|glm-(?:4\.7|5)|nemotron|grok-4|llama-4)/.test(basename)) {
+    return 32_768;
+  }
+  return undefined;
 }
 
 export function formatContextWindow(tokens: number): string {

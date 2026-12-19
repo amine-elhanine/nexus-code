@@ -230,13 +230,17 @@ class AgentBrowserService {
   }
 
   // Lightweight visit: loads the URL in the agent webview (activity + follow
-  // banner included) without extracting a report. Used for visibility mirrors
-  // where the data comes from elsewhere (e.g. web_search results).
+  // banner included) without extracting a report. When headless and not
+  // explicitly opening in the visible pane, skip loading into the shared
+  // browser queue so web_search mirrors never stall real browser_inspect calls.
   async visit(rawUrl: string, meta?: BrowserCallMeta): Promise<string> {
     await this.ensureSettings();
     const scope = this.scopeOf(meta);
     const targetUrl = this.normalizeUrl(rawUrl);
     this.lastUrl = targetUrl;
+    if (this.headless && !meta?.openInBrowser) {
+      return this.lastUrl;
+    }
     this.report(targetUrl, !this.headless, meta?.sessionId, scope);
     try {
       const loaded = await this.request({ kind: "load", url: targetUrl }, scope, 20000);

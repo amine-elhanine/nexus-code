@@ -200,6 +200,75 @@ test("view_image loads workspace images and runAgentLoop injects multimodal user
   }
 });
 
+test("view_image supports file_paths batching and runAgentLoop evicts stale image payloads after turn 2", async () => {
+  const scratch = await mkdirScratch("nexus-view-image-evict-");
+  try {
+    await fs.writeFile(path.join(scratch, "grid-1.png"), Buffer.from(TINY_PNG_BASE64, "base64"));
+    await fs.writeFile(path.join(scratch, "grid-2.png"), Buffer.from(TINY_PNG_BASE64, "base64"));
+
+    const pendingImages = [];
+    const viewTool = createViewImageTool(scratch, (img) => pendingImages.push(img));
+    const noopTool = createEditTools(scratch, {})[0];
+    let callTurn = 0;
+    let turn2ImageCount = 0;
+    let turn3ImageCount = 0;
+
+    const countImagesInMessages = (msgs) =>
+      msgs.reduce((sum, m) => {
+        if (!Array.isArray(m?.content)) return sum;
+        return sum + m.content.filter((blk) => blk?.type === "image" || blk?.type === "image_url").length;
+      }, 0);
+
+    const mockClient = {
+      providerId: "mock",
+      label: "Mock",
+      model: "mock-vision",
+      async *stream({ messages }) {
+        callTurn++;
+        if (callTurn === 1) {
+          yield {
+            type: "done",
+            text: "",
+            toolCalls: [{ id: "tc_batch", name: "view_image", args: { file_paths: ["grid-1.png", "grid-2.png"] } }],
+            stopReason: "tool",
+          };
+          return;
+        }
+        if (callTurn === 2) {
+          turn2ImageCount = countImagesInMessages(messages);
+          yield {
+            type: "done",
+            text: "",
+            toolCalls: [{ id: "tc_next", name: noopTool.name, args: { file_path: "note.txt", content: "checked" } }],
+            stopReason: "tool",
+          };
+          return;
+        }
+        turn3ImageCount = countImagesInMessages(messages);
+        yield { type: "done", text: "Done after visual check.", toolCalls: [], stopReason: "stop" };
+      },
+      async complete() {
+        return { text: "", toolCalls: [], stopReason: "stop" };
+      },
+    };
+
+    for await (const _ev of runAgentLoop({
+      client: mockClient,
+      messages: [userMsg("Inspect both grids")],
+      tools: [viewTool, noopTool],
+      consumePendingImages: () => pendingImages.splice(0, pendingImages.length),
+    })) {
+      // drain
+    }
+
+    assert.equal(callTurn, 3);
+    assert.equal(turn2ImageCount, 2, "turn 2 must see both batched images");
+    assert.equal(turn3ImageCount, 0, "turn 3 must evict stale image payloads once turn 2 responded");
+  } finally {
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
+});
+
 test("import_attached_image and import_attachment enforce beforeEdit gate before writing", async () => {
   const scratch = await mkdirScratch("nexus-import-gate-");
   try {

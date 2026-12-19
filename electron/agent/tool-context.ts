@@ -5,14 +5,27 @@ import type { HistoryInput, PlanItem } from "../agent-types.js";
 
 export function planItemsFromArgs(args: any): PlanItem[] | null {
   if (!args || typeof args !== "object") return null;
-  const rawList = Array.isArray(args.items) ? args.items : Array.isArray(args.todos) ? args.todos : Array.isArray(args.plan) ? args.plan : null;
+  const rawList = Array.isArray(args.items)
+    ? args.items
+    : Array.isArray(args.todos)
+    ? args.todos
+    : Array.isArray(args.plan)
+    ? args.plan
+    : Array.isArray(args.milestones)
+    ? args.milestones
+    : null;
   if (!rawList) return null;
   const items = rawList
     .map((item: any) => {
       if (typeof item === "string") return { content: item, status: "pending" as const };
       const content = String(item?.content || item?.task || item?.title || "").trim();
-      const rawStatus = String(item?.status || "pending").toLowerCase();
-      const status: PlanItem["status"] = rawStatus === "completed" || rawStatus === "done" ? "completed" : rawStatus === "in_progress" || rawStatus === "active" ? "in_progress" : "pending";
+      const rawStatus = String(item?.status || "pending").trim().toLowerCase().replace(/[\s-]+/g, "_");
+      const status: PlanItem["status"] =
+        rawStatus === "completed" || rawStatus === "complete" || rawStatus === "done" || rawStatus === "finished" || rawStatus === "verified"
+          ? "completed"
+          : rawStatus === "in_progress" || rawStatus === "active" || rawStatus === "running" || rawStatus === "working" || rawStatus === "current" || rawStatus === "started"
+          ? "in_progress"
+          : "pending";
       return { content, status };
     })
     .filter((item: PlanItem) => item.content);

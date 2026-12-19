@@ -159,6 +159,7 @@ export function useAppController() {
   // sessions each render their own activity, never each other's.
   const [liveEvents, setLiveEvents] = useState<Record<string, ChatItem[]>>({});
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(new Set());
+  const [runStartedAtBySession, setRunStartedAtBySession] = useState<Record<string, number>>({});
   const liveEventsRef = useRef<Record<string, ChatItem[]>>({});
   // Reasoning deltas accumulate per session into a single live "thinking"
   // step (Claude-Code-style). Cleared whenever a tool/status event or the
@@ -238,6 +239,14 @@ export function useAppController() {
     });
   }
 
+  function clearRunStartedAt(bucket: string) {
+    setRunStartedAtBySession((curr) => {
+      if (curr[bucket] === undefined) return curr;
+      const { [bucket]: _dropped, ...rest } = curr;
+      return rest;
+    });
+  }
+
   const streamingText = activeSession ? (streamingBySession[activeSession.id] || "") : "";
   const selectedProvider = providers.find((provider) => provider.id === selectedProviderId);
   const definition = providerDefinitions.find((provider) => provider.id === selectedProvider?.provider) || providerDefinitions[0];
@@ -246,6 +255,7 @@ export function useAppController() {
   // re-pinned the chat transcript to the bottom every re-render).
   const currentMessages = (activeSession?.messages || EMPTY_MESSAGES) as ChatItem[];
   const running = Boolean(activeSession && runningSessionIds.has(activeSession.id));
+  const runStartedAt = activeSession ? (runStartedAtBySession[activeSession.id] ?? null) : null;
   const liveEventsForSession = activeSession ? liveEvents[activeSession.id] || EMPTY_EVENTS : EMPTY_EVENTS;
   // Nexus telemetry storage (.nexus/.deepagents) is machinery,
   // not project content — the explorer never shows it, matching how IDEs
@@ -312,11 +322,14 @@ export function useAppController() {
         }
         return false; // artifact events still flow into the live log
       },
-      onRunEnded: (bucket) => setRunningSessionIds((current) => {
-        const next = new Set(current);
-        next.delete(bucket);
-        return next;
-      }),
+      onRunEnded: (bucket) => {
+        setRunningSessionIds((current) => {
+          const next = new Set(current);
+          next.delete(bucket);
+          return next;
+        });
+        clearRunStartedAt(bucket);
+      },
       onFinal: (bucket, event, log) => {
         // Reflect the completed response and folded activity log into the active session immediately.
         setActiveSession((current) => {
@@ -849,6 +862,7 @@ export function useAppController() {
     setAttachedImages([]);
     setAttachments([]);
     setRunningSessionIds((current) => new Set(current).add(session.id));
+    setRunStartedAtBySession((curr) => ({ ...curr, [session.id]: Date.now() }));
     setDraft("");
     clearSessionStream(session.id);
     const { [session.id]: _dropped, ...rest } = liveEventsRef.current;
@@ -954,6 +968,7 @@ export function useAppController() {
         next.delete(session.id);
         return next;
       });
+      clearRunStartedAt(session.id);
       clearSessionStream(session.id);
       submitInflight.end(submitKey);
     }
@@ -967,6 +982,7 @@ export function useAppController() {
         next.delete(sid);
         return next;
       });
+      clearRunStartedAt(sid);
       clearSessionStream(sid);
     }
     try {
@@ -1279,6 +1295,8 @@ export function useAppController() {
     mode,
     setMode,
     running,
+    runStartedAt,
+    runStartedAtBySession,
     showSessions,
     setShowSessions,
     showContext,
