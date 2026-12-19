@@ -171,3 +171,5 @@ export function formatRelativeTime(dateString?: string): string {
   if (diffWeeks < 4) return `${diffWeeks}w`;
   return `${Math.floor(diffDays / 30)}mo`;
 }
+
+export { formatElapsedDuration, toTimestampMs } from "./timer.js";

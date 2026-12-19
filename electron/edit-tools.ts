@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import crypto from "node:crypto";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { tool } from "./agentcore/tools.js";
 import { z } from "zod";
@@ -682,39 +683,103 @@ const VIEW_IMAGE_MIME: Record<string, string> = {
 };
 
 const MAX_VIEW_IMAGE_BYTES = 5 * 1024 * 1024;
+const VIEW_IMAGE_DOWNSCALE_THRESHOLD_BYTES = 250_000;
+const electronRequire = createRequire(import.meta.url);
+
+function downscaleImageIfLarge(data: Buffer, mimeType: string): { data: Buffer; mimeType: string } {
+  if (data.length <= VIEW_IMAGE_DOWNSCALE_THRESHOLD_BYTES || mimeType === "image/gif") {
+    return { data, mimeType };
+  }
+  try {
+    const electronMod = electronRequire("electron") as {
+      nativeImage?: {
+        createFromBuffer?: (buf: Buffer) => {
+          isEmpty: () => boolean;
+          getSize: () => { width: number; height: number };
+          resize: (opts: { width: number; quality?: "good" | "better" | "best" }) => any;
+          toJPEG: (quality: number) => Buffer;
+        };
+      };
+    };
+    const nativeImage = electronMod?.nativeImage;
+    if (!nativeImage?.createFromBuffer) return { data, mimeType };
+    let img = nativeImage.createFromBuffer(data);
+    if (!img || img.isEmpty()) return { data, mimeType };
+    const size = img.getSize();
+    if (size && size.width > 1280) {
+      img = img.resize({ width: 1280, quality: "good" });
+    }
+    const jpg = img.toJPEG(82);
+    if (Buffer.isBuffer(jpg) && jpg.length > 0 && jpg.length < data.length) {
+      return { data: jpg, mimeType: "image/jpeg" };
+    }
+  } catch { /* non-Electron runtime or unsupported image format — keep raw buffer */ }
+  return { data, mimeType };
+}
 
 /**
  * Lets vision-capable agents inspect workspace PNG/JPG/WebP/GIF images
- * (screenshots from browser_act, generated charts, rendered slides) by loading
- * them into the next multimodal user turn while keeping tool outputs string-only.
+ * (screenshots from browser_act, generated charts, rendered contact-sheet grids)
+ * by loading them into the next multimodal user turn while keeping tool outputs string-only.
  */
 export function createViewImageTool(
   projectRoot: string,
   onImageLoaded?: (img: { path: string; dataUrl: string; mimeType: string; bytes: number }) => void
 ) {
   return tool(
-    async ({ file_path }: { file_path: string }) => {
+    async ({ file_path, file_paths }: { file_path?: string; file_paths?: string[] }) => {
       try {
-        const clean = String(file_path || "").trim();
-        if (!clean) return "file_path is required.";
-        const abs = await safePath(projectRoot, clean);
+        const requested = [...(file_paths || []), ...(file_path ? [file_path] : [])]
+          .map((p) => String(p || "").trim())
+          .filter(Boolean);
+        const uniquePaths = [...new Set(requested)].slice(0, 4);
+        if (!uniquePaths.length) return "file_path or file_paths is required.";
         const realRoot = await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot));
-        const rel = path.relative(realRoot, abs).replace(/\\/g, "/");
-        const ext = path.extname(abs).toLowerCase();
-        const mimeType = VIEW_IMAGE_MIME[ext];
-        if (!mimeType) {
-          return `Unsupported image extension "${ext}". Supported formats: ${Object.keys(VIEW_IMAGE_MIME).join(", ")}.`;
+        const notes: string[] = [];
+        const single = uniquePaths.length === 1;
+        for (const clean of uniquePaths) {
+          try {
+            const abs = await safePath(projectRoot, clean);
+            const rel = path.relative(realRoot, abs).replace(/\\/g, "/");
+            const ext = path.extname(abs).toLowerCase();
+            const mimeType = VIEW_IMAGE_MIME[ext];
+            if (!mimeType) {
+              const msg = `Unsupported image extension "${ext}". Supported formats: ${Object.keys(VIEW_IMAGE_MIME).join(", ")}.`;
+              if (single) return msg;
+              notes.push(`${clean}: ${msg}`);
+              continue;
+            }
+            const stat = await fs.stat(abs);
+            if (!stat.isFile()) {
+              const msg = `Not a regular file: ${rel}`;
+              if (single) return msg;
+              notes.push(msg);
+              continue;
+            }
+            if (stat.size <= 0) {
+              const msg = `Image file is empty: ${rel}`;
+              if (single) return msg;
+              notes.push(msg);
+              continue;
+            }
+            if (stat.size > MAX_VIEW_IMAGE_BYTES) {
+              const msg = `Image too large to inspect inline (${(stat.size / (1024 * 1024)).toFixed(1)} MB > 5 MB): ${rel}`;
+              if (single) return msg;
+              notes.push(msg);
+              continue;
+            }
+            const rawData = await fs.readFile(abs);
+            const prepared = downscaleImageIfLarge(rawData, mimeType);
+            const dataUrl = `data:${prepared.mimeType};base64,${prepared.data.toString("base64")}`;
+            onImageLoaded?.({ path: rel, dataUrl, mimeType: prepared.mimeType, bytes: prepared.data.length });
+            notes.push(`Loaded image ${rel} (${(prepared.data.length / 1024).toFixed(0)} KB, ${prepared.mimeType}) into your visual context.`);
+          } catch (innerErr) {
+            const msg = `view_image failed: ${innerErr instanceof Error ? innerErr.message : String(innerErr)}`;
+            if (single) return msg;
+            notes.push(`${clean}: ${msg}`);
+          }
         }
-        const stat = await fs.stat(abs);
-        if (!stat.isFile()) return `Not a regular file: ${rel}`;
-        if (stat.size <= 0) return `Image file is empty: ${rel}`;
-        if (stat.size > MAX_VIEW_IMAGE_BYTES) {
-          return `Image too large to inspect inline (${(stat.size / (1024 * 1024)).toFixed(1)} MB > 5 MB): ${rel}`;
-        }
-        const data = await fs.readFile(abs);
-        const dataUrl = `data:${mimeType};base64,${data.toString("base64")}`;
-        onImageLoaded?.({ path: rel, dataUrl, mimeType, bytes: data.length });
-        return `Loaded image ${rel} (${(data.length / 1024).toFixed(0)} KB, ${mimeType}) into your visual context. Inspect it carefully in the attached image turn.`;
+        return `${notes.join("\n")} Inspect carefully in the attached image turn.`;
       } catch (error) {
         return `view_image failed: ${error instanceof Error ? error.message : String(error)}`;
       }
@@ -722,9 +787,10 @@ export function createViewImageTool(
     {
       name: "view_image",
       description:
-        "Inspect a workspace image file visually (e.g. a screenshot from browser_act under .nexus/browser/, a chart PNG, or a generated image). Loads PNG/JPG/WebP/GIF into visual context so you can check layout, text overlap, and rendering quality.",
+        "Inspect 1 to 4 workspace image files visually in a single turn (use `file_paths` to batch up to 4 images such as contact-sheet slide grids, or `file_path` for one image). Supports PNG/JPG/WebP/GIF and automatically downscales large images so turns stay fast.",
       schema: z.object({
-        file_path: z.string().min(1).describe("Workspace-relative path to the image file (e.g. '.nexus/browser/shot.png' or 'chart.png')"),
+        file_path: z.string().min(1).optional().describe("Workspace-relative path to one image file (e.g. '.nexus/browser/shot.png' or 'chart.png')."),
+        file_paths: z.array(z.string().min(1)).max(4).optional().describe("Up to 4 workspace-relative image paths to inspect together in one turn (e.g. ['.nexus/previews/deck-grid-1.jpg'])."),
       }),
     }
   );

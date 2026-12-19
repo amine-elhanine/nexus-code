@@ -10,6 +10,13 @@ const MAX_REDIRECTS = 5;
 const FETCH_TIMEOUT_MS = 12_000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_MARKDOWN_CHARS = 12_000;
+const FETCH_CACHE_TTL_MS = 5 * 60_000;
+const FETCH_CACHE_MAX = 80;
+const fetchResultCache = new Map<string, { expiresAt: number; output: string }>();
+
+export function clearWebFetchCacheForTesting(): void {
+  fetchResultCache.clear();
+}
 
 function isLoopbackHostname(rawHost: string): boolean {
   const host = rawHost.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
@@ -167,6 +174,12 @@ export function createWebFetchTool(opts?: { beforeRead?: (toolName: string) => s
       }
 
       const cap = Math.min(Math.max(maxChars ?? MAX_MARKDOWN_CHARS, 500), 24_000);
+      const cacheKey = `${current.toString()}::${cap}`;
+      const cached = fetchResultCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.output;
+      }
+
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
@@ -241,7 +254,13 @@ export function createWebFetchTool(opts?: { beforeRead?: (toolName: string) => s
           "",
           sliced || "(empty content)",
         ];
-        return lines.join("\n");
+        const output = lines.join("\n");
+        if (fetchResultCache.size >= FETCH_CACHE_MAX) {
+          const oldest = fetchResultCache.keys().next().value;
+          if (oldest) fetchResultCache.delete(oldest);
+        }
+        fetchResultCache.set(cacheKey, { expiresAt: Date.now() + FETCH_CACHE_TTL_MS, output });
+        return output;
       } catch (error: any) {
         if (error?.name === "AbortError") {
           return `Failed to fetch ${url}: timed out after ${Math.round(FETCH_TIMEOUT_MS / 1000)}s.`;

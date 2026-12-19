@@ -63,12 +63,21 @@ export function buildInspectorGoals(
 
   const plan = extractLatestPlan(liveEvents, messages, running);
   if (plan?.plan && plan.plan.length > 0) {
+    const hasExplicitInProgress = plan.plan.some((s) => s.status === "in_progress");
+    const firstPendingIdx = plan.plan.findIndex((s) => s.status === "pending");
     for (let i = 0; i < plan.plan.length; i++) {
       const step = plan.plan[i];
+      const inferredInProgress =
+        running && !hasExplicitInProgress && i === firstPendingIdx && step.status === "pending";
       goals.push({
         id: `step-${i}`,
         text: step.content,
-        status: step.status === "completed" ? "completed" : step.status === "in_progress" ? "in_progress" : "pending",
+        status:
+          step.status === "completed"
+            ? "completed"
+            : step.status === "in_progress" || inferredInProgress
+            ? "in_progress"
+            : "pending",
       });
     }
   } else {

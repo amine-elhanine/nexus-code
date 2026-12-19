@@ -120,3 +120,32 @@ test("buildDroppedWorkDigest: structured work-state lines from dropped messages"
   assert.match(digest, /called web_search/);
   assert.match(digest, /web_search →/);
 });
+
+test("microcompact: synthetic visual inspection turns do not count as user turns and stale images are cleared", () => {
+  const fakeDataUrl = "data:image/png;base64," + "A".repeat(4000);
+  const transcript = [
+    userMsg("Create a presentation about NVIDIA"),
+    assistantMsg("", [{ id: "call_1", name: "web_search", args: { q: "nvidia" } }]),
+    toolMsg("call_1", "old-search: " + "x".repeat(4000), "web_search"),
+    assistantMsg("", [{ id: "call_img", name: "view_image", args: { file_path: "bg.png" } }]),
+    toolMsg("call_img", "Loaded image bg.png", "view_image"),
+    userMsg([
+      { type: "text", text: "[Loaded image(s) for visual inspection: bg.png]" },
+      { type: "image", url: fakeDataUrl },
+    ]),
+    assistantMsg("Background looks clean, continuing."),
+    userMsg("make sure financials are included"),
+    assistantMsg("Added financials."),
+  ];
+
+  const { messages, cleared, charsFreed } = microcompactToolResults(transcript, { keepUserTurns: 1 });
+  assert.ok(cleared >= 1);
+  assert.ok(charsFreed >= 3000);
+  const evictedMsg = messages[5];
+  assert.equal(typeof evictedMsg.content, "string");
+  assert.match(evictedMsg.content, /Visual inspection completed/);
+  assert.match(evictedMsg.content, /bg\.png/);
+  // Because synthetic visual-inspection message was excluded from userStarts,
+  // keepUserTurns: 1 keeps only "make sure financials are included", so call_1 is cleared too.
+  assert.match(String(messages[2].content), /Tool result cleared to preserve context/);
+});

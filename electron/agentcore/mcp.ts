@@ -13,7 +13,7 @@ import { onMcpConfigChanged as registerStoreMcpInvalidator, type McpServerConfig
 import type { PluginMode } from "../plugin-manifest.js";
 
 type IsolatedServer = { name: string; client: Client; tools: AgentTool[] };
-type McpCache = { fingerprint: string; clients: Client[]; tools: AgentTool[]; serverNames: string[] } | null;
+type McpCache = { fingerprint: string; expiresAt?: number; clients: Client[]; tools: AgentTool[]; serverNames: string[]; warnings?: string[] } | null;
 let cache: McpCache = null;
 
 async function closeCache() {
@@ -145,35 +145,54 @@ export async function getMcpTools(options?: { mode?: PluginMode }): Promise<{ to
     .filter((server): server is McpServerConfig => Boolean(server && server.id && server.enabled !== false));
   const servers = [...userServers, ...pluginServers];
   const mark = fingerprint(servers);
-  if (cache && cache.fingerprint === mark) {
-    return { tools: cache.tools, serverNames: cache.serverNames };
+  if (cache && cache.fingerprint === mark && (cache.expiresAt === undefined || Date.now() < cache.expiresAt)) {
+    return { tools: cache.tools, serverNames: cache.serverNames, warnings: cache.warnings };
   }
   await closeCache();
   if (!servers.length) return { tools: [], serverNames: [] };
 
-  // Connect each server independently: one dead server must not cost the run
-  // every MCP tool.
+  // Connect all enabled servers concurrently: one dead or slow server must not
+  // block healthy servers or serialize startup across every prompt.
   const clients: Client[] = [];
   const tools: AgentTool[] = [];
   const healthy: string[] = [];
   const warnings: string[] = [];
-  for (const server of servers) {
-    try {
+  const settled = await Promise.allSettled(
+    servers.map(async (server) => {
       const client = await connectClient(server);
-      if (!client) continue;
-      const serverTools = await toolsForClient(client, server.name || server.id);
-      clients.push(client);
-      tools.push(...serverTools);
-      healthy.push(server.name || server.id);
-    } catch (error) {
-      warnings.push(`${server.name || server.id}: ${error instanceof Error ? error.message : String(error)}`);
+      if (!client) return null;
+      try {
+        const serverTools = await toolsForClient(client, server.name || server.id);
+        return { name: server.name || server.id, client, serverTools };
+      } catch (err) {
+        try { await client.close(); } catch { /* ignore */ }
+        throw err;
+      }
+    }),
+  );
+  for (let i = 0; i < settled.length; i++) {
+    const res = settled[i];
+    const serverLabel = servers[i].name || servers[i].id;
+    if (res.status === "fulfilled") {
+      if (res.value) {
+        clients.push(res.value.client);
+        tools.push(...res.value.serverTools);
+        healthy.push(res.value.name);
+      }
+    } else {
+      warnings.push(`${serverLabel}: ${res.reason instanceof Error ? res.reason.message : String(res.reason)}`);
     }
   }
   if (clients.length) {
-    // Only reuse the cached pool across runs when every enabled server
-    // connected cleanly; partial failures keep client refs for disposal while
-    // forcing a retry on the next turn.
-    cache = { fingerprint: warnings.length ? "" : mark, clients, tools, serverNames: healthy };
+    // Cache healthy tools briefly (60s) when a subset of servers failed so we
+    // don't tear down and re-spawn healthy stdio servers on every prompt turn.
+    cache = {
+      fingerprint: mark,
+      ...(warnings.length ? { expiresAt: Date.now() + 60_000, warnings } : {}),
+      clients,
+      tools,
+      serverNames: healthy,
+    };
   }
   return { tools, serverNames: healthy, warnings: warnings.length ? warnings : undefined };
 }

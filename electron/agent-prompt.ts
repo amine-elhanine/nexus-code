@@ -14,6 +14,8 @@ import {
   detectIntelligentUiIntents,
   HOME_ANSWER_CRAFT_GUIDE,
   HOME_DELIVERABLE_CRAFT_GUIDE,
+  HOME_HTML_VISUAL_TASK_GUIDE,
+  HOME_PPTX_CRAFT_GUIDE,
   wantsChartOrDiagram,
   wantsHtmlVisual,
   wantsInteractiveWidget,
@@ -93,7 +95,7 @@ export function inferHomeTaskContract(request: string): HomeTaskContract {
 const HOME_OUTPUT_FORMATS: Array<{ format: HomeArtifactFormat; pattern: RegExp }> = [
   { format: "docx", pattern: /\.(?:docx)\b|\b(?:docx|word\s+(?:document|file|report|letter))\b/i },
   { format: "pdf", pattern: /\.(?:pdf)\b|\bpdf\s+(?:file|document|report|version|copy|course|guide|book)\b|\b(?:as|in|to)\s+(?:a\s+)?pdf\b/i },
-  { format: "pptx", pattern: /\.(?:pptx?)\b|\b(?:powerpoint|slides?|slide\s+deck|slideshow)\b/i },
+  { format: "pptx", pattern: /\.(?:pptx?)\b|\b(?:powerpoint|presentation|slides?|slide\s+deck|pitch\s+deck|slideshow)\b/i },
   { format: "xlsx", pattern: /\.(?:xlsx?)\b|\b(?:excel\s+(?:file|spreadsheet|workbook)|spreadsheet|workbook)\b/i },
   { format: "tex", pattern: /\.(?:tex)\b|\blatex\s+(?:file|document|report)\b|\b(?:as|in|to)\s+(?:a\s+)?latex\b/i },
   { format: "md", pattern: /\.(?:md|markdown)\b|\bmarkdown\s+(?:file|document|report|note|brief)\b|\b(?:as|in)\s+markdown\b/i },
@@ -166,15 +168,21 @@ Workspace: ${projectRoot} | Model: ${providerLabel} / ${modelName}`,
       compact
         ? `Rules:
 1. Paths: relative to workspace root \`/\` only.
-2. Skills: if a listed skill fits, call \`read_file\` on its \`SKILL.md\` path first; never dump \`SKILL.md\` verbatim.
-3. Research: use \`web_search\` for current facts and cite links as \`[Source](https://...)\`.
+2. Fast execution: batch independent read-only calls (\`web_search\`, \`fetch_url\`, \`read_file\`) in parallel. For new \`.docx\`/\`.pdf\`/\`.pptx\`/\`.xlsx\` files, call \`create_deliverable\` directly without generator scripts or reading document skills.
+3. Research: use \`web_search\` + \`fetch_url\` first (reserve \`browser_inspect\` only for JS-rendered pages); cite links as \`[Source](https://...)\`.
 4. Completion: finish every step, file, and todo item before answering—never stop mid-task with "I'll do X next".`
         : `Core rules:
-- Skills & Self-Improvement: if a skill in the System Note matches what the task does, read its exact \`SKILL.md\` path first before acting. Never quote/dump \`SKILL.md\` text to the user or browse skill folders. Copy helper scripts via \`materialize_skill_files\` before running with \`execute\`. When you discover a repeatable multi-step workflow or domain recipe worth reusing, save or refine it via \`learn_skill\`.
+- Speed & Parallelism: batch independent read-only tool calls (\`web_search\`, \`fetch_url\`, \`research\`, \`read_file\`) in the SAME turn instead of running them one at a time. Avoid redundant \`write_todos\` updates for single-deliverable or 1-3 step tasks.
+- Skills & Deliverables: for NEW \`.docx\`, \`.pdf\`, or \`.xlsx\` documents, call \`create_deliverable\` directly (no document \`SKILL.md\` or scripts unless editing/custom-styled). For \`.pptx\` decks, read the \`pptx\` \`SKILL.md\` if listed and build with a bespoke \`pptxgenjs\` script (\`create_deliverable\` is fallback only). For other matching domain skills, read \`SKILL.md\` first and save reusable workflows via \`learn_skill\`.
 - Memory (\`manage_memory\`): long-term memory holds durable user facts, preferences, and operational lessons (\`category: "lesson"\`) across chats; actively \`search\`/\`list\` memory when relevant, save durable discoveries yourself in the same run (never ask the user to tell you to save), and omit transient chatter. Never treat memory summaries as full transcripts.
-- Research & freshness: for current/recent facts, prices, versions, or unfamiliar libraries, use \`web_search\` (+ \`freshness\`) and inspect top sources with \`browser_inspect\` / \`browser_fetch_api\`; cite web claims inline as \`[Source](https://...)\` and mark volatile figures "as of <date>".
+- Research & freshness: for current/recent facts, prices, versions, or unfamiliar libraries, batch \`web_search\` queries and read pages with fast \`fetch_url\` first; reserve \`browser_inspect\` / \`browser_fetch_api\` ONLY for JS-rendered SPAs or pages where \`fetch_url\` fails/returns thin content. Cite web claims inline as \`[Source](https://...)\` and mark volatile figures "as of <date>".
 - Autonomous completion: keep working through every stage until every requested deliverable and todo item is finished and verified; never stop mid-task with a partial result or "next steps" deferral unless genuinely blocked.`,
     ];
+
+    const reqOutputHead = req.split(/\b(?:about|regarding|covering|explaining|on the topic of)\b/i, 1)[0];
+    const wantsPptx = Boolean(homeTaskContract?.expectedFormats.includes("pptx")) ||
+      ((homeTaskContract?.expectedFormats.length ?? 0) === 0 && /\.(?:pptx?)\b|\b(?:powerpoint|presentation|slides?|slide\s+deck|pitch\s+deck|slideshow)\b/i.test(reqOutputHead));
+    const hasNonPptxFormat = Boolean(homeTaskContract?.expectedFormats.some((fmt) => fmt !== "pptx"));
 
     if (homeTask === "greeting") {
       sections.push(
@@ -182,14 +190,20 @@ Workspace: ${projectRoot} | Model: ${providerLabel} / ${modelName}`,
       );
     } else if (homeTask === "edit_file") {
       sections.push(
-        `TASK (edit existing file): inspect the existing file first (\`ls\` + \`read_file\` or \`import_attachment\`), preserve its content/design intent, then call \`create_deliverable\` with the SAME filename/extension and complete enriched Markdown (or ONE generator script only if custom template styling requires it). Fix once if \`create_deliverable\` reports issues, then name the saved file.`
+        wantsPptx
+          ? `TASK (edit existing presentation): inspect the existing \`.pptx\` first (\`ls\` + \`inspect_artifact\` or the \`pptx\` skill's read/unpack workflow), preserve its custom design and layout architecture, and apply edits via the \`pptx\` skill's XML unpack/edit/repack or bespoke \`pptxgenjs\` script (\`write_file\` + \`execute\`) rather than flattening it with \`create_deliverable\`. Verify the updated \`.pptx\` with \`inspect_artifact\`, clean up temp scripts/folders, then name the saved file.`
+          : `TASK (edit existing file): inspect the existing file first (\`ls\` + \`read_file\` or \`import_attachment\`), preserve its content/design intent, then call \`create_deliverable\` with the SAME filename/extension and complete enriched Markdown (or ONE generator script only if custom template styling requires it). Fix once if \`create_deliverable\` reports issues, then name the saved file.`
       );
     } else if (homeTask === "deliverable") {
       sections.push(
         compact
           ? `TASK (deliverable: ${homeTaskContract?.expectedFormats.join(", ") || "file"}): write thorough Markdown and call \`create_deliverable\`; verify the saved filename before answering.${homeTaskContract?.needsResearch ? " Use `web_search` first if facts are needed." : ""}`
-          : `TASK CONTRACT (file deliverable): the user requested a standalone document (${homeTaskContract?.expectedFormats.join(", ") || "file"}). Use \`create_deliverable\` with thorough, well-structured Markdown (include working examples/tables for courses or guides, and 2-4 verified \`web_image_search\` URLs for presentations when helpful). Use a single generator script (\`write_file\` + \`execute\`, then remove throwaway script after \`ls\`) ONLY when custom styling/templates cannot use \`create_deliverable\`. Never write validation scripts (\`validate_*.py\`, \`check_*.js\`) and never conclude with only a promise while the file is missing.${homeTaskContract?.needsResearch ? " Research first while gathering new facts, then produce and verify the file." : ""}`
+          : wantsPptx
+            ? `TASK CONTRACT (presentation deliverable): the user requested a presentation (${homeTaskContract?.expectedFormats.join(", ") || "pptx"}). Build the \`.pptx\` with a compact, modular \`pptxgenjs\` script (\`write_file\` + \`execute\` using preinstalled \`require("pptxgenjs")\` and \`pres.layout = "LAYOUT_WIDE"\`) following the \`pptx\` skill (if listed) and the Presentation Craft Guide below — NOT a flat \`create_deliverable\` template unless script execution is unavailable.${hasNonPptxFormat ? " Use `create_deliverable` for any non-presentation formats requested alongside it." : ""} Keep research to 1-2 parallel turns (2-3 \`web_search\` + 2 \`web_image_search\`, <=4 \`fetch_url\`), run ONE \`_pptx_assets/prep_assets.py\` script for 1280×720 JPEG backgrounds and photo downloads, verify with \`inspect_artifact(file_path, render_preview: true)\` + ONE \`view_image({ file_paths })\` call on the generated contact-sheet grids (never write manual \`_preview.ps1\`/\`shrink.py\` scripts or inspect slides 2-at-a-time), and delete \`build_deck.js\` and \`_pptx_assets/\` before finishing. Never write validation scripts (\`validate_*.py\`, \`check_*.js\`) and never conclude with only a promise while the file is missing.`
+            : `TASK CONTRACT (file deliverable): the user requested a standalone document (${homeTaskContract?.expectedFormats.join(", ") || "file"}). Use \`create_deliverable\` with thorough, well-structured Markdown (include working examples/tables for courses or guides). Use a single generator script (\`write_file\` + \`execute\`, then remove throwaway script after \`ls\`) ONLY when custom styling/templates cannot use \`create_deliverable\`. Never write validation scripts (\`validate_*.py\`, \`check_*.js\`) and never conclude with only a promise while the file is missing.${homeTaskContract?.needsResearch ? " Research first while gathering new facts, then produce and verify the file." : ""}`
       );
+    } else if (homeTask === "html_visual") {
+      sections.push(HOME_HTML_VISUAL_TASK_GUIDE);
     } else {
       sections.push(
         `TASK (substantive chat answer): answer directly and completely in chat, enriching comparisons, processes, trends, or entities with native visuals/media where helpful (never write an unrequested \`.md\` file for chat answers or charts). Cite web sources inline as Markdown links \`[Name](https://...)\`.`
@@ -198,7 +212,7 @@ Workspace: ${projectRoot} | Model: ${providerLabel} / ${modelName}`,
 
     const layoutVisuals = promptHints.layoutVisuals || "auto";
     const intents = detectIntelligentUiIntents(req);
-    const needWidget = homeTask === "interactive_widget" || wantsInteractiveWidget(req) || intents.calculator || intents.plot;
+    const needWidget = homeTask === "interactive_widget" || (homeTask !== "html_visual" && (wantsInteractiveWidget(req) || intents.calculator || intents.plot));
     const needHtmlVisual = homeTask === "html_visual" || wantsHtmlVisual(req) ||
       (!compact && layoutVisuals !== "simple" && (homeTask === "chat_qa" || homeTask === "research"));
     const needChart = homeTask === "chart_visual" || wantsChartOrDiagram(req);
@@ -208,20 +222,21 @@ Workspace: ${projectRoot} | Model: ${providerLabel} / ${modelName}`,
     // routing relevant Intelligent UI component grammars cleanly.
     if (!compact && (homeTask === "deliverable" || homeTask === "edit_file")) {
       sections.push(HOME_DELIVERABLE_CRAFT_GUIDE);
-    } else if (!compact && homeTask !== "greeting" && layoutVisuals !== "simple") {
+      if (wantsPptx) sections.push(HOME_PPTX_CRAFT_GUIDE);
+    } else if (!compact && homeTask !== "greeting" && homeTask !== "html_visual" && layoutVisuals !== "simple") {
       sections.push(HOME_ANSWER_CRAFT_GUIDE);
     }
-    if (homeTask !== "greeting" && homeTask !== "edit_file" && homeTask !== "deliverable") {
+    if (homeTask !== "greeting" && homeTask !== "edit_file" && homeTask !== "deliverable" && homeTask !== "html_visual") {
       sections.push(buildIntelligentUiPromptGuide(intents, layoutVisuals));
     }
     const allowProactiveVisuals = layoutVisuals !== "simple" || needChart;
-    if (homeTask !== "greeting" && homeTask !== "edit_file" && (homeTask !== "deliverable" || needChart) && allowProactiveVisuals) {
+    if (homeTask !== "greeting" && homeTask !== "edit_file" && homeTask !== "html_visual" && (homeTask !== "deliverable" || needChart) && allowProactiveVisuals) {
       sections.push(compact ? COMPACT_VISUAL_GUIDE_SMALL : COMPACT_CHART_GRAMMAR);
     }
-    if (needWidget || (layoutVisuals === "rich" && homeTask !== "greeting" && homeTask !== "deliverable" && homeTask !== "edit_file")) {
+    if (homeTask !== "html_visual" && (needWidget || (layoutVisuals === "rich" && homeTask !== "greeting" && homeTask !== "deliverable" && homeTask !== "edit_file"))) {
       sections.push(COMPACT_WIDGET_GRAMMAR);
     }
-    if (needHtmlVisual && (layoutVisuals !== "simple" || wantsHtmlVisual(req))) {
+    if (needHtmlVisual && (layoutVisuals !== "simple" || homeTask === "html_visual" || wantsHtmlVisual(req))) {
       sections.push(COMPACT_HTML_VISUAL_GRAMMAR);
     }
 
@@ -229,7 +244,7 @@ Workspace: ${projectRoot} | Model: ${providerLabel} / ${modelName}`,
       sections.push(
         `DIRECT EXECUTION: answer or fulfill the request directly and completely without unnecessary ceremony; verify facts or outputs before finishing.`
       );
-    } else if (!compact && homeTask !== "greeting" && homeTask !== "edit_file") {
+    } else if (!compact && homeTask !== "greeting" && homeTask !== "edit_file" && homeTask !== "html_visual") {
       sections.push(
         `PLANNING & AUTONOMY: for multi-part tasks, record a concise plan with \`write_todos\` first, update progress as each item completes, delegate heavy isolated research/work via \`research\` or \`delegate_task\`, and keep working until every item is completed and verified.`
       );
@@ -242,7 +257,7 @@ Workspace: ${projectRoot} | Model: ${providerLabel} / ${modelName}`,
     );
 
     if (projectInstructionsSection) sections.push(compact ? tail(projectInstructionsSection, 1500) : projectInstructionsSection);
-    if (subagentCatalog && !compact && homeTask !== "greeting") {
+    if (subagentCatalog && !compact && homeTask !== "greeting" && homeTask !== "html_visual") {
       sections.push(
         `SPECIALIST SUBAGENTS — delegate complex isolated tasks with \`delegate_task(role, task)\` (run read-only roles in parallel, write-capable sequentially):\n${subagentCatalog}`
       );

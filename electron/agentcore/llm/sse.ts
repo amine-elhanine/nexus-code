@@ -49,6 +49,8 @@ export class ProviderHttpError extends Error {
 export const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 export const DEFAULT_STREAM_IDLE_MS = 120_000;
 
+const responseAbortControllers = new WeakMap<Response, AbortController>();
+
 /** POST JSON and require a 200 — non-2xx becomes ProviderHttpError. */
 export async function postJSON(
   url: string,
@@ -59,6 +61,7 @@ export async function postJSON(
   timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS
 ): Promise<Response> {
   const timeoutController = timeoutMs > 0 && Number.isFinite(timeoutMs) ? new AbortController() : null;
+  const streamAbortController = typeof AbortSignal.any === "function" ? new AbortController() : null;
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   if (timeoutController) {
@@ -67,11 +70,10 @@ export async function postJSON(
       timeoutController.abort(new Error(`${provider} request timeout after ${Math.round(timeoutMs / 1000)}s`));
     }, timeoutMs);
   }
-  const fetchSignal = timeoutController
-    ? (signal && typeof AbortSignal.any === "function"
-        ? AbortSignal.any([signal, timeoutController.signal])
-        : signal ?? timeoutController.signal)
-    : signal;
+  const signals = [signal, timeoutController?.signal, streamAbortController?.signal].filter(
+    (s): s is AbortSignal => Boolean(s)
+  );
+  const fetchSignal = signals.length === 0 ? undefined : signals.length === 1 ? signals[0] : AbortSignal.any(signals);
   let response: Response;
   try {
     response = await fetch(url, {
@@ -92,6 +94,7 @@ export async function postJSON(
     const text = await response.text().catch(() => "");
     throw new ProviderHttpError(provider, response.status, headerMap(response.headers), text);
   }
+  if (streamAbortController) responseAbortControllers.set(response, streamAbortController);
   return response;
 }
 
@@ -113,7 +116,9 @@ export function sseFrom(response: Response, idleTimeoutMs = DEFAULT_STREAM_IDLE_
         reader.read(),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
-            reject(new Error(`Provider stream idle timeout after ${Math.round(idleTimeoutMs / 1000)}s`));
+            const err = new Error(`Provider stream idle timeout after ${Math.round(idleTimeoutMs / 1000)}s`);
+            reject(err);
+            try { responseAbortControllers.get(response)?.abort(err); } catch { /* ignore */ }
           }, idleTimeoutMs);
         }),
       ]);
@@ -174,6 +179,7 @@ export function sseFrom(response: Response, idleTimeoutMs = DEFAULT_STREAM_IDLE_
         ]);
       } catch { /* stream already closed */ }
       try { reader.releaseLock(); } catch { /* already released */ }
+      try { responseAbortControllers.delete(response); } catch { /* ignore */ }
     }
   }
   return { status, headers, events, raw: () => response };

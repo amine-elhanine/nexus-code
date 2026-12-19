@@ -76,13 +76,13 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
         throw new Error("No provider/model selected for Home Assistant. Configure Providers first.");
       }
 
-      await updateHomeSession(sessionId, { model: { providerId: provider.id, model: modelName, effort: effort || undefined } });
-
-      // Code parity (agent:run): name the chat after the first sent message
-      // while it still has the default title — later user renames stick.
-      if (session.title === "New chat" && payload.request?.trim()) {
-        await updateHomeSession(sessionId, { title: payload.request.trim().slice(0, 60) });
-      }
+      const nextTitle = session.title === "New chat" && payload.request?.trim()
+        ? payload.request.trim().slice(0, 60)
+        : undefined;
+      await updateHomeSession(sessionId, {
+        model: { providerId: provider.id, model: modelName, effort: effort || undefined },
+        ...(nextTitle ? { title: nextTitle } : {}),
+      });
 
       // Shared lane helpers (run-lane.ts) — the history mapping and
       // attachment processing are owned by BOTH lanes now; the private

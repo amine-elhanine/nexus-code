@@ -5,7 +5,7 @@ import {
   textOf, textJoined, toolCallsOf, toolCallIdOf,
   reviveMessages, type ChatMessage, type ToolCall,
 } from "./agentcore/messages.js";
-import { runAgentLoop, buildSkillsSection, createTodoTool, StepBudgetExceededError, type AgentLoopEvent, type SkillListing } from "./agentcore/loop.js";
+import { runAgentLoop, buildSkillsSection, createTodoTool, StepBudgetExceededError, EmptyReasoningExhaustedError, type AgentLoopEvent, type SkillListing } from "./agentcore/loop.js";
 import { CompositeAgentBackend, createSkillBackend, type AgentBackend } from "./agentcore/backend.js";
 import { createFilesystemTools } from "./agentcore/builtin-file-tools.js";
 import type { ChatClient } from "./agentcore/llm/types.js";
@@ -75,7 +75,8 @@ import type { ProviderConfig } from "./store.js";
 
 import type { AgentContextBreakdownEntry, AgentEvent, AgentMemoryContext, AgentMode, AgentSettings, AgentTaskKind, AgentUsage, AttachmentDoc, HistoryInput, HomeTaskContract, PlanItem, RunProfile, SupervisorRunConfig } from "./agent-types.js";
 import type { TaskComplexity } from "./task-routing.js";
-import { buildSystemPrompt, homeRequestNamesFileFormat, inferHomeOutputFormats, inferHomeTaskContract, isIdentityOrGreeting } from "./agent-prompt.js";
+import { buildSystemPrompt, homeRequestNamesFileFormat, inferHomeOutputFormats, inferHomeTaskContract, isHomeEditRequest, isIdentityOrGreeting } from "./agent-prompt.js";
+import { classifyHomeTask, isExplicitInChatRequest } from "./prompt-modules.js";
 import { DoomLoopError, RESEARCH_BUDGET_BASE, RESEARCH_BUDGET_WITH_RESEARCH, loopPreventionMiddleware, normalizeArgAliases, resolveResearchBudget } from "./loop-prevention.js";
 import { buildVerificationBatch, classifyTaskComplexity, detectPackageManager, findTargetedTests, isContinueRequest, isNewProjectTask, isWebTask, pickAffectedPackageCommands, pickFileScopedVerification, pickVerificationCommands, readPackageJsonCached, shouldSkipMcpForTask } from "./task-routing.js";
 import { describeToolCall, extractGithubLogin, extractSkillNameFromPath, loadedSkillNamesFromMessages, toolCallSummary, toolResultExcerpt } from "./tool-describe.js";
@@ -293,7 +294,9 @@ export async function runProjectAgent(options: {
     emit("error", "No workspace backend is available for this project.");
     throw new Error("Missing workspace backend");
   }
-  const effort = settings.effort || settings.reasoningEffort;
+  const isGreetingRun = profile.contract === "home" && isIdentityOrGreeting(request);
+  const rawEffort = settings.effort || settings.reasoningEffort;
+  const effort = isGreetingRun && rawEffort && rawEffort.toLowerCase() !== "none" ? "low" : rawEffort;
   emit("status", `Starting agent · ${provider.label} / ${modelName}${effort ? ` (${effort} effort)` : ""} · ${mode} mode`);
   let llm: ChatClient = await createChatModel(provider, modelName, { reasoningEffort: effort });
 
@@ -320,28 +323,59 @@ export async function runProjectAgent(options: {
   // Classified BEFORE the parallel setup: the rules loader needs it to skip
   // the bundled standards corpus on trivial tasks.
   const complexity = classifyTaskComplexity(request);
-  // Home is a presentation-oriented agent. A substantive question needs room
-  // to research, collect visual evidence, and compose the full answer rather
-  // than being routed through the text-only quick-lookup path. Greetings and
-  // short acknowledgements remain lightweight.
-  const homeNeedsVisualResponse = profile.contract === "home" && Boolean(request.trim()) &&
-    !/^(?:hi|hello|hey|thanks?|thank you|ok(?:ay)?|yes|no|good morning|good evening|who are you|what are you|what can you do|what do you do|help|what are your capabilities|introduce yourself)[!.\s]*$/i.test(request.trim());
+  const forceWorkspaceToolsForMode = profile.scope === "home" && (options.toolMode === "canvas" || options.toolMode === "image" || options.toolMode === "data");
+  const homeEditReq = profile.contract === "home" && isHomeEditRequest(request);
+  const homeTaskType = profile.contract === "home"
+    ? classifyHomeTask({ request, contract: homeTaskContract, isGreeting: isGreetingRun, isEdit: homeEditReq })
+    : null;
   // A "continue" that resumes prior tool state is never a simple task: it
   // needs the full budget, todo tracking and delegation to finish the job.
   const hasResume = Boolean((resumeMessages && resumeMessages.length) || resumeNote);
-  let effectiveComplexity: TaskComplexity = hasResume || (profile.contract === "home" ? Boolean(
-    (homeTaskContract?.expectsOutput && homeRequestNamesFileFormat(request)) ||
-    homeTaskContract?.needsResearch ||
-    /\b(chart|charts|graph|graphs|diagram|diagrams|plot|plots|visual|visuals|visualization|analyze|analysis|dataset|csv|compare|benchmark|deep\s+research)\b/i.test(request)
-  ) : false) ? "complex" : complexity;
+  const isInChatVisualLane =
+    profile.contract === "home" &&
+    !isGreetingRun &&
+    !homeEditReq &&
+    !homeTaskContinuation &&
+    !hasResume &&
+    !homeRequestNamesFileFormat(request) &&
+    !forceWorkspaceToolsForMode &&
+    !(attachments?.length) &&
+    !(attachmentDocs?.length) &&
+    options.toolMode !== "search" &&
+    options.toolMode !== "research" &&
+    (homeTaskType === "html_visual" || homeTaskType === "interactive_widget" || homeTaskType === "chart_visual" || isExplicitInChatRequest(request));
+  const isInChatNoResearchVisual = isInChatVisualLane && !homeTaskContract?.needsResearch;
+
+  // Home is a presentation-oriented agent. A substantive question needs room
+  // to research, collect visual evidence, and compose the full answer rather
+  // than being routed through the text-only quick-lookup path. Greetings,
+  // acknowledgements, and zero-tool in-chat visual apps remain lightweight.
+  const homeNeedsVisualResponse = profile.contract === "home" && Boolean(request.trim()) &&
+    !/^(?:hi|hello|hey|thanks?|thank you|ok(?:ay)?|yes|no|good morning|good evening|who are you|what are you|what can you do|what do you do|help|what are your capabilities|introduce yourself)[!.\s]*$/i.test(request.trim());
+  let effectiveComplexity: TaskComplexity = isInChatNoResearchVisual
+    ? "simple"
+    : hasResume || (profile.contract === "home" ? Boolean(
+        (homeTaskContract?.expectsOutput && homeRequestNamesFileFormat(request)) ||
+        homeTaskContract?.needsResearch ||
+        /\b(chart|charts|graph|graphs|diagram|diagrams|plot|plots|visual|visuals|visualization|analyze|analysis|dataset|csv|compare|benchmark|deep\s+research)\b/i.test(request)
+      ) : false) ? "complex" : complexity;
   let isSimple = effectiveComplexity === "simple";
   const isNewProject = isNewProjectTask(request);
   const activePluginMode: PluginMode = (skillsMode as PluginMode) || profile.skillsMode;
   const hasPluginMcp = listCapabilities({ kind: "mcp", mode: activePluginMode }).length > 0;
+  const homeNeedsExternalMcp =
+    hasPluginMcp ||
+    /\b(github|repository|repositories|issue|pull request|\bprs?\b|slack|notion|jira|linear|drive|gmail|calendar|mcp|database|postgres|sqlite|external)\b/i.test(`${request} ${resumeNote || ""}`);
+  const skipMcpSetup =
+    shouldSkipMcpForTask(request) ||
+    isGreetingRun ||
+    isInChatNoResearchVisual ||
+    (profile.scope === "home" && !homeNeedsExternalMcp) ||
+    (taskKind === "code" && !hasPluginMcp && !/\b(github|repository|repositories|issue|pull request|slack|notion|web search|latest|research|external)\b/i.test(`${request} ${resumeNote || ""}`));
   // Setup I/O (MCP servers, project rules, skills config, repo map) is
   // independent — fetch in parallel instead of serially.
   const [mcpResult, rulesResult, skillsConfig, repoMapSection, projectInstructions] = await Promise.all([
-    ((shouldSkipMcpForTask(request) || (!hasPluginMcp && taskKind === "code" && !/\b(github|repository|repositories|issue|pull request|slack|notion|web search|latest|research|external)\b/i.test(`${request} ${resumeNote || ""}`)))
+    (skipMcpSetup
       ? Promise.resolve({ tools: [], serverNames: [], warnings: undefined })
       : withSetupTimeout(getMcpTools({ mode: activePluginMode }), 20000, "MCP servers")).then(
       (r) => ({ ok: true as const, tools: r.tools, serverNames: r.serverNames, warnings: r.warnings }),
@@ -556,9 +590,13 @@ export async function runProjectAgent(options: {
   let eligibleSkillCatalog: SkillInfo[] = [];
   let mountedSkillCatalog: SkillInfo[] = [];
   const skillListings: SkillListing[] = [];
-  if (skillsConfig.enabled) {
+  if (skillsConfig.enabled && !isGreetingRun && !isInChatNoResearchVisual) {
     try {
-      const fullCatalog = [...(await listSkills(projectRoot)), ...(await listSystemSkills().catch(() => []))];
+      const [projectAndGlobal, sysSkills] = await Promise.all([
+        listSkills(projectRoot),
+        listSystemSkills().catch(() => [] as SkillInfo[]),
+      ]);
+      const fullCatalog = [...projectAndGlobal, ...sysSkills];
       const modeEligible = skillsMode ? fullCatalog.filter((s) => skillAppliesToMode(s, skillsMode)) : fullCatalog;
       // MCP-dependent skills stay mounted and materializable, but drop out of
       // the shortlist when their server isn't connected (REQUIRED_MCP_SKILLS).
@@ -573,7 +611,9 @@ export async function runProjectAgent(options: {
       const offLimits = skillsMode ? fullCatalog.filter((s) => !skillAppliesToMode(s, skillsMode)) : [];
       const forced = selection.forced || [];
       const forcedNames = new Set(forced.map((s) => s.name.toLowerCase()));
-      const recs = recommendSkills(filterSkillsByMcp(selection.catalog, mcpResult.ok ? mcpResult.serverNames : []), request, 3);
+      const suppressDocSkillRecs = profile.homeDeliverables && !isHomeEditRequest(request);
+      const recs = recommendSkills(filterSkillsByMcp(selection.catalog, mcpResult.ok ? mcpResult.serverNames : []), request, 3)
+        .filter((s) => !(suppressDocSkillRecs && /^(docx|pdf|xlsx)$/i.test(s.name)));
       const combinedRecommended = [
         ...forced,
         ...recs.filter((s) => !forcedNames.has(s.name.toLowerCase())),
@@ -583,12 +623,18 @@ export async function runProjectAgent(options: {
         recommended: combinedRecommended,
         forced: selection.forced,
       };
-      skillNote =
-        formatSkillNote(selectionForNote, {
-          modeLabel: skillsMode,
-          offLimits,
-          offLimitsSystemCount: offLimits.length - offLimits.filter((s) => s.source !== "system").length,
-        }) || null;
+      // In Home mode, avoid re-injecting the entire unrecommended skill catalog
+      // into the user prompt unless a skill is explicitly recommended or forced
+      // (loopSystemPrompt already mounts the full skill listing via buildSkillsSection).
+      const shouldAttachSkillNote =
+        skillsMode !== "home" || combinedRecommended.length > 0 || forced.length > 0;
+      skillNote = shouldAttachSkillNote
+        ? formatSkillNote(selectionForNote, {
+            modeLabel: skillsMode,
+            offLimits,
+            offLimitsSystemCount: offLimits.length - offLimits.filter((s) => s.source !== "system").length,
+          }) || null
+        : null;
     } catch { /* skills are advisory — never fail a run */ }
   }
   // Framework skill loading is scoped to eligible skills only: the mounted
@@ -1039,8 +1085,11 @@ export async function runProjectAgent(options: {
   // Deterministic deliverable engine (Home): standard document formats render
   // from the model's Markdown CONTENT — no model-authored Python, no pip, no
   // one-shot script risk. Small models write content, not code.
+  const isHomeChatOnly =
+    profile.scope === "home" &&
+    ((!homeTaskContract?.expectsOutput && !homeTaskContinuation && !forceWorkspaceToolsForMode) || isInChatVisualLane);
   const homeDeliverableTool =
-    profile.homeDeliverables && mode !== "plan" && (profile.contract === "home" || !compactModel)
+    profile.homeDeliverables && mode !== "plan" && !isGreetingRun && !isHomeChatOnly && (profile.contract === "home" || !compactModel)
       ? [createDeliverableTool({
           projectRoot,
           request,
@@ -1101,13 +1150,12 @@ export async function runProjectAgent(options: {
   // Agent-core filesystem tools over the composite backend (deepagents
   // built-ins port) + todo planning (todoListMiddleware parity): available
   // whenever the request isn't a greeting (small models still filter via compactToolsForSmallModel).
-  const isGreetingRun = profile.contract === "home" && isIdentityOrGreeting(request);
   const hasGrepSearch = codeTools.some((t: any) => t?.name === "grep_search");
   const filesystemTools = createFilesystemTools(compositeBackend, { compactMode: compactModel })
     .filter((t: any) => !(hasGrepSearch && t?.name === "grep"));
-  const todoTools = isGreetingRun ? [] : [createTodoTool()];
-  const promptSkills = compactModel ? skillListings.slice(0, 5) : skillListings;
-  const promptSkillCatalog = compactModel ? mountedSkillCatalog.slice(0, 5) : mountedSkillCatalog;
+  const todoTools = isGreetingRun || isInChatNoResearchVisual ? [] : [createTodoTool()];
+  const promptSkills = isGreetingRun || isInChatNoResearchVisual ? [] : (compactModel ? skillListings.slice(0, 5) : skillListings);
+  const promptSkillCatalog = isGreetingRun || isInChatNoResearchVisual ? [] : (compactModel ? mountedSkillCatalog.slice(0, 5) : mountedSkillCatalog);
   const toolModeDirective = (() => {
     const tm = profile.scope === "home" ? options.toolMode : undefined;
     if (!tm || tm === "auto") return "";
@@ -1120,19 +1168,39 @@ export async function runProjectAgent(options: {
     };
     return rules[tm] ? `\n\n${rules[tm]}` : "";
   })();
-  const loopSystemPrompt = `${systemPromptText}${buildSkillsSection(promptSkills, skills.length ? [PROJECT_SKILLS_DIR, GLOBAL_SKILLS_ROUTE, SYSTEM_SKILLS_ROUTE] : undefined)}${toolModeDirective}`;
-  const forceWorkspaceToolsForMode = profile.scope === "home" && (options.toolMode === "canvas" || options.toolMode === "image" || options.toolMode === "data");
-  const isHomeChatOnly = profile.scope === "home" && !homeTaskContract?.expectsOutput && !homeTaskContinuation && !forceWorkspaceToolsForMode;
-  const HOME_CHAT_HIDDEN_TOOLS = new Set(["execute", "run_background", "job_status", "stop_background_job", "delete", "glob", "grep"]);
-  const rawBoundTools = [
-    ...filesystemTools,
-    ...builtinTools,
-    ...(mode !== "plan" && assetsEnabled("agents") && !isSimple && !compactModel ? [subagentTool] : []),
-    ...todoTools,
-    ...(sessionId && mode !== "plan" && !isSimple && !isGreetingRun ? createTaskGraphTools(projectRoot, sessionId) : []),
-    ...(mode === "plan" ? [] : mcpTools),
-    ...pluginTools,
-  ].filter((t: any) => !isHomeChatOnly || !HOME_CHAT_HIDDEN_TOOLS.has(t?.name));
+  const loopSystemPrompt = `${systemPromptText}${buildSkillsSection(promptSkills, promptSkills.length && skills.length ? [PROJECT_SKILLS_DIR, GLOBAL_SKILLS_ROUTE, SYSTEM_SKILLS_ROUTE] : undefined)}${toolModeDirective}`;
+  const HOME_CHAT_HIDDEN_TOOLS = new Set([
+    "execute",
+    "run_background",
+    "job_status",
+    "stop_background_job",
+    "delete",
+    "glob",
+    "grep",
+    "apply_patch",
+    "create_deliverable",
+    "inspect_artifact",
+    "learn_skill",
+    "materialize_skill_files",
+    "plan_goal_milestones",
+    "update_milestone_status",
+  ]);
+  const wantsMemoryInVisual = /\b(remember|memory|save\s+(?:this|my)\s+(?:preference|fact))\b/i.test(request);
+  const rawBoundTools = isGreetingRun
+    ? [...homeMemoryTool]
+    : isInChatNoResearchVisual
+      ? (wantsMemoryInVisual ? [...homeMemoryTool] : [])
+      : isInChatVisualLane && homeTaskContract?.needsResearch
+        ? [...webSearchTools, ...webFetchTools, ...webImageSearchTools, ...homeMemoryTool]
+        : [
+            ...filesystemTools,
+            ...builtinTools,
+            ...(mode !== "plan" && assetsEnabled("agents") && !isSimple && !compactModel ? [subagentTool] : []),
+            ...todoTools,
+            ...(sessionId && mode !== "plan" && !isSimple && !isGreetingRun ? createTaskGraphTools(projectRoot, sessionId) : []),
+            ...(mode === "plan" ? [] : mcpTools),
+            ...pluginTools,
+          ].filter((t: any) => !isHomeChatOnly || !HOME_CHAT_HIDDEN_TOOLS.has(t?.name));
   const boundTools = compactModel
     ? compactToolsForSmallModel(rawBoundTools, { taskKind, isSimple, requiresPlanGate })
     : rawBoundTools;
@@ -1508,9 +1576,9 @@ export async function runProjectAgent(options: {
       // A Home research run must not spend several retry windows replaying the
       // same long browse sequence. Preserve the checkpoint and surface a
       // resumable failure quickly instead of silently consuming 20+ minutes.
-      maxAttempts: profile.retry === "home" ? 4 : undefined,
+      maxAttempts: profile.retry === "home" ? 3 : undefined,
       maxProgressResets: profile.retry === "home" ? 0 : undefined,
-      baseDelayMs: profile.retry === "home" ? 5_000 : undefined,
+      baseDelayMs: profile.retry === "home" ? 3_000 : undefined,
       signal,
       prepareAttempt: () => {
         if (isCancelled() || signal?.aborted) throw new RunCancelledError();
@@ -1583,7 +1651,9 @@ export async function runProjectAgent(options: {
       middleware: agentMiddlewares,
       stepBudget,
       maxOutputTokens: outputReserve,
+      maxOutputCeiling: Math.min(65_536, Math.max(outputReserve, Math.floor(modelContextWindow * 0.5))),
       reasoningEffort: effort,
+      onStatus: (text) => emit("status", text),
       signal,
       runId: sessionId,
       normalizeArgs: (call) => normalizeToolCallArgs(call, projectRoot),
@@ -1679,6 +1749,9 @@ export async function runProjectAgent(options: {
       }
     }
     if (!finalAnswer) {
+      if (lastStopReason === "length") {
+        throw new EmptyReasoningExhaustedError(1, outputReserve);
+      }
       // Honest failure (retried by withAgentRetry, checkpoint preserved) —
       // never fabricate a canned "completed" response over missing output.
       throw new Error(`Provider returned an empty response (silent stream failure): the final model message has no text${sawToolCalls ? " after tool execution" : " and no tool calls"} after ${runMessages.length} messages.`);
@@ -1776,6 +1849,22 @@ function formatCallArgsDetail(name: string, args: unknown): string {
         emit("plan", "Working plan", items);
       }
       return;
+    }
+    if (name === "update_milestone_status" && lastPlanItems && lastPlanItems.length > 0) {
+      const mId = String((call.args as any)?.id || "").trim();
+      const rawStatus = String((call.args as any)?.status || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+      const idx = /^m(\d+)$/i.test(mId) ? parseInt(mId.slice(1), 10) - 1 : -1;
+      if (idx >= 0 && idx < lastPlanItems.length && rawStatus) {
+        const mappedStatus: PlanItem["status"] =
+          rawStatus === "done" || rawStatus === "verified" || rawStatus === "completed"
+            ? "completed"
+            : rawStatus === "in_progress"
+            ? "in_progress"
+            : "pending";
+        lastPlanItems = lastPlanItems.map((item, i) => (i === idx ? { ...item, status: mappedStatus } : item));
+        if (profile.journal === "code" && codeJournal) queueCodeJournalWrite(recordCodeTaskPlan(codeJournal, lastPlanItems));
+        emit("plan", "Working plan", lastPlanItems);
+      }
     }
     const summary = toolCallSummary(call);
     const isSkillRead = summary.startsWith("Consulting skill: ");
@@ -1951,6 +2040,9 @@ function formatCallArgsDetail(name: string, args: unknown): string {
       try {
         return await withAgentRetry(consumeStream);
       } catch (error: any) {
+        if (error instanceof EmptyReasoningExhaustedError || error?.name === "EmptyReasoningExhaustedError") {
+          throw error;
+        }
         const cancelled = error instanceof RunCancelledError || error?.name === "AbortError" || isCancelled() || signal?.aborted;
         if (cancelled) throw error;
         const relaunchRequested = error instanceof AgentContextRelaunch || isContextWindowError(error);
@@ -2005,13 +2097,14 @@ function formatCallArgsDetail(name: string, args: unknown): string {
           // Recursion-limit errors are handled by the outer budget-extension
           // loop (bounded, with its own partial-result path) — never recover
           // them here. Beyond that: automated self-correction passes.
-          if (!isRecursionLimitError(error) && errorRecoveries < MAX_AGENT_ERROR_RECOVERIES) {
+          const maxErrorRecoveries = profile.retry === "home" ? 1 : MAX_AGENT_ERROR_RECOVERIES;
+          if (!isRecursionLimitError(error) && errorRecoveries < maxErrorRecoveries) {
             errorRecoveries++;
             emit(
               "status",
-              `Hit an error (${errorSummary(error)}) — recovering automatically and continuing (recovery ${errorRecoveries} of ${MAX_AGENT_ERROR_RECOVERIES})…`
+              `Hit an error (${errorSummary(error)}) — recovering automatically and continuing (recovery ${errorRecoveries} of ${maxErrorRecoveries})…`
             );
-            if (trajectory) await trajectory.log({ source: "SYSTEM", type: "STATUS", content: `Auto-recovery ${errorRecoveries}/${MAX_AGENT_ERROR_RECOVERIES}: ${errorSummary(error)}` });
+            if (trajectory) await trajectory.log({ source: "SYSTEM", type: "STATUS", content: `Auto-recovery ${errorRecoveries}/${maxErrorRecoveries}: ${errorSummary(error)}` });
             // Brief, abort-aware backoff before re-invoking the stream.
             await new Promise<void>((resolve, reject) => {
               const timer = setTimeout(() => {

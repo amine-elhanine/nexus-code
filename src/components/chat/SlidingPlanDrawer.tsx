@@ -156,6 +156,22 @@ export function extractLatestPlan(
   };
 }
 
+/**
+ * Resolves which step in a working plan should be treated as active/focused:
+ * - Prefer the last explicit `in_progress` item (follows newest step if earlier ones weren't cleared).
+ * - Otherwise pick the first `pending` item (active next step while running, or paused point).
+ * - Otherwise return the last index when all items are completed.
+ */
+export function resolveActivePlanStepIndex(plan?: PlanItem[] | null, _running = false): number {
+  if (!plan || plan.length === 0) return -1;
+  for (let i = plan.length - 1; i >= 0; i--) {
+    if (plan[i]?.status === "in_progress") return i;
+  }
+  const firstPending = plan.findIndex((p) => p?.status === "pending");
+  if (firstPending >= 0) return firstPending;
+  return plan.length - 1;
+}
+
 export function SlidingPlanDrawer({
   plan,
   running = false,
@@ -170,6 +186,13 @@ export function SlidingPlanDrawer({
   const [isExpanded, setIsExpanded] = useState(true);
   const prevPlanLengthRef = useRef(0);
   const prevFirstItemRef = useRef("");
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const prevScrollKeyRef = useRef<string>("");
+
+  const total = plan?.length ?? 0;
+  const completedCount = plan ? plan.filter((p) => p.status === "completed").length : 0;
+  const activeStepIndex = resolveActivePlanStepIndex(plan, running);
 
   // When a new plan is generated (different task or initial plan), auto-expand
   useEffect(() => {
@@ -189,11 +212,31 @@ export function SlidingPlanDrawer({
     }
   }, [plan]);
 
+  // Keep the currently active step visible inside the scrollable plan list
+  // without touching the outer transcript scroll position.
+  useEffect(() => {
+    const scrollKey = `${activeStepIndex}:${completedCount}:${total}:${isExpanded}`;
+    if (scrollKey === prevScrollKeyRef.current) return;
+    prevScrollKeyRef.current = scrollKey;
+
+    if (!isExpanded || activeStepIndex < 0) return;
+    const listEl = listRef.current;
+    const rowEl = itemRefs.current[activeStepIndex];
+    if (!listEl || !rowEl || listEl.scrollHeight <= listEl.clientHeight) return;
+
+    const rawTop = rowEl.offsetTop - Math.max(0, (listEl.clientHeight - rowEl.offsetHeight) / 2);
+    const maxTop = Math.max(0, listEl.scrollHeight - listEl.clientHeight);
+    const targetTop = Math.max(0, Math.min(maxTop, rawTop));
+    listEl.scrollTo({ top: targetTop, behavior: "smooth" });
+  }, [activeStepIndex, completedCount, total, isExpanded]);
+
   if (!plan || plan.length === 0) return null;
 
-  const total = plan.length;
-  const completedCount = plan.filter((p) => p.status === "completed").length;
-  const inProgressItem = plan.find((p) => p.status === "in_progress") || plan.find((p) => p.status === "pending");
+  const hasExplicitInProgress = plan.some((p) => p.status === "in_progress");
+  const inProgressItem =
+    activeStepIndex >= 0 && plan[activeStepIndex]?.status !== "completed"
+      ? plan[activeStepIndex]
+      : undefined;
   const allCompleted = completedCount === total && total > 0;
   const percent = total > 0 ? Math.round((completedCount / total) * 100) : 0;
 
@@ -290,15 +333,19 @@ export function SlidingPlanDrawer({
               className="sliding-plan-progress-fill"
               style={{
                 width: `${percent}%`,
-                background: interrupted ? "#fbbf24" : "var(--nexus-green, #34d399)",
+                background: interrupted ? "#fbbf24" : percent > 0 ? "#22c55e" : "var(--nexus-green, #34d399)",
               }}
             />
           </div>
-          {allCompleted && (
+          {allCompleted ? (
             <span className="sliding-plan-all-done">
               <CheckCircle2 size={12} /> Done
             </span>
-          )}
+          ) : running && activeStepIndex >= 0 ? (
+            <span className="sliding-plan-step-counter">
+              Step {activeStepIndex + 1}/{total}
+            </span>
+          ) : null}
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
           {interrupted && onContinue && (
@@ -325,15 +372,21 @@ export function SlidingPlanDrawer({
       </div>
 
       {/* Steps List */}
-      <div className="sliding-plan-list">
+      <div className="sliding-plan-list" ref={listRef}>
         {plan.map((item, index) => {
           const isDone = item.status === "completed";
-          const isWorking = item.status === "in_progress";
+          const isWorking =
+            item.status === "in_progress" ||
+            (running && !hasExplicitInProgress && index === activeStepIndex && item.status === "pending");
           const isPaused = interrupted && (isWorking || (index === completedCount && item.status === "pending"));
+          const itemStatusClass = isWorking ? "in_progress" : item.status;
           return (
             <div
               key={index}
-              className={`sliding-plan-item ${item.status}${isPaused ? " paused" : ""}`}
+              ref={(el) => {
+                itemRefs.current[index] = el;
+              }}
+              className={`sliding-plan-item ${itemStatusClass}${isPaused ? " paused" : ""}`}
             >
               <span className="sliding-plan-item-icon">
                 {isDone ? (

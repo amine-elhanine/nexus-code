@@ -122,6 +122,8 @@ const UNIT_TESTS = [
   "test/intelligent-ui.test.mjs",
   "test/home-session-artifacts.test.mjs",
   "test/supervisor-orchestrator.test.mjs",
+  "test/home-performance-optimizations.test.mjs",
+  "test/home-visual-and-reasoning-recovery.test.mjs",
 ];
 
 console.log(`Running ${UNIT_TESTS.length} unit tests...\n`);

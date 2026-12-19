@@ -8,6 +8,8 @@ import {
 import { suggestsCodeMode } from "../utils/modeSuggestion.js";
 import { collectSessionArtifacts } from "../utils/session-artifacts.js";
 import { ChatItemView, StreamingAssistantMessage, ActivityGroupView } from "../components/chat/ChatMessageItem.js";
+import { TaskTimerBadge } from "../components/chat/TaskTimerBadge.js";
+import { toTimestampMs } from "../utils/format.js";
 import { SlashCommandPopup, filterSlashCommands, type SlashCommand } from "../components/chat/SlashCommandPopup.js";
 import { ATTACHMENT_ACCEPT, isImageAttachment, formatAttachmentSize } from "../utils/attachments.js";
 import { insertAtCursor } from "../utils/textarea.js";
@@ -28,8 +30,8 @@ import { VoiceModeOverlay } from "../components/voice/VoiceModeOverlay.js";
 const XTermView = lazy(() => import("../components/terminal/XTermView.js").then((module) => ({ default: module.XTermView })));
 
 type RenderBlock =
-  | { kind: "message"; message: ChatItem; index: number; artifacts?: ArtifactItem[] }
-  | { kind: "events"; events: ChatItem[]; startIndex: number };
+  | { kind: "message"; message: ChatItem; index: number; artifacts?: ArtifactItem[]; turnDurationMs?: number | null }
+  | { kind: "events"; events: ChatItem[]; startIndex: number; startedAt?: string; finishedAt?: string };
 
 export type HomeFile = { path: string; name: string; size: number; modified: string };
 
@@ -39,6 +41,7 @@ export interface HomeViewProps {
   setDraft: (value: string) => void;
   submit: (override?: string, toolMode?: HomeToolMode) => void;
   running: boolean;
+  runStartedAt?: number | null;
   onStop: () => void;
   streamingText: string;
   liveEvents: ChatItem[];
@@ -130,6 +133,7 @@ export function HomeView({
   setDraft,
   submit,
   running,
+  runStartedAt,
   onStop,
   streamingText,
   liveEvents,
@@ -531,6 +535,7 @@ export function HomeView({
     const blocks: RenderBlock[] = [];
     let pendingEvents: ChatItem[] = [];
     let pendingArtifacts: ArtifactItem[] = [];
+    let lastUserCreatedAt: string | undefined;
 
     messages.forEach((message, index) => {
       if (message.role === "event") {
@@ -539,21 +544,40 @@ export function HomeView({
           pendingArtifacts.push(message.artifact);
         }
       } else {
+        let flushedEventBlock: Extract<RenderBlock, { kind: "events" }> | null = null;
         if (pendingEvents.length > 0) {
-          blocks.push({
+          flushedEventBlock = {
             kind: "events",
             events: pendingEvents,
             startIndex: index - pendingEvents.length,
-          });
+            startedAt: lastUserCreatedAt,
+          };
+          blocks.push(flushedEventBlock);
           pendingEvents = [];
         }
+
+        let turnDurationMs: number | null = null;
+        if (message.role === "assistant") {
+          if (flushedEventBlock) {
+            flushedEventBlock.finishedAt = message.createdAt;
+          }
+          const startMs = toTimestampMs(lastUserCreatedAt);
+          const endMs = toTimestampMs(message.createdAt);
+          if (startMs !== null && endMs !== null && endMs >= startMs && endMs - startMs < 24 * 60 * 60 * 1000) {
+            turnDurationMs = endMs - startMs;
+          }
+        }
+
         blocks.push({
           kind: "message",
           message,
           index,
           artifacts: message.role === "assistant" && pendingArtifacts.length > 0 ? [...pendingArtifacts] : undefined,
+          turnDurationMs,
         });
-        if (message.role === "assistant") {
+        if (message.role === "user") {
+          lastUserCreatedAt = message.createdAt;
+        } else if (message.role === "assistant") {
           pendingArtifacts = [];
         }
       }
@@ -564,11 +588,25 @@ export function HomeView({
         kind: "events",
         events: pendingEvents,
         startIndex: messages.length - pendingEvents.length,
+        startedAt: lastUserCreatedAt,
       });
     }
 
     return blocks;
   }, [messages]);
+
+  const activeRunStartedAt = useMemo(() => {
+    if (!running) return null;
+    if (runStartedAt && Number.isFinite(runStartedAt)) return runStartedAt;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role === "user") {
+        const ts = toTimestampMs(messages[i].createdAt);
+        if (ts !== null) return ts;
+        break;
+      }
+    }
+    return toTimestampMs(liveEvents[0]?.createdAt);
+  }, [running, runStartedAt, messages, liveEvents]);
 
   const bottomAnchorRef = useRef<HTMLDivElement | null>(null);
   const scrollToBottom = useCallback((smooth = false) => {
@@ -924,6 +962,8 @@ export function HomeView({
                     key={`events-${block.startIndex}`}
                     events={block.events}
                     running={false}
+                    startedAt={block.startedAt}
+                    finishedAt={block.finishedAt}
                     onOpenArtifact={(art) => {
                       setSelectedCanvasFile(art.path || art.filename || art.name);
                       setRightSidebarTab("artifact");
@@ -947,6 +987,7 @@ export function HomeView({
                         index={block.index}
                         sessionId={activeSessionId}
                         artifacts={block.artifacts}
+                        turnDurationMs={block.turnDurationMs}
                         onOpenAttachment={onOpenAttachment}
                         onOpenImage={onOpenImage}
                         onOpenArtifact={(art) => {
@@ -1004,6 +1045,7 @@ export function HomeView({
                 <ActivityGroupView
                   events={liveEvents}
                   running={true}
+                  startedAt={activeRunStartedAt}
                   currentText={streamingText ? "Writing response…" : undefined}
                   onOpenArtifact={(art) => {
                     setSelectedCanvasFile(art.path || art.filename || art.name);
@@ -1313,6 +1355,10 @@ export function HomeView({
                 >
                   <AudioLines size={14} />
                 </button>
+
+                {running && (
+                  <TaskTimerBadge startedAt={activeRunStartedAt} running={true} variant="composer" />
+                )}
 
                 {running ? (
                   <button

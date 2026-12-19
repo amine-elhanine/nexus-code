@@ -2,7 +2,8 @@ import { execFile, spawn } from "node:child_process";
 import { planCommandSandbox, sandboxArgvPrefix, sandboxEnvAdditions, type SandboxPlan } from "./os-sandbox.js";
 import { getAppSettings } from "./store.js";
 import type { ChildProcess } from "node:child_process";
-import { readFile, mkdir } from "node:fs/promises";
+import { readFile, mkdir, writeFile, unlink } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { isDeniedCommand, classifyCommand, isHttpMutationCommand, isWindowsDownloadCommand } from "./permissions.js";
 import { stripProjectRoot, normalizeCommandPaths } from "./path-utils.js";
@@ -274,6 +275,28 @@ function commandLeavesProjectRoot(projectRoot: string, command: string, baseDir?
   return false;
 }
 
+/**
+ * Rewrites multiline `python -c` / `node -e` invocations into safe single-line
+ * base64-decoded commands so Windows `cmd.exe /c` does not stop at the first newline.
+ * Returns null for single-line commands or arbitrary multiline shell scripts.
+ */
+export function encodeMultilineWindowsCommand(command: string): string | null {
+  if (!/[\r\n]/.test(command)) return null;
+  const pyMatch = command.match(/^\s*(py|python3?|python)((?:\s+-[a-zA-Z]+)*)\s+-c\s+(?:"([\s\S]+)"|'([\s\S]+)')\s*;?\s*$/);
+  if (pyMatch) {
+    const code = pyMatch[3] ?? pyMatch[4] ?? "";
+    const b64 = Buffer.from(code, "utf8").toString("base64");
+    return `${pyMatch[1]}${pyMatch[2] || ""} -c "import base64; exec(base64.b64decode('${b64}').decode('utf-8'))"`;
+  }
+  const nodeMatch = command.match(/^\s*(node)((?:\s+-[a-zA-Z-]+)*)\s+-e\s+(?:"([\s\S]+)"|'([\s\S]+)')\s*;?\s*$/);
+  if (nodeMatch) {
+    const code = nodeMatch[3] ?? nodeMatch[4] ?? "";
+    const b64 = Buffer.from(code, "utf8").toString("base64");
+    return `${nodeMatch[1]}${nodeMatch[2] || ""} -e "eval(Buffer.from('${b64}','base64').toString('utf8'))"`;
+  }
+  return null;
+}
+
 export async function executeCommand(projectRoot: string, command: string, options: { timeoutSeconds?: number; runId?: string; requireApproval?: boolean; policy?: CommandPolicy; policyTrusted?: boolean; onOutput?: (chunk: string) => void; extraEnv?: Record<string, string>; /** Full Access mode: run every non-denied command without the approval prompt. */ fullAccess?: boolean } = {}): Promise<CommandResult> {
   const state = stateFor(options.runId);
   if (state.cancelled || state.abortController.signal.aborted) {
@@ -300,6 +323,19 @@ export async function executeCommand(projectRoot: string, command: string, optio
     if (decision === "deny") return { output: "Command denied or approval timed out.", exitCode: 126, truncated: false, approvalDenied: true };
   }
 
+  let effectiveCommand = normalized;
+  let tmpBatchFile: string | null = null;
+  if (process.platform === "win32" && /[\r\n]/.test(normalized)) {
+    const encoded = encodeMultilineWindowsCommand(normalized);
+    if (encoded) {
+      effectiveCommand = encoded;
+    } else {
+      tmpBatchFile = path.join(os.tmpdir(), `nexus-cmd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.cmd`);
+      await writeFile(tmpBatchFile, `@echo off\r\n${normalized.replace(/\r?\n/g, "\r\n")}\r\n`, "utf8");
+      effectiveCommand = `call "${tmpBatchFile}"`;
+    }
+  }
+
   // Wrap command with working directory tracker sentinel so sticky cwd works across execute tool calls
   const sentinelTag = `__NEXUS_PWD_${Date.now()}__`;
   const wrappedCommand = process.platform === "win32"
@@ -309,8 +345,8 @@ export async function executeCommand(projectRoot: string, command: string, optio
     // `for /f` child running `cd` instead of a direct `cd`, and the failure
     // branch ends with a bare `exit /b`, which exits with the preserved
     // ERRORLEVEL instead of the previous hardcoded 1.
-    ? `${normalized} && (echo ${sentinelTag}& for /f "delims=" %i in ('cd') do @echo %i) || (echo ${sentinelTag}& for /f "delims=" %i in ('cd') do @echo %i & exit /b)`
-    : `{ ${normalized}; }; __ex=$?; echo "${sentinelTag}"; pwd; exit $__ex`;
+    ? `${effectiveCommand} && (echo ${sentinelTag}& for /f "delims=" %i in ('cd') do @echo %i) || (echo ${sentinelTag}& for /f "delims=" %i in ('cd') do @echo %i & exit /b)`
+    : `{ ${effectiveCommand}; }; __ex=$?; echo "${sentinelTag}"; pwd; exit $__ex`;
 
   const extractAndApplySentinel = (rawStdout: string): string => {
     const sentinelIdx = rawStdout.lastIndexOf(sentinelTag);
@@ -412,6 +448,10 @@ export async function executeCommand(projectRoot: string, command: string, optio
     const output = [cleanStdout, error?.stderr, cleanErrMsg].filter(Boolean).join("\n");
     const capped = capModelOutput(output);
     return { output: capped.output, exitCode: typeof error?.code === "number" ? error.code : 1, truncated: capped.truncated };
+  } finally {
+    if (tmpBatchFile) {
+      await unlink(tmpBatchFile).catch(() => {});
+    }
   }
 }
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Copy, Download, Check, Maximize2, X, Image as ImageIcon, ZoomIn, ZoomOut, AlertCircle, RefreshCw, ExternalLink, BarChart2, Layers } from "lucide-react";
+import { Copy, Download, Check, Maximize2, X, Image as ImageIcon, ZoomIn, ZoomOut, AlertCircle, RefreshCw, ExternalLink } from "lucide-react";
 import { renderMarkdown } from "../../markdown.js";
 import { openVisualFullscreen } from "./VisualFullscreen.js";
 import {
@@ -17,7 +17,7 @@ import {
 } from "../../utils/chart-blocks.js";
 import { WidgetBlock } from "../chat/WidgetBlock.js";
 import { HtmlVisualBlock } from "../chat/HtmlVisualBlock.js";
-import { extractVisualTitle, isVisualHtmlFence } from "../../utils/html-visual.js";
+import { extractVisualTitle, isStandaloneInteractiveHtml, isVisualHtmlFence } from "../../utils/html-visual.js";
 import { parseWidget } from "../../utils/widget-blocks.js";
 import { splitTrailingUnclosedFence, stripIncompleteTrailingLine } from "../../utils/streaming-blocks.js";
 
@@ -1040,36 +1040,21 @@ function ChatImageBlock({ alt, src }: { alt: string; src: string }) {
     ? alt.trim()
     : filename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ");
 
-  // Classify visual type for contextual badge and icon
+  // Strip auto-suffixed " Chart" when the visual is not an actual data chart
   const isDataChart =
     /\b(chart|graph|plot|metric|analytics|trend|histogram|pie|bar|scatter|radar)\b/i.test(filename) ||
     /\b(plot|graph|metric|trend|histogram|pie chart|bar chart|line chart)\b/i.test(alt);
 
-  const isDiagram =
-    /\b(diagram|flowchart|architecture|workflow|schema|sequence|er-diagram|wireframe)\b/i.test(filename) ||
-    /\b(diagram|flowchart|architecture|workflow|schema|sequence)\b/i.test(alt);
-
-  const visualType: "chart" | "diagram" | "image" = isDataChart
-    ? "chart"
-    : isDiagram
-    ? "diagram"
-    : "image";
-
-  const badgeText = visualType === "chart" ? "CHART" : visualType === "diagram" ? "DIAGRAM" : "IMAGE";
-  const badgeIcon =
-    visualType === "chart" ? (
-      <BarChart2 size={11} />
-    ) : visualType === "diagram" ? (
-      <Layers size={11} />
-    ) : (
-      <ImageIcon size={11} />
-    );
-
-  // Clean auto-suffixed " Chart" when the visual is not an actual data chart (e.g. "Mha Deku Chart" -> "Mha Deku")
   const displayTitle =
-    visualType !== "chart" && /\s+Chart$/i.test(rawTitle)
+    !isDataChart && /\s+Chart$/i.test(rawTitle)
       ? rawTitle.replace(/\s+Chart$/i, "")
       : rawTitle;
+
+  const showCaption = Boolean(
+    displayTitle &&
+    !/^(image|visual evidence|generated image)$/i.test(displayTitle.trim()) &&
+    displayTitle.trim() !== filename
+  );
 
   const loadCounterRef = useRef(0);
 
@@ -1168,6 +1153,15 @@ function ChatImageBlock({ alt, src }: { alt: string; src: string }) {
     loadImage();
   }, [src]);
 
+  useEffect(() => {
+    if (!zoomed) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setZoomed(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [zoomed]);
+
   const handleDownload = async (e: React.MouseEvent) => {
     e.stopPropagation();
     const api = typeof window !== "undefined" ? (window as any).nexus : undefined;
@@ -1204,86 +1198,63 @@ function ChatImageBlock({ alt, src }: { alt: string; src: string }) {
   };
 
   return (
-    <div className="rich-chart chat-inline-image-card" role="figure" aria-label={displayTitle}>
-      <div className="chat-inline-image-header">
-        <div className="chat-inline-image-title-group">
-          <span className={`chat-inline-image-badge badge-${visualType}`}>
-            {badgeIcon}
-            <span>{badgeText}</span>
-          </span>
-          <span className="chat-inline-image-title" title={displayTitle}>
-            {displayTitle}
-          </span>
+    <div className="chat-inline-image-card" role="figure" aria-label={displayTitle || filename || "Image"}>
+      {loading ? (
+        <div className="chat-inline-image-loading">
+          <div className="chat-inline-image-spinner" />
+          <span>Loading {filename || "image"}…</span>
         </div>
-        <div className="rich-chart-actions" style={{ position: "static", opacity: 1 }}>
-          {dataUrl && (
+      ) : error ? (
+        <div className="chat-inline-image-error">
+          <AlertCircle size={15} />
+          <div className="chat-inline-image-error-text">
+            <span>{error}</span>
+            <button type="button" className="chat-inline-image-retry" onClick={loadImage}>
+              <RefreshCw size={11} />
+              <span>Retry</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="chat-inline-image-frame">
+          <img
+            src={dataUrl!}
+            alt={displayTitle || filename}
+            className="chat-inline-image-img"
+            loading="lazy"
+            onClick={() => { setZoomed(true); setLightboxScale(1); }}
+            onLoad={() => {
+              if (typeof window !== "undefined") {
+                window.dispatchEvent(new CustomEvent("nexus:chat-image-loaded"));
+              }
+            }}
+          />
+          <div className="chat-inline-image-actions" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
-              className="rich-chart-btn"
-              onClick={() => { setZoomed(true); setLightboxScale(1); }}
-              title="Expand / Zoom image"
+              className="chat-inline-image-icon-btn"
+              onClick={handleDownload}
+              title={downloaded ? "Saved" : "Download image"}
+              aria-label={downloaded ? "Saved" : "Download image"}
             >
-              <Maximize2 size={11} />
-              <span>Zoom</span>
+              {downloaded ? <Check size={13} /> : <Download size={13} />}
             </button>
-          )}
-          <button
-            type="button"
-            className="rich-chart-btn"
-            onClick={handleDownload}
-            title="Download image"
-          >
-            {downloaded ? <Check size={11} /> : <Download size={11} />}
-            <span>{downloaded ? "Saved" : "Download"}</span>
-          </button>
+            <button
+              type="button"
+              className="chat-inline-image-icon-btn"
+              onClick={() => { setZoomed(true); setLightboxScale(1); }}
+              title="View full size"
+              aria-label="View full size"
+            >
+              <Maximize2 size={13} />
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
-      <div className="chat-inline-image-body">
-        {loading ? (
-          <div className="chat-inline-image-loading">
-            <div className="chat-inline-image-spinner" />
-            <span>Loading {badgeText.toLowerCase()} {filename}…</span>
-          </div>
-        ) : error ? (
-          <div className="chat-inline-image-error">
-            <AlertCircle size={16} />
-            <div className="chat-inline-image-error-text">
-              <span>{error}</span>
-              <button type="button" className="rich-chart-btn" onClick={loadImage}>
-                <RefreshCw size={10} />
-                <span>Retry</span>
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div
-            className="chat-inline-image-preview-wrap"
-            onClick={() => { setZoomed(true); setLightboxScale(1); }}
-            title="Click to view full size"
-          >
-            <img
-              src={dataUrl!}
-              alt={displayTitle}
-              className="chat-inline-image-img"
-              loading="lazy"
-              onLoad={() => {
-                if (typeof window !== "undefined") {
-                  window.dispatchEvent(new CustomEvent("nexus:chat-image-loaded"));
-                }
-              }}
-            />
-            <div className="chat-inline-image-zoom-overlay">
-              <ZoomIn size={16} />
-              <span>Click to enlarge</span>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {alt && alt.trim() !== displayTitle && alt.trim() !== filename && alt.trim().replace(/\s+Chart$/i, "") !== displayTitle && (
+      {!loading && !error && showCaption && (
         <div className="chat-inline-image-caption">
-          {alt}
+          {displayTitle}
         </div>
       )}
 
@@ -1674,6 +1645,46 @@ const BLOCK_PATTERN = /(```([\w-]*)\s*\n([\s\S]*?)```)|(!\[([^\]]*)\]\(([^)]+)\)
 
 /** Shared fence-kind → component mapping, used by known-language fences and by
  * untagged fences whose content was sniffed via detectFenceKind. */
+function StreamingVisualCard({ title, body }: { title: string; body: string }) {
+  const [peek, setPeek] = useState(false);
+  const lineCount = body ? body.split("\n").length : 0;
+  const kb = (body.length / 1024).toFixed(1);
+  const stage = /<script[\s>]/i.test(body)
+    ? /webgl|getContext|requestAnimationFrame|addEventListener/i.test(body)
+      ? "Writing interactive engine…"
+      : "Adding interactivity…"
+    : /<style[\s>]/i.test(body)
+      ? "Styling interface…"
+      : "Structuring layout…";
+  const tailLines = peek ? body.split("\n").slice(-30).join("\n") : "";
+
+  return (
+    <div className="visual-streaming-card is-rich">
+      <div className="visual-streaming-row">
+        <span className="visual-streaming-dot" />
+        <span className="visual-streaming-title">
+          {title && title !== "Interactive visual" ? `Crafting "${title}"` : "Crafting interactive visual"}
+        </span>
+        <span className="visual-streaming-stage">{stage}</span>
+        <span className="visual-streaming-meta">{lineCount} lines · {kb} KB</span>
+        <button
+          type="button"
+          className="visual-streaming-peek-btn"
+          onClick={() => setPeek((v) => !v)}
+          title={peek ? "Hide live code" : "Peek live code"}
+        >
+          {peek ? "Hide code" : "Peek code"}
+        </button>
+      </div>
+      {peek && tailLines ? (
+        <pre className="visual-streaming-peek">
+          <code>{tailLines}</code>
+        </pre>
+      ) : null}
+    </div>
+  );
+}
+
 function chartPiece(kind: string, blockSource: string, key: string): React.ReactNode {
   switch (kind) {
     case "scatter": return <ScatterBlock key={key} source={blockSource} />;
@@ -1774,7 +1785,7 @@ function buildRichPieces(
       if (kind === "widget") {
         const wKey = persistPrefix ? `${persistPrefix}:w${widgetSeq++}` : undefined;
         pieces.push(<WidgetBlock key={`widget-${match.index}`} source={blockSource} persistKey={wKey} />);
-      } else if (isVisualHtmlFence(kind)) {
+      } else if (isVisualHtmlFence(kind) || (kind === "html" && isStandaloneInteractiveHtml(blockSource))) {
         const vKey = persistPrefix ? `${persistPrefix}:v${visualSeq++}` : undefined;
         pieces.push(<HtmlVisualBlock key={`html-visual-${match.index}`} source={blockSource} persistKey={vKey} />);
       } else {
@@ -1839,10 +1850,7 @@ function buildRichPieces(
     } else if (isVisualHtmlFence(openFence.kind)) {
       const visualTitle = extractVisualTitle(openFence.body);
       pieces.push(
-        <div key="streaming-visual" className="visual-streaming-card">
-          <span className="visual-streaming-dot" />
-          <span>{visualTitle && visualTitle !== "Interactive visual" ? `Crafting "${visualTitle}"…` : "Crafting interactive visual…"}</span>
-        </div>
+        <StreamingVisualCard key="streaming-visual" title={visualTitle} body={openFence.body} />
       );
     } else {
       const kindLabel = openFence.kind === "mermaid" ? "diagram" : "chart";

@@ -107,6 +107,9 @@ await test("output contract extracts requested file formats without mistaking to
   assert.deepEqual(inferHomeOutputFormats("I need a budget spreadsheet"), ["xlsx"]);
   assert.deepEqual(inferHomeOutputFormats("Write a Word document and export a PDF version"), ["docx", "pdf"]);
   assert.deepEqual(inferHomeOutputFormats("Create a Markdown file called runbook.md"), ["md"]);
+  assert.deepEqual(inferHomeOutputFormats("Create a presentation about dark matter"), ["pptx"]);
+  assert.deepEqual(inferHomeOutputFormats("Make a pitch deck for our startup"), ["pptx"]);
+  assert.deepEqual(inferHomeOutputFormats("Create a report about presentation design"), []);
   assert.deepEqual(inferHomeOutputFormats("Create a report about PDF compression"), []);
   assert.deepEqual(inferHomeOutputFormats("Explain how to create a PDF"), []);
 });

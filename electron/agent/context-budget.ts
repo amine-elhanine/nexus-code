@@ -65,9 +65,13 @@ export async function prepareContextBudget(input: ContextBudgetInput): Promise<C
   } = input;
 
   const compactionThreshold = computeCompactionThreshold(modelContextWindow, modelMaxOutput);
+  const defaultMaxOut = modelContextWindow >= 64_000 ? 16_384 : 8_192;
+  const maxReserveCap = modelContextWindow >= 64_000
+    ? Math.min(65_536, Math.floor(modelContextWindow * 0.5))
+    : 32_000;
   const outputReserve = compactModel
     ? Math.min(Math.max(modelMaxOutput || 3072, 1536), Math.max(1536, Math.floor(modelContextWindow * 0.25)))
-    : Math.min(Math.max(modelMaxOutput || 8192, 2048), 32_000);
+    : Math.min(Math.max(modelMaxOutput || defaultMaxOut, 2048), maxReserveCap);
   const systemPromptTokens = Math.ceil((systemPromptText || "").length / 3.8);
   // Prompt composition for the context breakdown (hover card) and budget math:
   // tool schemas and the skill manifest ride along with every model call but

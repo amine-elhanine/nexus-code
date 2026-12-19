@@ -3931,6 +3931,57 @@ body.sidebar-resizing-active webview {
   padding: 6px 12px !important;
 }
 
+.app-root .sliding-plan-step-counter {
+  font-size: 10px;
+  font-family: var(--font-mono, monospace);
+  color: #38bdf8;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.app-root .sliding-plan-list {
+  position: relative;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.app-root .sliding-plan-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.app-root .sliding-plan-list::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid transparent;
+  border-radius: 999px;
+}
+
+.app-root .sliding-plan-list:hover::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+html.theme-light .app-root .sliding-plan-list {
+  scrollbar-color: rgba(15, 23, 42, 0.18) transparent;
+}
+
+html.theme-light .app-root .sliding-plan-list::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.18);
+}
+
+.app-root .sliding-plan-item.completed .sliding-plan-item-icon {
+  color: #22c55e;
+  background: rgba(34, 197, 94, 0.14);
+}
+
+.app-root .sliding-plan-all-done {
+  color: #22c55e;
+}
+
+.app-root .sliding-plan-item.in_progress {
+  color: var(--text, #f1f5f9);
+  background: rgba(56, 189, 248, 0.09);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+}
+
 /* ── Agent Activity Group & Steps Redesign (Antigravity / Codex / Claude Code) ── */
 
 .app-root .activity-group {
@@ -4546,4 +4597,107 @@ body.sidebar-resizing-active webview {
 .app-root .agent-transcript > *,
 .app-root .home-messages-viewport > * {
   flex-shrink: 0 !important;
+}
+
+/* ── Live & Completed Task Duration Timers (Home + Code) ─────────────────── */
+.app-root .task-timer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.app-root .task-timer-pill.variant-composer {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--text-secondary, #cbd5e1);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+}
+
+.app-root .task-timer-pill.variant-composer.is-running {
+  color: #e2e8f0;
+  border-color: rgba(52, 211, 153, 0.3);
+  background: rgba(52, 211, 153, 0.09);
+}
+
+.app-root .task-timer-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #34d399;
+  box-shadow: 0 0 6px rgba(52, 211, 153, 0.65);
+  animation: taskTimerPulse 1.4s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+@keyframes taskTimerPulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.88); }
+  50% { opacity: 1; transform: scale(1.12); }
+}
+
+.app-root .task-timer-pill.variant-inline {
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--muted, #94a3b8);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.app-root .task-timer-pill .task-timer-icon {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+.app-root .msg-duration-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  font-family: var(--font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--muted, #8e8e93);
+  user-select: none;
+}
+
+.app-root .msg-duration-badge svg {
+  opacity: 0.75;
+  flex-shrink: 0;
+}
+
+html.theme-light .app-root .task-timer-pill.variant-composer {
+  color: #334155;
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+html.theme-light .app-root .task-timer-pill.variant-composer.is-running {
+  color: #065f46;
+  background: rgba(5, 150, 105, 0.09);
+  border-color: rgba(5, 150, 105, 0.28);
+}
+
+html.theme-light .app-root .task-timer-dot {
+  background: #059669;
+  box-shadow: 0 0 6px rgba(5, 150, 105, 0.45);
+}
+
+html.theme-light .app-root .task-timer-pill.variant-inline {
+  color: #475569;
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+html.theme-light .app-root .msg-duration-badge {
+  color: #64748b;
 }

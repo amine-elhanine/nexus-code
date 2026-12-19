@@ -30,6 +30,48 @@ export class StepBudgetExceededError extends Error {
   }
 }
 
+/**
+ * Raised when a reasoning model repeatedly exhausts max output tokens on
+ * internal thinking with zero visible text or tool calls even after budget
+ * escalation and reasoning-effort step-down.
+ */
+export class EmptyReasoningExhaustedError extends Error {
+  readonly maxOutputTokens?: number;
+  readonly attempts: number;
+  constructor(attempts: number, maxOutputTokens?: number) {
+    const limitLabel = maxOutputTokens ? `${maxOutputTokens} output tokens` : "the max output token limit";
+    super(
+      `Model spent all ${limitLabel} on internal reasoning without producing a visible response or tool call after ${attempts} attempt${attempts === 1 ? "" : "s"}. Lower reasoning effort (e.g. Medium or Low) or raise Max Output tokens in Settings → Providers and retry.`
+    );
+    this.name = "EmptyReasoningExhaustedError";
+    this.attempts = attempts;
+    this.maxOutputTokens = maxOutputTokens;
+  }
+}
+
+export function stepDownReasoningEffort(effort?: string): string | undefined {
+  const norm = (effort || "").trim().toLowerCase();
+  if (!norm) return "low";
+  if (norm === "max" || norm === "xhigh") return "high";
+  if (norm === "high") return "medium";
+  if (norm === "medium") return "low";
+  if (norm === "low" || norm === "none") return "none";
+  return "low";
+}
+
+export function hasUnclosedTripleBacktickFence(text: string): boolean {
+  if (!text || !text.includes("```")) return false;
+  let inFence = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    if (!inFence) {
+      if (/^[ ]{0,3}```[\w-]*\s*$/.test(rawLine)) inFence = true;
+    } else if (/^[ ]{0,3}```\s*$/.test(rawLine)) {
+      inFence = false;
+    }
+  }
+  return inFence;
+}
+
 export type AgentLoopEvent =
   | { type: "token"; delta: string }
   | { type: "thinking"; delta: string }
@@ -60,7 +102,11 @@ export interface RunAgentLoopOptions {
   skills?: SkillListing[];
   temperature?: number;
   maxOutputTokens?: number;
+  /** Upper bound for automatic output-token escalation after empty reasoning `length` cutoffs. */
+  maxOutputCeiling?: number;
   reasoningEffort?: string;
+  /** Optional status callback for mid-loop adaptations (e.g. reasoning effort step-down). */
+  onStatus?: (text: string) => void;
   /** Strip hallucinated host/project-root prefixes from path args. */
   normalizeArgs?: (call: ToolCall) => void;
   runId?: string;
@@ -148,7 +194,7 @@ function normalizeToolArgs(call: ToolCall, normalizeArgs?: (call: ToolCall) => v
   normalizeArgs?.(call);
 }
 
-const READ_ONLY_TOOLS = new Set([
+export const READ_ONLY_TOOLS = new Set([
   "read_file",
   "read_file_range",
   "ls",
@@ -161,6 +207,7 @@ const READ_ONLY_TOOLS = new Set([
   "get_diagnostics",
   "git_status_diff",
   "view_image",
+  "research",
   "web_search",
   "web_image_search",
   "web_video_search",
@@ -186,6 +233,39 @@ function isParallelReadCall(call: ToolCall): boolean {
   return false;
 }
 
+export const VISUAL_INSPECTION_PREFIX = "[Loaded image(s) for visual inspection:";
+
+/**
+ * Evicts stale multimodal image payloads from earlier `view_image` turns once
+ * the assistant has already responded after inspecting them, keeping only a
+ * compact text stub so subsequent API calls don't re-upload megabytes of base64.
+ */
+export function evictStaleInspectionImages(messages: ChatMessage[]): number {
+  let lastAssistantIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "assistant") {
+      lastAssistantIdx = i;
+      break;
+    }
+  }
+  if (lastAssistantIdx <= 0) return 0;
+  let evicted = 0;
+  for (let i = 0; i < lastAssistantIdx; i++) {
+    const msg = messages[i];
+    if (msg?.role !== "user" || !Array.isArray(msg.content)) continue;
+    const textPart = msg.content.find(
+      (part: any) => part?.type === "text" && typeof part.text === "string" && part.text.startsWith(VISUAL_INSPECTION_PREFIX)
+    ) as { type: "text"; text: string } | undefined;
+    const hasImages = msg.content.some((part: any) => part?.type === "image" || part?.type === "image_url");
+    if (!textPart || !hasImages) continue;
+    const pathsMatch = textPart.text.match(/^\[Loaded image\(s\) for visual inspection:\s*([^\]]+)\]/);
+    const paths = pathsMatch?.[1]?.trim() || "images";
+    msg.content = `[Visual inspection completed — image payload cleared to keep turns fast: ${paths}]`;
+    evicted++;
+  }
+  return evicted;
+}
+
 export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerator<AgentLoopEvent, { messages: ChatMessage[]; answer: string; stopReason?: "stop" | "tool" | "length" }, unknown> {
   const { client, messages, tools, middleware = [], stepBudget, signal, onEvent } = options;
   if (signal?.aborted) throw new Error("Run cancelled");
@@ -195,17 +275,24 @@ export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerato
   let answer = "";
   let lengthContinuations = 0;
   let inLoopContinuations = 0;
+  let emptyLengthStreak = 0;
+  let totalEmptyLengthHits = 0;
+  let effectiveMaxOutputTokens = options.maxOutputTokens;
+  let effectiveReasoningEffort = options.reasoningEffort;
+  let stitchedPrefix = "";
+  const EMPTY_LENGTH_NOTE_PREFIX = "[System Note: Reasoning output limit reached";
 
   for (let step = 0; step < maxSteps; step++) {
     if (signal?.aborted) throw new Error("Run cancelled");
+    evictStaleInspectionImages(messages);
 
     const request: ChatRequest = {
       messages,
       system: options.system,
       tools: tools.length ? tools : undefined,
       temperature: options.temperature ?? 0.1,
-      maxOutputTokens: options.maxOutputTokens,
-      reasoningEffort: options.reasoningEffort,
+      maxOutputTokens: effectiveMaxOutputTokens,
+      reasoningEffort: effectiveReasoningEffort,
       runId: options.runId,
       signal,
     };
@@ -258,16 +345,63 @@ export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerato
     messages.push(assistant);
 
     if (!calls.length) {
-      if (stopReason === "length" && step + 1 < maxSteps && lengthContinuations < 15) {
-        lengthContinuations++;
+      if (stopReason === "length" && !text.trim()) {
+        // Never leave empty assistant turns or stacked retry notes in history.
+        messages.pop();
+        emptyLengthStreak++;
+        totalEmptyLengthHits++;
+        if (emptyLengthStreak > 2 || totalEmptyLengthHits > 4 || step + 1 >= maxSteps) {
+          throw new EmptyReasoningExhaustedError(totalEmptyLengthHits, effectiveMaxOutputTokens);
+        }
+        const prevMaxOut = effectiveMaxOutputTokens;
+        const ceiling = options.maxOutputCeiling ?? 65_536;
+        const nextMaxOut = Math.min(ceiling, Math.max((effectiveMaxOutputTokens ?? 8_192) * 2, 16_384));
+        const nextEffort = stepDownReasoningEffort(effectiveReasoningEffort);
+        effectiveMaxOutputTokens = nextMaxOut;
+        effectiveReasoningEffort = nextEffort;
+        options.onStatus?.(
+          `Reasoning exhausted output tokens (${prevMaxOut ?? "default"} max) — retrying with ${nextMaxOut} max output & ${nextEffort ?? "low"} effort…`
+        );
+        const lastMsg = messages[messages.length - 1];
+        if (lastMsg?.role === "user" && typeof lastMsg.content === "string" && lastMsg.content.startsWith(EMPTY_LENGTH_NOTE_PREFIX)) {
+          messages.pop();
+        }
         onEvent?.({ type: "step", messages: [...messages] });
         messages.push(
           userMsg(
-            "[System Note: Your previous response hit the max output token limit (`length`) before finishing or emitting complete tool calls. Continue immediately from where output stopped — emit your next tool call or finish the remaining response without repeating earlier text.]"
+            `${EMPTY_LENGTH_NOTE_PREFIX}: keep internal reasoning brief and emit your complete visible response or next tool call immediately.]`
           )
         );
         continue;
       }
+
+      emptyLengthStreak = 0;
+
+      if (stopReason === "length" && step + 1 < maxSteps && lengthContinuations < 4) {
+        lengthContinuations++;
+        const continuingFence = Boolean(stitchedPrefix || hasUnclosedTripleBacktickFence(text));
+        if (continuingFence) {
+          stitchedPrefix += text;
+        }
+        onEvent?.({ type: "step", messages: [...messages] });
+        messages.push(
+          userMsg(
+            continuingFence
+              ? "[System Note: Your previous response hit the max output token limit (`length`) mid-block. Continue IMMEDIATELY from the exact character where you stopped (do NOT repeat earlier lines or re-open an already-started fence) and finish the remaining response.]"
+              : "[System Note: Your previous response hit the max output token limit (`length`) before finishing or emitting complete tool calls. Continue immediately from where output stopped — emit your next tool call or finish the remaining response without repeating earlier text.]"
+          )
+        );
+        continue;
+      }
+
+      if (stitchedPrefix) {
+        const restartedFence = /^\s*```[\w-]*\r?\n/.test(text) && !hasUnclosedTripleBacktickFence(text);
+        const combined = restartedFence ? text : `${stitchedPrefix}${text}`;
+        assistant.content = combined;
+        text = combined;
+        stitchedPrefix = "";
+      }
+
       if (options.shouldContinue && step + 1 < maxSteps && inLoopContinuations < 3) {
         const nudge = options.shouldContinue({ text, stopReason, toolCallCount, messages });
         if (nudge) {
@@ -291,7 +425,8 @@ export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerato
       return { messages, answer, stopReason };
     }
     lengthContinuations = 0;
-    inLoopContinuations = 0;
+    emptyLengthStreak = 0;
+    stitchedPrefix = "";
 
     // Partition calls into contiguous runs: read-only runs execute concurrently
     // (bounded concurrency) while mutating calls run strictly one-by-one, and

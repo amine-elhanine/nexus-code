@@ -36,7 +36,8 @@ export function isTransientError(error: unknown): boolean {
   if (
     (error as any)?.name === "RunCancelledError" ||
     (error as any)?.name === "AbortError" ||
-    (error instanceof Error && error.name === "RunCancelledError")
+    (error as any)?.name === "EmptyReasoningExhaustedError" ||
+    (error instanceof Error && (error.name === "RunCancelledError" || error.name === "EmptyReasoningExhaustedError"))
   ) {
     return false;
   }

@@ -366,7 +366,19 @@ export function createOpenAICompatClient(options: OpenAiCompatOptions): ChatClie
             yield { type: "text", delta: out };
           }
         }
-        const reasoning = delta.reasoning_content ?? (typeof delta.reasoning === "string" ? delta.reasoning : delta.reasoning?.content);
+        const reasoningDetailsText = Array.isArray(delta.reasoning_details)
+          ? delta.reasoning_details
+              .map((d: any) => (typeof d === "string" ? d : d?.text ?? d?.summary ?? ""))
+              .filter(Boolean)
+              .join("")
+          : "";
+        const reasoning =
+          delta.reasoning_content ??
+          delta.thought ??
+          (typeof delta.reasoning === "string"
+            ? delta.reasoning
+            : delta.reasoning?.content ?? delta.reasoning?.text) ??
+          (reasoningDetailsText || undefined);
         if (typeof reasoning === "string" && reasoning) yield { type: "thinking", delta: reasoning };
         for (const tc of delta.tool_calls ?? []) {
           // OpenAI streaming sends `id` only on the FIRST delta of a call;

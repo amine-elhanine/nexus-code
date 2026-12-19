@@ -145,7 +145,7 @@ export function loopPreventionMiddleware(options: {
   // variants (/system-skills/x vs system-skills/x) can't dodge the guard.
   const loadedSkills = new Set<string>();
 
-  const isModifying = (name: string) => /^(write_file|edit_file|delete|apply_patch|execute)$/i.test(name);
+  const isModifying = (name: string) => /^(write_file|edit_file|delete|apply_patch|execute|create_deliverable)$/i.test(name);
   const isInspection = (name: string) => /^(read_file|read_file_range|grep|grep_search|glob|ls|view_file|search_code|code_structure|code_symbol|get_symbol_outline|git_status_diff|view_image)$/i.test(name);
   const isFileRead = (name: string) => /^(read_file|read_file_range)$/i.test(name);
   const isResearchTool = (name: string, args?: any) => {

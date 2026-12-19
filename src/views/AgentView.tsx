@@ -2,14 +2,15 @@ import React, { useEffect, useMemo, useRef, useState, useCallback, type Keyboard
 import { createPortal } from "react-dom";
 import {
   Sparkles, GitBranch, RotateCcw, Check, FileCode2,
-  Paperclip, FileText, Plus, Square, ArrowUp, ShieldCheck, ChevronDown, ChevronRight, X,
+  Paperclip, FileText, Plus, Square, ArrowUp, FolderOpen, ChevronDown, ChevronRight, X,
   Bug, Code2, CheckCircle2, Compass, MessageSquare, Zap, Flame, Terminal, Cpu, Brain,
   Search, Settings
 } from "lucide-react";
 import { WorktreeBar } from "../components/worktree/WorktreeBar.js";
 import { SlashCommandPopup, filterSlashCommands, DEFAULT_SLASH_COMMANDS, type SlashCommand } from "../components/chat/SlashCommandPopup.js";
 import { ChatItemView, ActivityGroupView, StreamingAssistantMessage } from "../components/chat/ChatMessageItem.js";
-import { fileIcon } from "../utils/format.js";
+import { TaskTimerBadge } from "../components/chat/TaskTimerBadge.js";
+import { fileIcon, toTimestampMs } from "../utils/format.js";
 import { ATTACHMENT_ACCEPT, formatAttachmentSize, isImageAttachment, openChatAttachment } from "../utils/attachments.js";
 import { insertAtCursor } from "../utils/textarea.js";
 import { useAutosizeTextarea } from "../state/useComposer.js";
@@ -20,11 +21,11 @@ import { SlidingPlanDrawer, extractLatestPlan } from "../components/chat/Sliding
 import { resolveModelEfforts, formatEffortLabel, resolveModelContextWindow, resolveModelMaxOutput, formatContextWindow, formatTokenCount, computeCompactionThreshold } from "../utils/modelEfforts.js";
 
 const AGENT_STARTERS = [
-  { icon: <Sparkles size={14} style={{ color: "#60a5fa" }} />, label: "Review changes & test", desc: "Inspect git diff, run test suites, and fix any failures", prompt: "Review all recent Git changes, run the test suites, and fix any failing tests or type errors." },
-  { icon: <Bug size={14} style={{ color: "#f87171" }} />, label: "Fix bug or regression", desc: "Locate error stacktraces and repair broken logic", prompt: "Debug and fix the issue where " },
-  { icon: <Code2 size={14} style={{ color: "#34d399" }} />, label: "Add feature or endpoint", desc: "Design and implement new functionality with full type safety", prompt: "Add a feature to " },
-  { icon: <Compass size={14} style={{ color: "#a78bfa" }} />, label: "Explore architecture", desc: "Map out project modules, symbol references, and flow", prompt: "Analyze the workspace architecture, list the main entry points, and summarize the key design patterns used." },
-];
+  { tone: "blue", icon: <Sparkles size={15} />, label: "Review changes & test", desc: "Inspect git diff, run test suites, and fix any failures", prompt: "Review all recent Git changes, run the test suites, and fix any failing tests or type errors." },
+  { tone: "rose", icon: <Bug size={15} />, label: "Fix bug or regression", desc: "Locate error stacktraces and repair broken logic", prompt: "Debug and fix the issue where " },
+  { tone: "emerald", icon: <Code2 size={15} />, label: "Add feature or endpoint", desc: "Design and implement new functionality with full type safety", prompt: "Add a feature to " },
+  { tone: "violet", icon: <Compass size={15} />, label: "Explore architecture", desc: "Map out project modules, symbol references, and flow", prompt: "Analyze the workspace architecture, list the main entry points, and summarize the key design patterns used." },
+] as const;
 
 const CODE_ACTION_PILLS = [
   { id: "diff", label: "Review Diff", icon: <GitBranch size={13} />, prefix: "Review current git diff and changes: ", placeholder: "Ask to review git diff, inspect modified files, or explain changes..." },
@@ -1128,12 +1129,16 @@ export function ModelSelect({
 
 export function AgentView({
   hasProject,
+  projectName,
+  gitBranch,
+  onOpenProject,
   activeFile,
   messages,
   draft,
   setDraft,
   submit,
   running,
+  runStartedAt,
   onStop,
   streamingText,
   liveEvents,
@@ -1195,12 +1200,16 @@ export function AgentView({
   onOpenSupervisorSettings,
 }: {
   hasProject: boolean;
+  projectName?: string;
+  gitBranch?: string;
+  onOpenProject?: () => void;
   activeFile: string;
   messages: ChatItem[];
   draft: string;
   setDraft: (value: string) => void;
   submit: (override?: string) => void;
   running: boolean;
+  runStartedAt?: number | null;
   onStop: () => void;
   onSteer?: (message?: string) => void;
   isolateWorktree?: boolean;
@@ -1323,16 +1332,32 @@ export function AgentView({
 
   const latestPlan = useMemo(() => extractLatestPlan(liveEvents, messages, running), [liveEvents, messages, running]);
 
+  const activeRunStartedAt = useMemo(() => {
+    if (!running) return null;
+    if (runStartedAt && Number.isFinite(runStartedAt)) return runStartedAt;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role === "user") {
+        const ts = toTimestampMs(messages[i].createdAt);
+        if (ts !== null) return ts;
+        break;
+      }
+    }
+    return toTimestampMs(liveEvents[0]?.createdAt);
+  }, [running, runStartedAt, messages, liveEvents]);
+
   const transcriptNodes: ReactNode[] = [];
   let pendingActivity: ChatItem[] = [];
   let pendingArtifacts: ArtifactItem[] = [];
-  const flushActivity = () => {
+  let lastUserCreatedAt: string | undefined;
+  const flushActivity = (finishedAt?: string) => {
     if (pendingActivity.length) {
       transcriptNodes.push(
         <ActivityGroupView
           key={`activity-${pendingActivity[0].createdAt}-${transcriptNodes.length}`}
           events={pendingActivity}
           running={false}
+          startedAt={lastUserCreatedAt}
+          finishedAt={finishedAt}
           onOpenArtifact={onOpenArtifact}
           onOpenImage={onOpenImage}
           onOpenAttachment={onOpenAttachment}
@@ -1352,9 +1377,19 @@ export function AgentView({
         pendingArtifacts.push(message.artifact);
       }
     } else {
-      flushActivity();
+      flushActivity(message.role === "assistant" ? message.createdAt : undefined);
       const turnArtifacts = message.role === "assistant" && pendingArtifacts.length > 0 ? [...pendingArtifacts] : undefined;
-      pendingArtifacts = [];
+      if (message.role === "assistant") {
+        pendingArtifacts = [];
+      }
+      let turnDurationMs: number | null = null;
+      if (message.role === "assistant") {
+        const startMs = toTimestampMs(lastUserCreatedAt);
+        const endMs = toTimestampMs(message.createdAt);
+        if (startMs !== null && endMs !== null && endMs >= startMs && endMs - startMs < 24 * 60 * 60 * 1000) {
+          turnDurationMs = endMs - startMs;
+        }
+      }
       const bGroup = activeSession?.branches?.[String(index)];
       const branchTotal = bGroup?.allVariants?.length
         ? bGroup.allVariants.length + (bGroup.activeIdx >= bGroup.allVariants.length && index < messages.length ? 1 : 0)
@@ -1369,6 +1404,7 @@ export function AgentView({
           index={index}
           sessionId={activeSessionId}
           artifacts={turnArtifacts}
+          turnDurationMs={turnDurationMs}
           onOpenArtifact={onOpenArtifact}
           onOpenImage={onOpenImage}
           onOpenAttachment={onOpenAttachment}
@@ -1402,6 +1438,9 @@ export function AgentView({
           }}
         />
       );
+      if (message.role === "user") {
+        lastUserCreatedAt = message.createdAt;
+      }
     }
   });
   flushActivity();
@@ -1686,59 +1725,59 @@ export function AgentView({
           onDiscardSuccess={onDiscardSuccess}
         />
       )}
-      {!messages.length && (
-        <div className="agent-view-head">
-          <div>
-            <span className="view-kicker">CODING AGENT</span>
-            <h1>
-              {running
-                ? "Working on your task"
-                : hasProject
-                ? "Ready for your task"
-                : "Open a project to begin"}
-            </h1>
-            <p>
-              {running
-                ? "The agent is using the selected project context."
-                : hasProject
-                ? "Describe the outcome. Nexus will inspect, plan, implement and validate."
-                : "Create or open a local project. Nothing is preloaded."}
-            </p>
-          </div>
-        </div>
-      )}
       <ChatShell
-        className="agent-transcript"
+        className={`agent-transcript${!messages.length && !running ? " is-empty" : ""}`}
         transcriptRef={transcriptRef}
         stickRef={stickToBottomRef}
         scrollKey={`${messages.length}:${liveEvents.length}:${streamingText}:${running}`}
       >
         {!messages.length && (
-          <div className="empty-agent codex-hero">
-            <div className="empty-agent-icon codex-hero-icon">
-              <Terminal size={22} />
-            </div>
-            <div className="codex-hero-badge">NEXUS CODE ENGINE · {mode.toUpperCase()} MODE</div>
-            <h2>What should we build or fix today?</h2>
-            <p>
-              Autonomous software engineering with live diffs, sandboxed terminal execution, and instant checkpoints. Reference files with <code>@</code> or run commands with <code>/</code>.
+          <div className="code-empty-hero">
+            {hasProject ? (
+              <div className="code-hero-status">
+                <span className="code-hero-status-dot" />
+                <span className="code-hero-status-project">{projectName || "Workspace"}</span>
+                {gitBranch && (
+                  <span className="code-hero-status-branch">
+                    <GitBranch size={11} />
+                    <span>{gitBranch}</span>
+                  </span>
+                )}
+                <span className="code-hero-status-mode">{mode}</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="code-hero-status is-open-project"
+                onClick={onOpenProject}
+                title="Open or create a local project folder"
+              >
+                <FolderOpen size={12} />
+                <span>Open a local project</span>
+                <ChevronRight size={12} />
+              </button>
+            )}
+            <h2 className="code-hero-title">What are we building?</h2>
+            <p className="code-hero-subtitle">
+              Inspect, edit, test, and ship with live diffs. Use <kbd>@</kbd> for files &amp; skills or <kbd>/</kbd> for commands.
             </p>
-            <div className="starter-prompts codex-starter-grid">
+            <div className="code-starter-grid">
               {AGENT_STARTERS.map((starter) => (
                 <button
                   key={starter.label}
                   type="button"
-                  className="codex-starter-card"
+                  className="code-starter-card"
                   onClick={() => {
                     setDraft(starter.prompt);
                     textareaRef.current?.focus();
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <span className="codex-starter-icon">{starter.icon}</span>
-                    <span className="codex-starter-card-title">{starter.label}</span>
+                  <span className={`code-starter-icon-box tone-${starter.tone}`}>{starter.icon}</span>
+                  <div className="code-starter-text">
+                    <span className="code-starter-title">{starter.label}</span>
+                    <span className="code-starter-desc">{starter.desc}</span>
                   </div>
-                  <span className="codex-starter-card-desc">{starter.desc}</span>
+                  <ChevronRight size={14} className="code-starter-arrow" />
                 </button>
               ))}
             </div>
@@ -1749,6 +1788,7 @@ export function AgentView({
           <ActivityGroupView
             events={liveEvents}
             running={true}
+            startedAt={activeRunStartedAt}
             currentText={streamingText ? "Writing response…" : undefined}
             onOpenArtifact={onOpenArtifact}
             onOpenImage={onOpenImage}
@@ -1822,7 +1862,7 @@ export function AgentView({
           ) : null}
         </div>
       )}
-      <div className="code-composer-wrapper home-composer-wrapper">
+      <div className="code-composer-wrapper">
         <input
           type="file"
           ref={imageInputRef}
@@ -1837,7 +1877,7 @@ export function AgentView({
           isInterrupted={latestPlan?.isInterrupted}
           onContinue={() => submit("continue")}
         />
-        <div className="code-composer-box home-composer-box" style={{ position: "relative" }}>
+        <div className="code-composer-box" style={{ position: "relative" }}>
           {mentionQuery !== null && mentionItems.length > 0 && (
             <div className="mention-dropdown">
               {mentionItems.map((item, idx) => (
@@ -1848,8 +1888,8 @@ export function AgentView({
                 >
                   {item.kind === "skill" ? (
                     <>
-                      <Sparkles size={12} style={{ color: "#a496ff", flexShrink: 0 }} />
-                      <span style={{ fontWeight: 600, color: "#e1dbff" }}>@{item.name}</span>
+                      <Sparkles size={12} style={{ color: "#34d399", flexShrink: 0 }} />
+                      <span style={{ fontWeight: 600 }}>@{item.name}</span>
                       <span className="mention-badge">Skill</span>
                       {item.description && <span className="mention-desc">— {item.description}</span>}
                     </>
@@ -1873,8 +1913,25 @@ export function AgentView({
               onSelect={handleSlashSelect}
             />
           )}
-          {attachments.length > 0 && (
-            <div className="home-composer-attachments">
+          {(activeCodePill || attachments.length > 0) && (
+            <div className="code-composer-context-strip">
+              {(() => {
+                const pillObj = CODE_ACTION_PILLS.find((p) => p.id === activeCodePill);
+                return pillObj ? (
+                  <span className="code-active-pill-chip">
+                    {pillObj.icon}
+                    <span>{pillObj.label}</span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveCodePill(null)}
+                      title={`Clear ${pillObj.label}`}
+                      aria-label={`Clear ${pillObj.label}`}
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                ) : null;
+              })()}
               {attachments.map((attachment, idx) => (
                 <div className="home-attachment-pill" key={`${attachment.url}-${idx}`}>
                   <button
@@ -1906,7 +1963,7 @@ export function AgentView({
           )}
           <textarea
             ref={textareaRef}
-            className="home-composer-textarea code-composer-textarea"
+            className="code-composer-textarea"
             value={draft}
             onFocus={() => {
               onRefreshSkills?.();
@@ -1930,17 +1987,20 @@ export function AgentView({
               running
                 ? "Steer the running agent… (Enter to inject guidance)"
                 : CODE_ACTION_PILLS.find((p) => p.id === activeCodePill)?.placeholder ||
-                  (messages.length ? "Ask for follow-up changes…" : "Ask Nexus to inspect, edit, test, or review your project… (Ctrl+V images, @ files, / commands)")
+                  (messages.length
+                    ? "Ask for follow-up changes… (@ files, / commands)"
+                    : "Describe a task, bug, or feature… (@ files, / commands, Ctrl+V images)")
             }
           />
-          <div className="code-composer-toolbar home-composer-toolbar">
-            <div className="code-composer-tools-group home-composer-tools-group">
+          <div className="code-composer-toolbar">
+            <div className="code-composer-tools-group">
               <div className="composer-more-wrap">
                 <button
                   type="button"
-                  className="attach-button composer-tool-btn"
+                  className={`code-attach-btn${showComposerMenu ? " active" : ""}`}
                   onClick={() => setShowComposerMenu(!showComposerMenu)}
                   title="Attach context (Current file, Git diff, files, images)"
+                  aria-label="Attach context"
                 >
                   <Plus size={14} />
                 </button>
@@ -1963,7 +2023,7 @@ export function AgentView({
                   </div>
                 )}
               </div>
-              <div className="mode-select" role="radiogroup" aria-label="Execution autonomy mode">
+              <div className="code-mode-segmented mode-select" role="radiogroup" aria-label="Execution autonomy mode">
                 {([
                   { id: "Plan", icon: <Compass size={12} />, hint: "Plan mode — design architecture & step-by-step plan before editing" },
                   { id: "Ask", icon: <MessageSquare size={12} />, hint: "Ask mode — read-only codebase Q&A and explanations" },
@@ -1975,7 +2035,7 @@ export function AgentView({
                     type="button"
                     role="radio"
                     aria-checked={mode === item.id}
-                    className={`mode-pill-btn ${mode === item.id ? "active" : ""}${item.id === "Full" ? " mode-full" : ""}`}
+                    className={`mode-pill-btn ${mode === item.id ? "active" : ""} mode-${item.id.toLowerCase()}`}
                     onClick={() => setMode(item.id)}
                     title={item.hint}
                   >
@@ -1984,6 +2044,8 @@ export function AgentView({
                   </button>
                 ))}
               </div>
+            </div>
+            <div className="code-composer-right">
               <ModelSelect
                 selectedProviderId={selectedProviderId}
                 selectedModel={selectedModel}
@@ -2000,8 +2062,9 @@ export function AgentView({
                 onUpdateSupervisorConfig={onUpdateSupervisorConfig}
                 onOpenSupervisorSettings={onOpenSupervisorSettings}
               />
-            </div>
-            <div className="code-composer-send-group">
+              {running && (
+                <TaskTimerBadge startedAt={activeRunStartedAt} running={true} variant="composer" />
+              )}
               {running && onSteer && draft.trim() && (
                 <button
                   type="button"
@@ -2018,7 +2081,7 @@ export function AgentView({
               )}
               <button
                 type="button"
-                className={`composer-send-btn ${running ? "composer-stop-btn" : ""}`}
+                className={`code-send-btn composer-send-btn ${running ? "composer-stop-btn" : ""}`}
                 disabled={!running && !draft.trim() && attachments.length === 0}
                 onClick={running ? onStop : () => {
                   const pillObj = CODE_ACTION_PILLS.find((p) => p.id === activeCodePill);
@@ -2031,56 +2094,49 @@ export function AgentView({
                 }}
                 title={running ? "Stop agent execution" : "Send message (Enter)"}
               >
-                {running ? <Square size={13} fill="currentColor" /> : <ArrowUp size={16} />}
+                {running ? <Square size={12} fill="currentColor" /> : <ArrowUp size={15} />}
               </button>
             </div>
           </div>
-          <div className="code-quick-links">
-            {CODE_ACTION_PILLS.map((pill) => (
-              <button
-                key={pill.id}
-                type="button"
-                className={`composer-tool-btn ${activeCodePill === pill.id ? "active" : ""}`}
-                onClick={() => {
-                  if (activeCodePill === pill.id) {
-                    setActiveCodePill(null);
-                  } else {
-                    setActiveCodePill(pill.id);
-                  }
-                  textareaRef.current?.focus();
-                }}
-                title={pill.placeholder}
-              >
-                {pill.icon}
-                <span>{pill.label}</span>
-              </button>
-            ))}
-            {worktreeStatus?.isGit && !worktreeStatus.worktree && onToggleIsolateWorktree && (
-              <button
-                type="button"
-                className={`composer-tool-btn ${isolateWorktree ? "worktree-active" : ""}`}
-                onClick={() => onToggleIsolateWorktree(!isolateWorktree)}
-                title="Automatically isolate new runs in a separate Git worktree branch"
-              >
-                <GitBranch size={13} />
-                <span>{isolateWorktree ? "Worktree: Auto-Isolate ✓" : "Worktree: Shared"}</span>
-              </button>
-            )}
-            {activeSessionId && worktreeStatus?.isGit && !worktreeStatus.worktree && onCreateWorktree && (
-              <button
-                type="button"
-                className="composer-tool-btn"
-                onClick={onCreateWorktree}
-                title="Create an isolated git worktree branch for this coding session"
-              >
-                <GitBranch size={13} />
-                <span>Isolate in Worktree</span>
-              </button>
-            )}
-          </div>
         </div>
-        <div className="input-note">
-          <ShieldCheck size={12} /> Nexus Coding Agent · Review live diffs and terminal execution before keeping changes
+        <div className="code-quick-rail">
+          {CODE_ACTION_PILLS.map((pill) => (
+            <button
+              key={pill.id}
+              type="button"
+              className={`code-quick-chip ${activeCodePill === pill.id ? "active" : ""}`}
+              onClick={() => {
+                setActiveCodePill((curr) => (curr === pill.id ? null : pill.id));
+                textareaRef.current?.focus();
+              }}
+              title={pill.placeholder}
+            >
+              {pill.icon}
+              <span>{pill.label}</span>
+            </button>
+          ))}
+          {worktreeStatus?.isGit && !worktreeStatus.worktree && onToggleIsolateWorktree && (
+            <button
+              type="button"
+              className={`code-quick-chip ${isolateWorktree ? "worktree-active" : ""}`}
+              onClick={() => onToggleIsolateWorktree(!isolateWorktree)}
+              title="Automatically isolate new runs in a separate Git worktree branch"
+            >
+              <GitBranch size={13} />
+              <span>{isolateWorktree ? "Worktree: Auto-Isolate ✓" : "Worktree: Shared"}</span>
+            </button>
+          )}
+          {activeSessionId && worktreeStatus?.isGit && !worktreeStatus.worktree && onCreateWorktree && (
+            <button
+              type="button"
+              className="code-quick-chip"
+              onClick={onCreateWorktree}
+              title="Create an isolated git worktree branch for this coding session"
+            >
+              <GitBranch size={13} />
+              <span>Isolate in Worktree</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

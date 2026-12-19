@@ -1976,6 +1976,18 @@ export function markdownToDocumentHtml(markdown: string, fallbackTitle = "Docume
 </html>`;
 }
 
+const PDF_RENDER_TIMEOUT_MS = 30_000;
+
+function withPdfTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${PDF_RENDER_TIMEOUT_MS / 1000}s`)), PDF_RENDER_TIMEOUT_MS);
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (error) => { clearTimeout(timer); reject(error); },
+    );
+  });
+}
+
 export async function renderMarkdownToPdf(md: string, fallbackTitle = "Document"): Promise<Buffer> {
   const electronRequire = createRequire(import.meta.url);
   type Win = { loadFile: (filePath: string) => Promise<void>; loadURL: (url: string) => Promise<void>; webContents: { printToPDF: (opts: unknown) => Promise<Uint8Array> }; destroy: () => void };
@@ -1991,8 +2003,8 @@ export async function renderMarkdownToPdf(md: string, fallbackTitle = "Document"
   await fs.writeFile(tmpHtml, html, "utf8");
   const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true, sandbox: true } });
   try {
-    await win.loadFile(tmpHtml);
-    const data = await win.webContents.printToPDF({ printBackground: true });
+    await withPdfTimeout(win.loadFile(tmpHtml), "PDF HTML load");
+    const data = await withPdfTimeout(win.webContents.printToPDF({ printBackground: true }), "PDF printToPDF");
     return Buffer.from(data);
   } finally {
     try { win.destroy(); } catch { /* ignore */ }
@@ -2012,8 +2024,8 @@ export async function renderPdf(plan: ReportPlan, citations: NotebookSourceCitat
   const html = reportHtmlFromPlan(plan, citations);
   const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
   try {
-    await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-    const data = await win.webContents.printToPDF({ printBackground: true });
+    await withPdfTimeout(win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`), "PDF URL load");
+    const data = await withPdfTimeout(win.webContents.printToPDF({ printBackground: true }), "PDF printToPDF");
     return Buffer.from(data);
   } finally {
     try { win.destroy(); } catch { /* ignore */ }
@@ -2040,12 +2052,15 @@ function simplifyLatex(text: string): string {
   return out;
 }
 
-/** Strips markdown debris (fences, bullets, bold markers) → plain slide text. */
+/** Strips markdown debris (fences, bullets, emphasis, links) → plain slide text. */
 function cleanSlideText(text: string): string {
   let out = text.replace(/```[\s\S]*?```/g, " ");
   out = simplifyLatex(out);
   out = out.replace(/^\s*(?:#{1,4}\s+|[-*•+]\s+|\d+[.)]\s+)/, "");
-  out = out.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/__([^_]+)__/g, "$1");
+  out = out.replace(/\[([^\]]+)\]\((?:https?:\/\/[^)]+)\)/g, "$1");
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, "$1").replace(/__([^_\n]+)__/g, "$1");
+  out = out.replace(/(?<!\w)\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\w)/g, "$1");
+  out = out.replace(/(?<!\w)_([^\s_](?:[^_\n]*?[^\s_])?)_(?!\w)/g, "$1");
   out = out.replace(/`([^`]*)`/g, "$1");
   return out.replace(/\s+/g, " ").trim();
 }
@@ -2358,6 +2373,17 @@ export async function renderPptx(
 
     footer(slide, index);
   };
+
+  // Pre-fetch unique slide web images in parallel (bounded concurrency 6) so
+  // multi-image decks do not serialize slow per-image fetches inside the loop.
+  const imageUrls = [...new Set([
+    ...(plan.coverImage ? [plan.coverImage] : []),
+    ...plan.slides.map((s) => s.image).filter((u): u is string => Boolean(u)),
+  ])];
+  const IMAGE_PREFETCH_CONCURRENCY = 6;
+  for (let i = 0; i < imageUrls.length; i += IMAGE_PREFETCH_CONCURRENCY) {
+    await Promise.allSettled(imageUrls.slice(i, i + IMAGE_PREFETCH_CONCURRENCY).map((u) => fetchSlideImage(u)));
+  }
 
   // ---- Cover Slide ----
   const cover = pres.addSlide();

@@ -647,7 +647,7 @@ export async function executeSubagentTask(options: {
 
     // Bounded autonomy: honor per-role recursionLimit without arbitrary starvation,
     // while still preventing runaway loops in delegated subtasks.
-    const stepBudget = Math.max((config.recursionLimit ?? 25) * 2, 40);
+    const stepBudget = Math.max(config.recursionLimit ?? 25, 25);
     const usage = new StreamUsageTracker();
 
     // Mirrors the main agent: a provider 429 or dropped connection during a
@@ -658,6 +658,9 @@ export async function executeSubagentTask(options: {
     let answer = "";
     const progress = createProgressTracker();
     let retryCount = 0;
+    const { discoverTrustedHooks, createHooksMiddleware } = await import("./hooks-service.js");
+    const { hooks: subagentHooks } = await discoverTrustedHooks(projectRoot, options.mode).catch(() => ({ hooks: [] }));
+    const subagentHooksMw = createHooksMiddleware({ projectRoot, hooks: subagentHooks, runId });
 
     const runLoopOnce = async () => {
       retryCount++;
@@ -675,9 +678,6 @@ export async function executeSubagentTask(options: {
       }
       let lastThinkingEmitAt = 0;
       let sawToolCalls = false;
-      const { discoverTrustedHooks, createHooksMiddleware } = await import("./hooks-service.js");
-      const { hooks: subagentHooks } = await discoverTrustedHooks(projectRoot, options.mode).catch(() => ({ hooks: [] }));
-      const subagentHooksMw = createHooksMiddleware({ projectRoot, hooks: subagentHooks, runId });
       for await (const _loopEvent of runAgentLoop({
         client,
         system: `${config.systemPrompt(projectRoot)}${buildSubagentToolNotes(tools)}${buildSkillsSection(skillListings, skills)}`,
@@ -739,7 +739,8 @@ export async function executeSubagentTask(options: {
     };
 
     await withRateLimitRetry(runLoopOnce, {
-      ...(options.retryBaseDelayMs !== undefined ? { baseDelayMs: options.retryBaseDelayMs } : {}),
+      baseDelayMs: options.retryBaseDelayMs ?? 4_000,
+      maxProgressResets: 2,
       signal,
       prepareAttempt: () => {
         if (isCancelled?.() || signal?.aborted) throw new Error("Subagent cancelled by user");

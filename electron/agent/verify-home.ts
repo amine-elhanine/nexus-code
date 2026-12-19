@@ -54,6 +54,27 @@ export type HomeVerifyDecision =
 const VISUAL_FENCE = /```(?:bar|hbar|line|area|pie|donut|scatter|radar|mermaid|widget|visual|html-visual|interactive)\b/i;
 const VISUAL_IMAGE = /!\[[^\]]*\]\([^)]+\.(png|jpe?g|svg|webp|gif)\)/i;
 const CHART_FENCE_GLOBAL = /```(?:bar|hbar|line|area|pie|donut|scatter|radar|mermaid|widget|visual|html-visual|interactive)[\s\S]*?```/gi;
+const HTML_FENCE_GLOBAL = /```html\s*\r?\n([\s\S]*?)```/gi;
+
+/** True when a closed ```html fence contains a full standalone interactive app (HTML + script + visual/DOM interaction). */
+export function hasStandaloneInteractiveHtmlFence(content: string): boolean {
+  if (!content || !/```html\b/i.test(content)) return false;
+  const re = new RegExp(HTML_FENCE_GLOBAL.source, "gi");
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(content))) {
+    const body = match[1] || "";
+    if (
+      body.length >= 400 &&
+      /(?:<!doctype\s+html|<html[\s>])/i.test(body) &&
+      /<script[\s>]/i.test(body) &&
+      /(?:<canvas\b|<svg\b|requestAnimationFrame|addEventListener)/i.test(body)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Cheap pre-scan helper shared with the node's chart-dump cleanup. */
 export function hasChartFences(content: string): boolean {
   return VISUAL_FENCE.test(content || "");
@@ -64,7 +85,7 @@ export function matchChartFences(content: string): string[] {
 /** Visual-block detection on the model response (chat-answer escape input). */
 export function responseHasVisualBlocks(response: string): boolean {
   const text = String(response || "").trimEnd();
-  return VISUAL_FENCE.test(text) || VISUAL_IMAGE.test(text);
+  return VISUAL_FENCE.test(text) || VISUAL_IMAGE.test(text) || hasStandaloneInteractiveHtmlFence(text);
 }
 
 /**
@@ -86,7 +107,7 @@ export function decideHomeVerification(input: HomeVerifyDecisionInput): HomeVeri
   } = input;
 
   const responseTextTrimmed = String(response || "").trimEnd();
-  const hasVisualBlocks = VISUAL_FENCE.test(responseTextTrimmed) || VISUAL_IMAGE.test(responseTextTrimmed);
+  const hasVisualBlocks = VISUAL_FENCE.test(responseTextTrimmed) || VISUAL_IMAGE.test(responseTextTrimmed) || hasStandaloneInteractiveHtmlFence(responseTextTrimmed);
   const repairsLeft = currentRepairs < maxRepairs;
 
   // 1. Chat-answer escape: a genuinely chat-shaped request (poem,
@@ -154,22 +175,33 @@ export function decideHomeVerification(input: HomeVerifyDecisionInput): HomeVeri
       ? ` Skills already loaded this run — do NOT re-read any SKILL.md (${failedSkillNames.join(", ")}): go straight to write_file + execute.`
       : "";
     const finalStructureAttempt = currentRepairs + 1 >= maxRepairs;
+    const isPptxRepair =
+      missingFormats.includes("pptx") ||
+      invalidArtifacts.some((a) => /\.pptx$/i.test(a.path)) ||
+      contentProblems.some((c) => /\.pptx$/i.test(c.path));
+    const repairActionHint = isPptxRepair
+      ? " For presentations (.pptx), write/fix your bespoke pptxgenjs generator script and run it via execute (preserving custom backgrounds, embedded visuals, varied layouts, and presenter notes — fall back to create_deliverable ONLY if script execution is blocked or unavailable)."
+      : " STRONGLY PREFERRED: use the create_deliverable tool with your content in Markdown — it renders the requested format deterministically (no generator script, no pip) and validates the file in the same call.";
     return {
       outcome: "failed-structure",
       repairs: currentRepairs + 1,
       telemetry: `Verification · output check failed.${validationNote}`,
-      verifyFeedback: `The request has an observable output contract, but the output is missing or failed validation.${validationNote} You are in AUTO mode: do NOT stop to talk or narrate future steps.${homeReadOnlyStreak >= 7 ? " The supervisor detected a prolonged read-only/research streak. Change strategy now and use the evidence already collected." : ""}${failedSkillsNote} STRONGLY PREFERRED: use the create_deliverable tool with your content in Markdown — it renders the requested format deterministically (no generator script, no pip) and validates the file in the same call. Create or repair the requested result now, then confirm the reported file. Do not perform another research/read-only action unless it is required to unblock creation.${contentNote}${finalStructureAttempt ? " This is your FINAL repair: if the output is still missing or invalid on the next check, the run ends as failed." : ""}`,
+      verifyFeedback: `The request has an observable output contract, but the output is missing or failed validation.${validationNote} You are in AUTO mode: do NOT stop to talk or narrate future steps.${homeReadOnlyStreak >= 7 ? " The supervisor detected a prolonged read-only/research streak. Change strategy now and use the evidence already collected." : ""}${failedSkillsNote}${repairActionHint} Create or repair the requested result now, then confirm the reported file. Do not perform another research/read-only action unless it is required to unblock creation.${contentNote}${finalStructureAttempt ? " This is your FINAL repair: if the output is still missing or invalid on the next check, the run ends as failed." : ""}`,
     };
   }
 
   // 4. Content inspection: targeted per-file repair round.
   if (contentProblems.length > 0 && repairsLeft) {
     const details = contentProblems.flatMap((inspection) => inspection.problems.map((problem) => `- ${inspection.path}: ${problem}`));
+    const isPptxContentRepair = contentProblems.some((c) => /\.pptx$/i.test(c.path));
+    const contentRepairHint = isPptxContentRepair
+      ? "Repair these exact problems in your pptxgenjs generator script and re-run it to regenerate the .pptx (do NOT overwrite a custom-designed presentation with plain create_deliverable), then verify with inspect_artifact and finish."
+      : "Fastest fix: call create_deliverable again with corrected Markdown content and the same file name (it validates the result for you), or fix the files in place if they need custom edits, then finish.";
     return {
       outcome: "failed-content",
       repairs: currentRepairs + 1,
       telemetry: `Verification · content check failed on ${contentProblems.length} deliverable${contentProblems.length === 1 ? "" : "s"}`,
-      verifyFeedback: `The requested output exists but fails content inspection:\n${details.join("\n")}\n\nRepair exactly these problems now — do not restart research and do not re-read skills. Fastest fix: call create_deliverable again with corrected Markdown content and the same file name (it validates the result for you), or fix the files in place if they need custom edits, then finish.`,
+      verifyFeedback: `The requested output exists but fails content inspection:\n${details.join("\n")}\n\nRepair exactly these problems now — do not restart research and do not re-read skills. ${contentRepairHint}`,
     };
   }
 

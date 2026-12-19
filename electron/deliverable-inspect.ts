@@ -13,11 +13,17 @@
 // (empty/placeholder output), not to judge quality. A false "not done"
 // costs one repair round; a false "done" breaks user trust.
 
+import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { z } from "zod";
 import { tool } from "./agentcore/tools.js";
 import { validateHomeArtifact } from "./home-artifact-service.js";
+import { safePath } from "./path-guard.js";
+
+const execFileAsync = promisify(execFile);
 
 export type DeliverableMetrics = {
   kind: string;
@@ -28,6 +34,10 @@ export type DeliverableMetrics = {
   titles: string[];
   sheetNames?: string[];
   textSample: string;
+  imageCount?: number;
+  notesCount?: number;
+  slideWidthIn?: number;
+  slideHeightIn?: number;
 };
 
 export type DeliverableInspection = {
@@ -83,16 +93,36 @@ type FormatInspection = {
 
 async function inspectPptx(bytes: Buffer): Promise<FormatInspection> {
   const zip = await loadZip(bytes);
-  const slideNames = Object.keys(zip.files || {})
-    .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name) && !zip.files![name].dir)
+  const files = zip.files || {};
+  const slideNames = Object.keys(files)
+    .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name) && !files[name].dir)
     .sort((a, b) => (Number(a.match(/(\d+)/)?.[1]) || 0) - (Number(b.match(/(\d+)/)?.[1]) || 0));
+  const notesCount = Object.keys(files).filter((name) => /^ppt\/notesSlides\/notesSlide\d+\.xml$/i.test(name) && !files[name].dir).length;
+
+  const EMU_PER_INCH = 914_400;
+  const OVERFLOW_TOLERANCE_EMU = 457_200; // 0.5"
+  let slideW = 0;
+  let slideH = 0;
+  try {
+    const presXml = await zip.file("ppt/presentation.xml")?.async("string");
+    const szMatch = presXml?.match(/<p:sldSz\b([^>]+)>/i);
+    if (szMatch) {
+      slideW = Number(szMatch[1].match(/\bcx="(\d+)"/)?.[1] || 0);
+      slideH = Number(szMatch[1].match(/\bcy="(\d+)"/)?.[1] || 0);
+    }
+  } catch { /* optional slide size metadata */ }
+  const slideWidthIn = slideW > 0 ? Math.round((slideW / EMU_PER_INCH) * 100) / 100 : undefined;
+  const slideHeightIn = slideH > 0 ? Math.round((slideH / EMU_PER_INCH) * 100) / 100 : undefined;
+
   const titles: string[] = [];
   const formatProblems: string[] = [];
+  const overflowSlides: number[] = [];
   const seenSlides = new Map<string, number>();
   let allText = "";
+  let imageCount = 0;
   for (let i = 0; i < Math.min(slideNames.length, 60); i++) {
     const name = slideNames[i];
-    const xml = await zip.files![name].async("string");
+    const xml = await files[name].async("string");
     // <a:t> runs in document order; the first non-empty run of a slide is a
     // good-enough title heuristic (title placeholders are hard to detect
     // reliably across generator tools).
@@ -103,7 +133,49 @@ async function inspectPptx(bytes: Buffer): Promise<FormatInspection> {
     if (titleRun && titles.length < 30) titles.push(titleRun.slice(0, 120));
     const slideText = runs.join(" ").trim();
     const slideWords = countWords(slideText);
-    const hasImage = /<p:pic[\s>]/i.test(xml);
+    const picMatches = xml.match(/<p:pic[\s>]/gi);
+    const hasImage = Boolean(picMatches?.length);
+    if (picMatches) imageCount += picMatches.length;
+
+    if (slideW > 0 && slideH > 0) {
+      let slideOverflows = false;
+      const shapeRe = /<(p:(?:sp|pic))\b[^>]*>[\s\S]*?<\/\1>/gi;
+      let sMatch: RegExpExecArray | null;
+      while ((sMatch = shapeRe.exec(xml))) {
+        const block = sMatch[0];
+        const spPrMatch = block.match(/<p:spPr\b[^>]*>[\s\S]*?<\/p:spPr>/i);
+        if (!spPrMatch) continue;
+        const xfrmMatch = spPrMatch[0].match(/<a:xfrm\b[^>]*>([\s\S]*?)<\/a:xfrm>/i);
+        if (!xfrmMatch) continue;
+        const offAttrs = xfrmMatch[1].match(/<a:off\b([^>]*)/i)?.[1] || "";
+        const extAttrs = xfrmMatch[1].match(/<a:ext\b([^>]*)/i)?.[1] || "";
+        if (!offAttrs || !extAttrs) continue;
+        const x = Number(offAttrs.match(/\bx="(-?\d+)"/)?.[1]);
+        const y = Number(offAttrs.match(/\by="(-?\d+)"/)?.[1]);
+        const cx = Number(extAttrs.match(/\bcx="(\d+)"/)?.[1]);
+        const cy = Number(extAttrs.match(/\bcy="(\d+)"/)?.[1]);
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(cx) || !Number.isFinite(cy)) continue;
+        const originOffCanvas = x >= slideW - 91_440 || y >= slideH - 91_440 || x < -OVERFLOW_TOLERANCE_EMU || y < -OVERFLOW_TOLERANCE_EMU;
+        const bottomOverflow = y + cy > slideH + OVERFLOW_TOLERANCE_EMU;
+        const rightBoxOverflow = x + cx > slideW + OVERFLOW_TOLERANCE_EMU;
+        if (originOffCanvas || bottomOverflow) {
+          slideOverflows = true;
+          break;
+        }
+        if (rightBoxOverflow) {
+          const shapeText = [...block.matchAll(/<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g)].map((m) => xmlText(m[1])).join(" ").trim();
+          // Non-text geometry/images sticking off the right edge always count;
+          // for text boxes with a generous default width (e.g. a short kicker),
+          // only flag when the text length itself can reach past the slide edge.
+          if (!shapeText || shapeText.length * 75_000 > Math.max(0, slideW - x)) {
+            slideOverflows = true;
+            break;
+          }
+        }
+      }
+      if (slideOverflows && overflowSlides.length < 3) overflowSlides.push(i + 1);
+    }
+
     if (slideWords === 0 && !hasImage) {
       formatProblems.push(`slide ${i + 1} is empty (no text or image content)`);
     } else if (slideWords <= 1 && !hasImage && i > 0 && slideNames.length >= 2) {
@@ -132,8 +204,23 @@ async function inspectPptx(bytes: Buffer): Promise<FormatInspection> {
     }
     allText += ` ${slideText}`;
   }
+  if (overflowSlides.length > 0) {
+    formatProblems.push(
+      `shapes on slide(s) ${overflowSlides.join(", ")} extend past the ${slideWidthIn}"×${slideHeightIn}" canvas (check pres.layout — use LAYOUT_WIDE 13.333"×7.5" if using 13.333" coordinates)`
+    );
+  }
   return {
-    metrics: { kind: "pptx", primaryCount: slideNames.length, wordCount: countWords(allText), titles, textSample: allText.slice(0, 2000) },
+    metrics: {
+      kind: "pptx",
+      primaryCount: slideNames.length,
+      wordCount: countWords(allText),
+      titles,
+      textSample: allText.slice(0, 12000),
+      imageCount,
+      notesCount,
+      ...(slideWidthIn ? { slideWidthIn } : {}),
+      ...(slideHeightIn ? { slideHeightIn } : {}),
+    },
     formatProblems,
   };
 }
@@ -161,7 +248,7 @@ async function inspectDocx(bytes: Buffer): Promise<FormatInspection> {
   if (PLACEHOLDER_PATTERN.test(text)) formatProblems.push("document contains leftover template placeholders");
   if (RAW_MARKDOWN_LEAK_PATTERN.test(text)) formatProblems.push("document contains unrendered Markdown syntax (table pipes, image tags, or code fences)");
   return {
-    metrics: { kind: "docx", primaryCount: paras.length, wordCount: countWords(text), titles, textSample: text.slice(0, 2000) },
+    metrics: { kind: "docx", primaryCount: paras.length, wordCount: countWords(text), titles, textSample: text.slice(0, 12000) },
     formatProblems,
   };
 }
@@ -187,6 +274,8 @@ async function inspectXlsx(bytes: Buffer): Promise<FormatInspection> {
     .sort((a, b) => (Number(a.match(/(\d+)/)?.[1]) || 0) - (Number(b.match(/(\d+)/)?.[1]) || 0));
   let totalRows = 0;
   const formatProblems: string[] = [];
+  const textParts: string[] = [...sheetNames];
+  let textLen = textParts.join(" ").length;
   const formulaErrRe = /^(#(?:(?:REF|DIV\/0|VALUE|NUM|NULL)!|NAME\?|N\/A)|Err:\d+)$/i;
   for (let i = 0; i < sheetFiles.length; i++) {
     const sheetXml = await zip.files![sheetFiles[i]].async("string");
@@ -214,6 +303,10 @@ async function inspectXlsx(bytes: Buffer): Promise<FormatInspection> {
         }
       }
       if (!cellText) continue;
+      if (textLen < 12_000) {
+        textParts.push(cellText);
+        textLen += cellText.length + 1;
+      }
       if (typeMatch === "e" || formulaErrRe.test(cellText.trim())) {
         errorsFound.add(cellText.trim());
       } else if (SERIALIZATION_LEAK_PATTERN.test(cellText) || /^(?:undefined|NaN)$/i.test(cellText.trim())) {
@@ -225,7 +318,7 @@ async function inspectXlsx(bytes: Buffer): Promise<FormatInspection> {
     }
   }
   return {
-    metrics: { kind: "xlsx", primaryCount: sheetNames.length, wordCount: totalRows, titles: sheetNames, sheetNames, textSample: "" },
+    metrics: { kind: "xlsx", primaryCount: sheetNames.length, wordCount: totalRows, titles: sheetNames, sheetNames, textSample: textParts.join(" ").slice(0, 12000) },
     formatProblems,
   };
 }
@@ -247,7 +340,7 @@ async function inspectPdf(bytes: Buffer): Promise<FormatInspection> {
     if (PLACEHOLDER_PATTERN.test(text)) formatProblems.push("PDF contains leftover template placeholders");
     if (RAW_MARKDOWN_LEAK_PATTERN.test(text)) formatProblems.push("PDF contains unrendered Markdown syntax");
     return {
-      metrics: { kind: "pdf", primaryCount: pages, wordCount: countWords(text), titles: [], textSample: text.slice(0, 2000) },
+      metrics: { kind: "pdf", primaryCount: pages, wordCount: countWords(text), titles: [], textSample: text.slice(0, 12000) },
       formatProblems,
     };
   } finally {
@@ -516,6 +609,13 @@ const MIN_WORDS_BY_KIND: Record<string, number> = {
  * deliverable looks like. Never throws — unreadable files surface as a
  * problem, not an exception (structure validation owns corrupt files).
  */
+const INSPECTION_CACHE_MAX = 64;
+const inspectionCache = new Map<string, { mtimeMs: number; size: number; inspected: FormatInspection }>();
+
+export function clearDeliverableInspectionCacheForTesting(): void {
+  inspectionCache.clear();
+}
+
 export async function inspectDeliverable(root: string, relativePath: string, request: string): Promise<DeliverableInspection> {
   const normalized = relativePath.replace(/\\/g, "/");
   let full: string;
@@ -531,18 +631,32 @@ export async function inspectDeliverable(root: string, relativePath: string, req
     };
   }
   const ext = path.extname(normalized).replace(".", "").toLowerCase();
+  const inspectable = ext === "pptx" || ext === "docx" || ext === "xlsx" || ext === "pdf"
+    || ["md", "markdown", "txt", "csv", "tex", "svg", "html", "htm", "json"].includes(ext)
+    || ["png", "jpg", "jpeg", "webp"].includes(ext);
+  if (!inspectable) {
+    // Source scripts / unknown kinds: nothing content-level to judge.
+    return { path: normalized, kind: ext || "unknown", ok: true, metrics: { kind: ext || "unknown", primaryCount: 0, wordCount: 0, titles: [], textSample: "" }, problems: [], summary: "no content inspection for this kind" };
+  }
   let inspected: FormatInspection;
   try {
-    const bytes = await fs.readFile(full);
-    if (ext === "pptx") inspected = await inspectPptx(bytes);
-    else if (ext === "docx") inspected = await inspectDocx(bytes);
-    else if (ext === "xlsx") inspected = await inspectXlsx(bytes);
-    else if (ext === "pdf") inspected = await inspectPdf(bytes);
-    else if (["md", "markdown", "txt", "csv", "tex", "svg", "html", "htm", "json"].includes(ext)) inspected = inspectText(bytes, ext);
-    else if (["png", "jpg", "jpeg", "webp"].includes(ext)) inspected = inspectImage(bytes, ext);
-    else {
-      // Source scripts / unknown kinds: nothing content-level to judge.
-      return { path: normalized, kind: ext || "unknown", ok: true, metrics: { kind: ext || "unknown", primaryCount: 0, wordCount: 0, titles: [], textSample: "" }, problems: [], summary: "no content inspection for this kind" };
+    const stat = await fs.stat(full);
+    const cached = inspectionCache.get(full);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      inspected = cached.inspected;
+    } else {
+      const bytes = await fs.readFile(full);
+      if (ext === "pptx") inspected = await inspectPptx(bytes);
+      else if (ext === "docx") inspected = await inspectDocx(bytes);
+      else if (ext === "xlsx") inspected = await inspectXlsx(bytes);
+      else if (ext === "pdf") inspected = await inspectPdf(bytes);
+      else if (["md", "markdown", "txt", "csv", "tex", "svg", "html", "htm", "json"].includes(ext)) inspected = inspectText(bytes, ext);
+      else inspected = inspectImage(bytes, ext);
+      if (inspectionCache.size >= INSPECTION_CACHE_MAX) {
+        const oldestKey = inspectionCache.keys().next().value;
+        if (oldestKey !== undefined) inspectionCache.delete(oldestKey);
+      }
+      inspectionCache.set(full, { mtimeMs: stat.mtimeMs, size: stat.size, inspected });
     }
   } catch (error) {
     return {
@@ -603,15 +717,187 @@ export async function inspectDeliverable(root: string, relativePath: string, req
 
   const isImage = ["png", "jpg", "jpeg", "webp"].includes(ext);
   const units = ext === "pptx" ? "slides" : ext === "xlsx" ? "sheets" : ext === "pdf" ? "pages" : ext === "csv" ? "rows" : "lines";
+  const pptxExtras = ext === "pptx"
+    ? `${metrics.imageCount ? `, ${metrics.imageCount} images` : ""}${metrics.notesCount ? `, ${metrics.notesCount} notes` : ""}`
+    : "";
   const summary = isImage
     ? `${metrics.primaryCount}x${metrics.wordCount}px ${ext.toUpperCase()} image`
-    : `${metrics.primaryCount} ${units}, ~${metrics.wordCount} words${metrics.titles.length ? `, titles: ${metrics.titles.slice(0, 3).join(" | ")}` : ""}`;
+    : `${metrics.primaryCount} ${units}, ~${metrics.wordCount} words${pptxExtras}${metrics.titles.length ? `, titles: ${metrics.titles.slice(0, 3).join(" | ")}` : ""}`;
   return { path: normalized, kind: ext || "unknown", ok: problems.length === 0, metrics, problems, summary };
 }
 
 /** Inspect several deliverables in parallel; skips non-inspectable kinds. */
 export async function inspectDeliverables(root: string, relativePaths: string[], request: string): Promise<DeliverableInspection[]> {
   return Promise.all(relativePaths.map((p) => inspectDeliverable(root, p, request)));
+}
+
+const CONTACT_SHEET_PY = `import os, sys, glob
+from PIL import Image, ImageDraw, ImageFont
+
+src_dir, out_dir, stem = sys.argv[1], sys.argv[2], sys.argv[3]
+files = sorted(
+    glob.glob(os.path.join(src_dir, "slide-*.png")) + glob.glob(os.path.join(src_dir, "slide-*.jpg")),
+    key=lambda p: int("".join(ch for ch in os.path.basename(p) if ch.isdigit()) or "0")
+)[:36]
+if not files:
+    sys.exit(1)
+
+COLS, ROWS = 4, 3
+W, H = 1600, 900
+PAD, GAP = 12, 8
+CELL_W = (W - PAD * 2 - GAP * (COLS - 1)) // COLS
+CELL_H = (H - PAD * 2 - GAP * (ROWS - 1)) // ROWS
+font = ImageFont.load_default()
+
+for g_idx in range(0, len(files), COLS * ROWS):
+    chunk = files[g_idx:g_idx + COLS * ROWS]
+    canvas = Image.new("RGB", (W, H), (18, 20, 24))
+    draw = ImageDraw.Draw(canvas)
+    for idx, fpath in enumerate(chunk):
+        r, c = divmod(idx, COLS)
+        x0 = PAD + c * (CELL_W + GAP)
+        y0 = PAD + r * (CELL_H + GAP)
+        with Image.open(fpath) as im:
+            im = im.convert("RGB")
+            im.thumbnail((CELL_W, CELL_H), Image.Resampling.LANCZOS)
+            ox = x0 + (CELL_W - im.width) // 2
+            oy = y0 + (CELL_H - im.height) // 2
+            canvas.paste(im, (ox, oy))
+        label = f"{g_idx + idx + 1:02d}"
+        draw.rectangle([x0 + 4, y0 + 4, x0 + 30, y0 + 22], fill=(12, 14, 18))
+        draw.text((x0 + 9, y0 + 7), label, fill=(240, 244, 248), font=font)
+    out_path = os.path.join(out_dir, f"{stem}-grid-{g_idx // (COLS * ROWS) + 1}.jpg")
+    canvas.save(out_path, "JPEG", quality=82, optimize=True)
+`;
+
+/**
+ * Exports `.pptx` slides via PowerPoint COM (Windows) or LibreOffice + pdftoppm
+ * and stitches up to 12 slides per 4x3 JPEG contact-sheet grid under `.nexus/previews/`
+ * so the model can visually inspect the entire deck in one `view_image` call.
+ */
+export async function renderPptxPreviewGrids(
+  projectRoot: string,
+  relPath: string
+): Promise<{ grids: string[]; note: string }> {
+  const absPptx = await safePath(projectRoot, relPath);
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "nexus-pptx-prev-"));
+  const previewDir = path.join(projectRoot, ".nexus", "previews");
+  const stem = path.basename(relPath, path.extname(relPath)).replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "deck";
+
+  const listSlideImages = async () => {
+    const entries = await fs.readdir(tmpDir).catch(() => [] as string[]);
+    return entries
+      .filter((f) => /^slide-\d+\.(png|jpe?g)$/i.test(f))
+      .sort((a, b) => (Number(a.match(/(\d+)/)?.[1]) || 0) - (Number(b.match(/(\d+)/)?.[1]) || 0));
+  };
+
+  try {
+    let slideFiles: string[] = [];
+    if (process.platform === "win32") {
+      const ps1Path = path.join(tmpDir, "export.ps1");
+      const ps1 = [
+        "param([string]$Src, [string]$Out)",
+        "$ErrorActionPreference = 'Stop'",
+        "$app = $null; $pres = $null",
+        "try {",
+        "  $app = New-Object -ComObject PowerPoint.Application",
+        "  $pres = $app.Presentations.Open($Src, $true, $false, $false)",
+        "  $i = 1",
+        "  foreach ($slide in $pres.Slides) {",
+        "    $f = Join-Path $Out ('slide-{0:d3}.png' -f $i)",
+        "    $slide.Export($f, 'PNG', 960, 540)",
+        "    $i++",
+        "    if ($i -gt 36) { break }",
+        "  }",
+        "} finally {",
+        "  if ($pres -ne $null) { try { $pres.Close() } catch {} }",
+        "  if ($app -ne $null) { try { $app.Quit() } catch {} }",
+        "}",
+      ].join("\r\n");
+      await fs.writeFile(ps1Path, ps1, "utf8");
+      try {
+        await execFileAsync(
+          "powershell",
+          ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1Path, "-Src", absPptx, "-Out", tmpDir],
+          { timeout: 45_000, windowsHide: true }
+        );
+      } catch { /* fall through to soffice fallback */ }
+      slideFiles = await listSlideImages();
+    }
+
+    if (!slideFiles.length) {
+      try {
+        await execFileAsync(
+          "soffice",
+          ["--headless", "--convert-to", "pdf", "--outdir", tmpDir, absPptx],
+          { timeout: 45_000, windowsHide: true }
+        );
+        const pdfName = (await fs.readdir(tmpDir)).find((f) => f.toLowerCase().endsWith(".pdf"));
+        if (pdfName) {
+          await execFileAsync(
+            "pdftoppm",
+            ["-jpeg", "-r", "96", path.join(tmpDir, pdfName), path.join(tmpDir, "slide")],
+            { timeout: 30_000, windowsHide: true }
+          );
+        }
+      } catch { /* LibreOffice/pdftoppm not installed */ }
+      slideFiles = await listSlideImages();
+    }
+
+    if (!slideFiles.length) {
+      return { grids: [], note: "Visual preview skipped (neither PowerPoint COM nor LibreOffice/pdftoppm available)." };
+    }
+
+    await fs.mkdir(previewDir, { recursive: true });
+    const existing = await fs.readdir(previewDir).catch(() => [] as string[]);
+    for (const old of existing) {
+      if (old.startsWith(`${stem}-grid-`) || old.startsWith(`${stem}-slide-`)) {
+        await fs.unlink(path.join(previewDir, old)).catch(() => {});
+      }
+    }
+
+    const stitchPy = path.join(tmpDir, "stitch.py");
+    await fs.writeFile(stitchPy, CONTACT_SHEET_PY, "utf8");
+    let stitched = false;
+    for (const pyBin of ["python", "py", "python3"]) {
+      try {
+        await execFileAsync(pyBin, [stitchPy, tmpDir, previewDir, stem], { timeout: 30_000, windowsHide: true });
+        stitched = true;
+        break;
+      } catch { /* try next python launcher */ }
+    }
+
+    if (stitched) {
+      const outFiles = (await fs.readdir(previewDir))
+        .filter((f) => f.startsWith(`${stem}-grid-`) && f.endsWith(".jpg"))
+        .sort();
+      if (outFiles.length > 0) {
+        return {
+          grids: outFiles.map((f) => `.nexus/previews/${f}`),
+          note: `Rendered ${slideFiles.length} slides into ${outFiles.length} contact-sheet grid(s).`,
+        };
+      }
+    }
+
+    // Fallback when Pillow is missing: copy up to 4 representative slides.
+    const picks = [...new Set([0, 1, Math.floor(slideFiles.length / 2), slideFiles.length - 1])]
+      .filter((i) => i >= 0 && i < slideFiles.length)
+      .slice(0, 4);
+    const copied: string[] = [];
+    for (const idx of picks) {
+      const srcFile = slideFiles[idx];
+      const ext = path.extname(srcFile).toLowerCase() || ".png";
+      const destName = `${stem}-slide-${String(idx + 1).padStart(2, "0")}${ext}`;
+      await fs.copyFile(path.join(tmpDir, srcFile), path.join(previewDir, destName));
+      copied.push(`.nexus/previews/${destName}`);
+    }
+    return {
+      grids: copied,
+      note: `Rendered ${slideFiles.length} slides (sampled ${copied.length} representative slides; Pillow unavailable for grid stitching).`,
+    };
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 /**
@@ -622,11 +908,10 @@ export async function inspectDeliverables(root: string, relativePaths: string[],
  */
 export function createInspectArtifactTool(options: { projectRoot: string; request?: string }) {
   return tool(
-    async ({ file_path }: { file_path: string }) => {
+    async ({ file_path, render_preview }: { file_path: string; render_preview?: boolean }) => {
       const rel = String(file_path || "").replace(/\\/g, "/").replace(/^\/+/, "").trim();
       if (!rel) return "file_path is required.";
       try {
-        const { safePath } = await import("./path-guard.js");
         await safePath(options.projectRoot, rel);
       } catch (error) {
         return `Blocked: ${error instanceof Error ? error.message : String(error)}`;
@@ -637,21 +922,36 @@ export function createInspectArtifactTool(options: { projectRoot: string; reques
         ...(structural.valid ? [] : [`STRUCTURE: ${structural.error || "failed structural validation"}`]),
         ...inspection.problems.map((p) => `CONTENT: ${p}`),
       ];
-      return [
+      const lines = [
         `Artifact: ${rel}`,
         `Structure: ${structural.valid ? `VALID (${structural.size} bytes)` : `INVALID — ${structural.error || "invalid"}`}`,
         `Content: ${inspection.summary}`,
         problems.length > 0
           ? `Status: PROBLEMS DETECTED (fix these before finishing):\n${problems.map((p) => `- ${p}`).join("\n")}`
           : "Status: OK — passed structural and content checks.",
-      ].join("\n");
+      ];
+      if (render_preview && /\.pptx$/i.test(rel) && structural.valid) {
+        try {
+          const preview = await renderPptxPreviewGrids(options.projectRoot, rel);
+          if (preview.grids.length > 0) {
+            lines.push(`Visual preview: ${preview.note}`);
+            lines.push(`Preview grids (inspect ALL slides in ONE view_image call using file_paths): ${JSON.stringify(preview.grids)}`);
+          } else {
+            lines.push(`Visual preview: ${preview.note}`);
+          }
+        } catch (err) {
+          lines.push(`Visual preview: skipped (${err instanceof Error ? err.message : String(err)})`);
+        }
+      }
+      return lines.join("\n");
     },
     {
       name: "inspect_artifact",
       description:
-        "Inspect a generated deliverable or artifact (pptx, docx, xlsx, pdf, tex, svg, html, json, csv, md, png/jpg/webp) for structural integrity, slide/page/sheet completeness, formula errors, placeholders, overflow, or missing content. Use this after building or editing any artifact with scripts or tools, and fix any reported problems before presenting the final result.",
+        "Inspect a generated deliverable or artifact (pptx, docx, xlsx, pdf, tex, svg, html, json, csv, md, png/jpg/webp) for structural integrity, slide bounds/overflow, page/sheet completeness, formula errors, placeholders, or missing content. For .pptx files, pass render_preview=true to export and stitch all slides into compact 4x3 JPEG contact-sheet grids under .nexus/previews/ so you can inspect the entire deck in one view_image call.",
       schema: z.object({
         file_path: z.string().min(1).describe("Workspace-relative path to the generated artifact (e.g. 'deck.pptx', 'report.pdf', 'chart.svg')."),
+        render_preview: z.boolean().optional().describe("For .pptx decks: export slide thumbnails and stitch 4x3 JPEG contact-sheet grids under .nexus/previews/ for one-shot view_image QA."),
       }),
     }
   );

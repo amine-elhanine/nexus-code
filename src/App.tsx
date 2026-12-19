@@ -110,6 +110,7 @@ export function App() {
     mode,
     setMode,
     running,
+    runStartedAt,
     showSessions,
     setShowSessions,
     showContext,
@@ -1368,6 +1369,7 @@ export function App() {
                   setDraft={home.setDraft}
                   submit={(override, toolModeOverride) => void home.submit(override, { providerId: selectedProviderId, model: selectedModel, effort: selectedEffort }, toolModeOverride)}
                   running={home.running}
+                  runStartedAt={home.runStartedAt}
                   onStop={() => void home.stopAgent()}
                   streamingText={home.streamingText}
                   liveEvents={home.liveEvents}
@@ -1426,7 +1428,7 @@ export function App() {
                   <header className="code-workbench-header">
                     <div className="code-workbench-breadcrumb">
                       <FolderOpen size={13} style={{ color: "var(--accent-code)", flexShrink: 0 }} />
-                      <span className="code-breadcrumb-project">{activeProject ? activeProject.name : "code"}</span>
+                      <span className="code-breadcrumb-project">{activeProject ? activeProject.name : "No project"}</span>
                       <span className="code-breadcrumb-sep">/</span>
                       <span className="code-breadcrumb-task" title={activeSession?.title || "Ready for your task"}>
                         {activeSession?.title || "Ready for your task"}
@@ -1499,12 +1501,16 @@ export function App() {
                     <div style={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0, height: "100%", position: "relative" }}>
                       <AgentView
                         hasProject={Boolean(activeProject)}
+                        projectName={activeProject?.name}
+                        gitBranch={gitBranch || undefined}
+                        onOpenProject={openProjectFromDialog}
                         activeFile={activeFile}
                         messages={currentMessages}
                         draft={draft}
                         setDraft={setDraft}
                         submit={(override) => void submit(override)}
                         running={running}
+                        runStartedAt={runStartedAt}
                         onStop={() => void stopAgent()}
                         streamingText={streamingText}
                         liveEvents={liveEvents}

@@ -24,13 +24,15 @@ import {
   RotateCcw,
   ThumbsUp,
   ThumbsDown,
+  Clock,
 } from "lucide-react";
 import { RichMarkdown } from "../common/RichMarkdown.js";
-import { timeLabel } from "../../utils/format.js";
+import { formatElapsedDuration, timeLabel, toTimestampMs } from "../../utils/format.js";
 import { isImageAttachment, formatAttachmentSize } from "../../utils/attachments.js";
 import { PlanCard } from "./PlanCard.js";
 import { SubagentCardView } from "./SubagentCard.js";
 import { ArtifactCard } from "./ArtifactCard.js";
+import { TaskTimerBadge } from "./TaskTimerBadge.js";
 import { ErrorBoundary } from "../common/ErrorBoundary.js";
 import type { ChatAttachment, ChatItem, ArtifactItem, PlanItem, SubagentItem } from "../../types.js";
 
@@ -1163,6 +1165,8 @@ export function ActivityGroupView({
   events,
   running,
   currentText,
+  startedAt,
+  finishedAt,
   onOpenArtifact,
   onOpenImage,
   onOpenAttachment,
@@ -1171,6 +1175,8 @@ export function ActivityGroupView({
   events: ChatItem[];
   running: boolean;
   currentText?: string;
+  startedAt?: number | string | null;
+  finishedAt?: number | string | null;
   onOpenArtifact?: (artifact: ArtifactItem) => void;
   onOpenImage?: (src: string) => void;
   onOpenAttachment?: (attachment: ChatAttachment) => void;
@@ -1215,18 +1221,15 @@ export function ActivityGroupView({
   };
 
   const activeStep = steps.find((s) => s.status === "running") || steps[steps.length - 1];
+  const effectiveStart = startedAt ?? steps[0]?.timestamp ?? events[0]?.createdAt ?? null;
 
   const workedLabel = useMemo(() => {
-    if (running || !steps.length) return null;
-    const start = Date.parse(steps[0].timestamp);
-    const end = Date.parse(steps[steps.length - 1].timestamp);
-    if (!Number.isFinite(start) || !Number.isFinite(end)) return "Worked for a moment";
-    const totalSeconds = Math.max(1, Math.round((end - start) / 1000));
-    if (totalSeconds < 60) return `Worked for ${totalSeconds}s`;
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    return seconds > 0 ? `Worked for ${minutes}m ${seconds}s` : `Worked for ${minutes}m`;
-  }, [running, steps]);
+    if (running || (!steps.length && startedAt == null)) return null;
+    const start = toTimestampMs(startedAt) ?? (steps[0] ? Date.parse(steps[0].timestamp) : NaN);
+    const end = toTimestampMs(finishedAt) ?? (steps.length ? Date.parse(steps[steps.length - 1].timestamp) : NaN);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return "Worked for a moment";
+    return `Worked for ${formatElapsedDuration(Math.max(1000, end - start))}`;
+  }, [running, steps, startedAt, finishedAt]);
 
   // Never render a "Completed 0 agent steps" ghost row when a block had only
   // context/plan/transient-plumbing events and zero real agent steps.
@@ -1294,6 +1297,10 @@ export function ActivityGroupView({
           <span className={running ? "running-label" : ""}>{headerTitle}</span>
         </span>
 
+        {running && (
+          <TaskTimerBadge startedAt={effectiveStart} running={true} variant="inline" />
+        )}
+
         {(steps.length > 0 || isWritingResponse) && (
           <span className={`activity-group-chevron ${isGroupExpanded ? "open" : ""}`}>
             <ChevronRight size={12} />
@@ -1351,6 +1358,7 @@ function ChatItemViewInner({
   index,
   sessionId,
   artifacts,
+  turnDurationMs,
   onOpenArtifact,
   onOpenImage,
   onOpenAttachment,
@@ -1366,6 +1374,7 @@ function ChatItemViewInner({
   index?: number;
   sessionId?: string;
   artifacts?: ArtifactItem[];
+  turnDurationMs?: number | null;
   onOpenArtifact?: (artifact: ArtifactItem) => void;
   onOpenImage?: (src: string) => void;
   onOpenAttachment?: (attachment: ChatAttachment) => void;
@@ -1726,6 +1735,12 @@ function ChatItemViewInner({
           >
             <ThumbsDown size={12} />
           </button>
+          {typeof turnDurationMs === "number" && Number.isFinite(turnDurationMs) && turnDurationMs >= 0 && (
+            <span className="msg-duration-badge" title="Total task duration">
+              <Clock size={11} />
+              <span>{formatElapsedDuration(Math.max(1000, turnDurationMs))}</span>
+            </span>
+          )}
         </div>
       )}
     </div>

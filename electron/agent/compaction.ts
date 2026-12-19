@@ -63,6 +63,28 @@ function replacedToolMessage(original: any, content: string): ChatMessage {
   return toolMsg(original.toolCallId ?? original.tool_call_id ?? "", content, original.name);
 }
 
+const VISUAL_INSPECTION_PREFIX = "[Loaded image(s) for visual inspection:";
+
+function isVisualInspectionMessage(message: any): boolean {
+  if (kindOf(message) !== "user" || !Array.isArray(message?.content)) return false;
+  return message.content.some(
+    (part: any) => part?.type === "text" && typeof part.text === "string" && part.text.startsWith(VISUAL_INSPECTION_PREFIX)
+  );
+}
+
+function visualInspectionPayloadChars(message: any): number {
+  if (!Array.isArray(message?.content)) return 0;
+  let total = 0;
+  for (const part of message.content) {
+    if (typeof part === "string") total += part.length;
+    else if (typeof part?.text === "string") total += part.text.length;
+    else if (typeof part?.url === "string") total += part.url.length;
+    else if (typeof part?.image_url?.url === "string") total += part.image_url.url.length;
+    else total += 256;
+  }
+  return total;
+}
+
 /**
  * Index where the last `keepUserTurns` user turns begin. Everything earlier
  * is fair game for microcompaction. Returns messages.length when there are
@@ -73,7 +95,7 @@ function microcompactBoundary(messages: any[], keepUserTurns: number): number {
   const assistantStarts: number[] = [];
   for (let i = 0; i < messages.length; i++) {
     const kind = kindOf(messages[i]);
-    if (kind === "user") userStarts.push(i);
+    if (kind === "user" && !isVisualInspectionMessage(messages[i])) userStarts.push(i);
     else if (kind === "assistant") assistantStarts.push(i);
   }
   // Boundary = start of the keep window: tool results at or after it stay
@@ -105,9 +127,29 @@ export function microcompactToolResults(messages: any[], opts: { keepUserTurns?:
   const maxResultChars = opts.maxResultChars ?? 0; // 0 = clear unconditionally beyond the boundary
   const list = (messages || []).filter(Boolean);
   const boundary = microcompactBoundary(list, keepUserTurns);
+  let lastAssistantIdx = -1;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (kindOf(list[i]) === "assistant") {
+      lastAssistantIdx = i;
+      break;
+    }
+  }
   let cleared = 0;
   let charsFreed = 0;
   const out = list.map((message, index) => {
+    if (index < lastAssistantIdx && isVisualInspectionMessage(message)) {
+      const hasImages = Array.isArray(message.content) && message.content.some((p: any) => p?.type === "image" || p?.type === "image_url");
+      if (hasImages) {
+        const textPart = message.content.find((p: any) => p?.type === "text" && typeof p.text === "string");
+        const pathsMatch = String(textPart?.text || "").match(/^\[Loaded image\(s\) for visual inspection:\s*([^\]]+)\]/);
+        const paths = pathsMatch?.[1]?.trim() || "images";
+        const stub = `[Visual inspection completed — image payload cleared to keep turns fast: ${paths}]`;
+        const beforeChars = visualInspectionPayloadChars(message);
+        cleared++;
+        charsFreed += Math.max(0, beforeChars - stub.length);
+        return { ...message, content: stub };
+      }
+    }
     if (index >= boundary || kindOf(message) !== "tool") return message;
     const text = textOf(message);
     if (!text || text.length <= previewChars + 80) return message; // already small — keep
