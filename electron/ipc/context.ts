@@ -22,6 +22,8 @@ export interface MainIpcContext {
   settings: { get(): AgentSettings; set(next: AgentSettings): void };
   /** Live run/generation ids across Code, Home and Notebook runs. */
   activeRunSessions: Set<string>;
+  /** Start timestamp (ms) per active agent/home run, used to rehydrate the UI after a renderer reload. */
+  activeRunStartedAt: Map<string, number>;
   /** Blocking ask_user bridge — provided by the user-question routes. */
   askUserBlocking(
     sessionId: string,

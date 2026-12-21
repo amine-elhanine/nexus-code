@@ -54,6 +54,7 @@ export const ProviderCreateSchema = z.looseObject({
   label: NonEmptyString,
   apiKey: z.string().max(4_096),
   baseUrl: z.string().max(2_048).optional(),
+  models: z.array(NonEmptyString).max(500).optional(),
 });
 
 export const ProviderUpdateMetaSchema = z.looseObject({
@@ -67,7 +68,7 @@ export const ProviderSetEnabledSchema = z.tuple([IdString, z.boolean()]);
 
 export const ProviderModelsAddSchema = z.tuple([
   IdString,
-  z.array(NonEmptyString).min(1).max(200),
+  z.array(NonEmptyString).min(1).max(2_000),
   z.record(z.string(), z.array(NonEmptyString)).optional(),
   z.boolean().optional(),
 ]);
@@ -300,6 +301,7 @@ export const AppSettingsSaveSchema = z.object({
   notebookVisionProviderId: IdString.optional(),
   notebookVisionModel: NonEmptyString.optional(),
   theme: z.string().max(40).optional(),
+  runInBackground: z.boolean().optional(),
 }).strict();
 
 export const SandboxConfigSaveSchema = z.object({
@@ -432,3 +434,63 @@ export const SelfImproveSkillPromoteSchema = z.object({
 
 export const VisualRegisterSchema = z.string().min(1).max(512_000);
 export const VisualUnregisterSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+
+// ------------------------------------------------------------ scheduled jobs
+
+const ScheduledJobModeSchema = z.enum(["plan", "ask", "auto", "full"]);
+
+export const ScheduledJobCreateSchema = z.looseObject({
+  name: z.string().trim().min(1).max(120),
+  prompt: z.string().trim().min(1).max(20_000),
+  cron: z.string().trim().min(1).max(120),
+  enabled: z.boolean().optional(),
+  mode: ScheduledJobModeSchema.optional(),
+  projectId: OptionalId,
+  projectRoot: z.string().max(2_048).optional(),
+  providerId: OptionalId,
+  model: OptionalModel,
+});
+
+export const ScheduledJobUpdateSchema = z.tuple([
+  IdString,
+  z.looseObject({
+    name: z.string().trim().min(1).max(120).optional(),
+    prompt: z.string().trim().min(1).max(20_000).optional(),
+    cron: z.string().trim().min(1).max(120).optional(),
+    enabled: z.boolean().optional(),
+    mode: ScheduledJobModeSchema.optional(),
+    projectId: OptionalId,
+    projectRoot: z.string().max(2_048).optional(),
+    providerId: OptionalId,
+    model: OptionalModel,
+  }),
+]);
+
+export const ScheduledJobIdSchema = z.tuple([IdString]);
+export const CronDescribeSchema = z.tuple([z.string().max(120)]);
+export const BackgroundModeSchema = z.boolean();
+
+// ---------------------------------------------------------- gateway channels
+
+export const ChannelSaveSchema = z.looseObject({
+  id: IdString.optional(),
+  kind: z.enum(["telegram"]),
+  name: z.string().trim().min(1).max(80),
+  enabled: z.boolean().optional(),
+  token: z.string().max(512).optional(),
+  allowedChatIds: z.array(z.string().trim().min(1).max(128)).max(200).optional(),
+  agentMode: z.enum(["home", "code"]).optional(),
+  sessionId: OptionalId,
+  projectId: OptionalId,
+  projectRoot: z.string().max(2_048).optional(),
+  mode: z.enum(["plan", "ask", "auto", "full"]).optional(),
+  providerId: OptionalId,
+  model: OptionalModel,
+});
+
+export const ChannelIdSchema = z.tuple([IdString]);
+
+export const ChannelTestSchema = z.looseObject({
+  id: OptionalId,
+  token: z.string().max(512).optional(),
+});

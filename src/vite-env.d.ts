@@ -23,6 +23,13 @@ type McpServerConfig = { id: string; name: string; enabled: boolean; transport: 
 type McpTestResult = { ok: boolean; tools: string[]; error?: string };
 type SkillInfo = { name: string; description: string; path: string; source: "global" | "project" | "system"; modes: string[] };
 type TrajectoryStep = { step_index: number; timestamp: string; source: string; type: string; content: string; thinking?: string; tool_calls?: Array<{ name: string; args: any }>; usage?: AgentUsage };
+type ScheduledJobRun = { id: string; trigger: "schedule" | "manual"; startedAt: string; finishedAt: string; durationMs: number; status: "success" | "failed" | "cancelled"; sessionId?: string; verification?: string; responsePreview?: string; error?: string };
+type ScheduledJobRecord = { id: string; name: string; prompt: string; cron: string; enabled: boolean; target?: "home" | "code"; mode: "plan" | "ask" | "auto" | "full"; projectId?: string; projectRoot?: string; providerId?: string; model?: string; createdAt: string; updatedAt: string; nextRunAt?: string; lastRunAt?: string; lastStatus?: "success" | "failed" | "cancelled" | "running"; lastError?: string; lastSessionId?: string; runCount: number; runs: ScheduledJobRun[] };
+type ScheduledJobInput = { name: string; prompt: string; cron: string; enabled?: boolean; target?: "home" | "code"; mode?: "plan" | "ask" | "auto" | "full"; projectId?: string; projectRoot?: string; providerId?: string; model?: string };
+type ChannelConfigView = { id: string; kind: "telegram"; name: string; enabled: boolean; token: string; hasToken: boolean; allowedChatIds: string[]; agentMode?: "home" | "code"; sessionId?: string; projectId?: string; projectRoot?: string; mode: "plan" | "ask" | "auto" | "full"; providerId?: string; model?: string; createdAt: string; updatedAt: string };
+type ChannelInput = { id?: string; kind: "telegram"; name: string; enabled?: boolean; token?: string; allowedChatIds?: string[]; agentMode?: "home" | "code"; sessionId?: string; projectId?: string; projectRoot?: string; mode?: "plan" | "ask" | "auto" | "full"; providerId?: string; model?: string };
+type GatewayChannelStatusView = { id: string; kind: string; name: string; enabled: boolean; running: boolean; botUsername?: string; error?: string; allowedChats: number };
+type GatewayStatusView = { channels: GatewayChannelStatusView[]; activeRuns: number };
 
 type UpdaterState =
   | { status: "idle" }
@@ -113,7 +120,7 @@ export interface NexusApi {
   callPluginTool: (input: { pluginId: string; tool: string; args?: Record<string, unknown>; mode: string }) => Promise<{ ok: boolean; result?: unknown; error?: string; code?: string }>;
   getSettings: () => Promise<Record<string, unknown>>;
   saveSettings: (settings: unknown) => Promise<unknown>;
-  getAppSettings: () => Promise<{ browserHeadless?: boolean; editPolicy?: "auto" | "ask"; homeLayoutVisuals?: "auto" | "rich" | "simple"; supervisorEnabled?: boolean; supervisorProviderId?: string; supervisorModel?: string; supervisorEffort?: string; supervisorTrigger?: "adaptive" | "always"; notebookRerankEnabled?: boolean; notebookRerankProviderId?: string; notebookRerankModel?: string; notebookVisionEnabled?: boolean; notebookVisionProviderId?: string; notebookVisionModel?: string; theme?: string; commandSandbox?: string }>;
+  getAppSettings: () => Promise<{ browserHeadless?: boolean; editPolicy?: "auto" | "ask"; homeLayoutVisuals?: "auto" | "rich" | "simple"; supervisorEnabled?: boolean; supervisorProviderId?: string; supervisorModel?: string; supervisorEffort?: string; supervisorTrigger?: "adaptive" | "always"; notebookRerankEnabled?: boolean; notebookRerankProviderId?: string; notebookRerankModel?: string; notebookVisionEnabled?: boolean; notebookVisionProviderId?: string; notebookVisionModel?: string; theme?: string; commandSandbox?: string; runInBackground?: boolean }>;
   getSearchConfig?: () => Promise<{ backend?: string; searxngBaseUrl?: string; hasTavilyKey?: boolean; hasBraveKey?: boolean; hasExaKey?: boolean }>;
   saveSearchConfig?: (input: { backend?: string; tavilyKey?: string | null; braveKey?: string | null; exaKey?: string | null; searxngBaseUrl?: string | null }) => Promise<unknown>;
   saveAppSettings: (settings: unknown) => Promise<unknown>;
@@ -147,6 +154,8 @@ export interface NexusApi {
   getGit: () => Promise<{ isRepository: boolean; branch: string; status: string[]; aheadBehind: string }>;
   runCommand: (command: string) => Promise<string>;
   resolveCommandApproval: (id: string, decision: "once" | "session" | "deny") => Promise<boolean>;
+  getPendingApprovals?: () => Promise<Array<{ id: string; runId?: string; command: string; cwd: string; reason: string; approvalKey?: string; createdAt: string }>>;
+  getPendingUserQuestions?: () => Promise<Array<{ id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> }>>;
   onCommandApprovalRequest: (listener: (request: { id: string; runId?: string; command: string; cwd: string; reason: string; approvalKey?: string; createdAt: string }) => void) => () => void;
 
   // Worktrees
@@ -296,8 +305,31 @@ export interface NexusApi {
   registerVisualDocument?: (html: string) => Promise<{ id: string; url: string }>;
   unregisterVisualDocument?: (id: string) => Promise<boolean>;
 
+  // Scheduled (cron) tasks
+  listScheduledJobs: () => Promise<ScheduledJobRecord[]>;
+  createScheduledJob: (input: ScheduledJobInput) => Promise<ScheduledJobRecord>;
+  updateScheduledJob: (id: string, patch: Partial<ScheduledJobInput>) => Promise<ScheduledJobRecord>;
+  deleteScheduledJob: (id: string) => Promise<boolean>;
+  runScheduledJobNow: (id: string) => Promise<{ queued: boolean; runId: string }>;
+  cancelScheduledJob: (id: string) => Promise<boolean>;
+  describeCron: (cron: string) => Promise<{ valid: boolean; error?: string; description?: string; nextRunAt?: string | null }>;
+  getBackgroundMode: () => Promise<boolean>;
+  setBackgroundMode: (enabled: boolean) => Promise<boolean>;
+  onScheduledJobsChanged: (listener: (jobs: ScheduledJobRecord[]) => void) => () => void;
+  onSchedulerRunFinished: (listener: (payload: { jobId: string; run: ScheduledJobRun }) => void) => () => void;
+
+  // Omnichannel gateway channels
+  listChannels: () => Promise<ChannelConfigView[]>;
+  saveChannel: (input: ChannelInput) => Promise<ChannelConfigView>;
+  deleteChannel: (id: string) => Promise<boolean>;
+  testChannel: (input: { id?: string; token?: string }) => Promise<{ ok: boolean; username?: string; error?: string }>;
+  getGatewayStatus: () => Promise<GatewayStatusView>;
+  onGatewayStatus: (listener: (status: GatewayStatusView) => void) => () => void;
+  onGatewayRunFinished: (listener: (info: { channelId: string; channelName: string; chatId: string; result?: any; error?: string; cancelled?: boolean }) => void) => () => void;
+
   runAgent: (payload: { request: string; images?: string[]; attachments?: ChatAttachment[]; providerId?: string; model?: string; effort?: string; contextWindow?: number; maxOutput?: number; mode?: string; sessionId?: string; projectId?: string; useWorktree?: boolean }) => Promise<string>;
   cancelAgent: (sessionId?: string) => Promise<boolean>;
+  getActiveAgentRuns?: () => Promise<Array<{ sessionId: string; startedAt: number }>>;
   resolveUserQuestion: (id: string, answers?: Record<string, string> | null, cancelled?: boolean) => Promise<boolean>;
   onUserQuestionRequest: (listener: (request: { id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> }) => void) => () => void;
   onAgentEvent: (listener: (event: AgentEvent) => void) => () => void;

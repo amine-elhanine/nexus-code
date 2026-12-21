@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Eye, EyeOff, KeyRound, FolderOpen, ChevronRight, Globe, Puzzle, Server, Terminal, Download, RefreshCw, Loader2, Check, BookOpen, Plus, Settings2, Trash2, X, Palette, FileText, Shield, ShieldCheck, Search, Sparkles, SlidersHorizontal, Store, Keyboard, HardDrive, Activity } from "lucide-react";
-import { Modal } from "../components/common/Modal.js";
+import { Eye, EyeOff, KeyRound, FolderOpen, ChevronLeft, ChevronRight, Globe, Puzzle, Server, Terminal, Download, RefreshCw, Loader2, Check, BookOpen, Plus, Settings2, Trash2, X, Palette, FileText, Shield, ShieldCheck, Search, Sparkles, SlidersHorizontal, Store, Keyboard, HardDrive, Activity } from "lucide-react";
 import { Toggle } from "../components/common/Toggle.js";
 import { ProviderManager } from "../components/settings/ProviderManager.js";
 import { McpManager } from "../components/settings/McpManager.js";
@@ -64,6 +63,17 @@ function normalizeSection(sec?: string): SettingsSection {
 }
 
   const api = window.nexus;
+  // Full-page settings: Escape returns to the app unless a nested dialog
+  // (ConfirmModal, plugin modal, …) is open above this page.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (document.querySelector(".modal-layer")) return;
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
   const [section, setSection] = useState<SettingsSection>(() => normalizeSection(initialSection));
   useEffect(() => {
     if (initialSection) setSection(normalizeSection(initialSection));
@@ -674,12 +684,25 @@ function normalizeSection(sec?: string): SettingsSection {
   };
 
   return (
-    <Modal
-      title="Settings"
-      subtitle="Unified preferences for Home, Code, and Notebook workspaces."
-      onClose={onClose}
-      className="settings-modal-card"
-    >
+    <div className="settings-page" role="dialog" aria-modal="true" aria-label="Settings">
+      <div className="modal-card settings-modal-card settings-page-card">
+        <div className="modal-card-head settings-page-head">
+          <div className="settings-page-head-left">
+            <button type="button" className="settings-page-back" onClick={onClose} title="Back to app (Esc)">
+              <ChevronLeft size={16} />
+            </button>
+            <div>
+              <span className="view-kicker">NEXUS</span>
+              <h2>Settings</h2>
+              <p>Unified preferences for Home, Code, and Notebook workspaces.</p>
+            </div>
+          </div>
+          <div className="settings-page-head-actions">
+            <button type="button" className="icon-plain" onClick={onClose} title="Close settings (Esc)">
+              <X size={16} />
+            </button>
+          </div>
+        </div>
       <div className="settings-layout">
         <aside className="settings-side">
           <div className="settings-side-search">
@@ -1826,6 +1849,7 @@ function normalizeSection(sec?: string): SettingsSection {
           )}
         </section>
       </div>
-    </Modal>
+      </div>
+    </div>
   );
 }

@@ -30,16 +30,23 @@ export type ProviderDefinition = {
   packageName: string;
   envKey: string;
   defaultBaseUrl?: string;
+  /** Seed models offered when a connection is created — users can add/remove any. */
   models: string[];
   modelEfforts?: Record<string, string[]>;
 };
 
+// Preconfigured provider catalog. Every entry except `custom` (and resource-
+// specific `azure`) carries a defaultBaseUrl so "select provider → paste key →
+// connect" works without typing an endpoint. `models` are curated defaults;
+// each connection stays fully editable (add/rename/remove any model) and can
+// pull the full catalog from the endpoint via GET /models.
 export const PROVIDERS: ProviderDefinition[] = [
   {
     id: "openai",
     label: "OpenAI",
     packageName: "builtin",
     envKey: "OPENAI_API_KEY",
+    defaultBaseUrl: "https://api.openai.com/v1",
     models: ["gpt-5.5", "gpt-5.5-mini", "gpt-4.1", "gpt-4.1-mini", "o3", "o4-mini"],
     modelEfforts: {
       "gpt-5.5": ["none", "low", "medium", "high"],
@@ -50,9 +57,10 @@ export const PROVIDERS: ProviderDefinition[] = [
   },
   {
     id: "anthropic",
-    label: "Anthropic",
+    label: "Claude (Anthropic)",
     packageName: "builtin",
     envKey: "ANTHROPIC_API_KEY",
+    defaultBaseUrl: "https://api.anthropic.com",
     models: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
     modelEfforts: {
       "claude-opus-4-6": ["low", "medium", "high", "max"],
@@ -64,6 +72,7 @@ export const PROVIDERS: ProviderDefinition[] = [
     label: "Google Gemini",
     packageName: "builtin",
     envKey: "GOOGLE_API_KEY",
+    defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
     models: ["gemini-3.7-pro", "gemini-3.7-flash", "gemini-2.5-flash"],
     modelEfforts: {
       "gemini-3.7-pro": ["none", "low", "medium", "high"],
@@ -71,14 +80,12 @@ export const PROVIDERS: ProviderDefinition[] = [
       "gemini-2.5-flash": ["none", "low", "medium", "high"],
     },
   },
-  { id: "mistral", label: "Mistral", packageName: "builtin", envKey: "MISTRAL_API_KEY", models: ["mistral-large-latest", "codestral-latest", "mistral-small-latest"] },
-  { id: "groq", label: "Groq", packageName: "builtin", envKey: "GROQ_API_KEY", models: ["openai/gpt-oss-120b", "llama-4-scout-17b-16e-instruct", "qwen/qwen3-32b"] },
-  { id: "xai", label: "xAI", packageName: "builtin", envKey: "XAI_API_KEY", models: ["grok-4", "grok-4-fast", "grok-3-mini"] },
   {
     id: "openrouter",
     label: "OpenRouter",
     packageName: "builtin",
     envKey: "OPENROUTER_API_KEY",
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
     models: ["anthropic/claude-sonnet-4.6", "openai/gpt-5.5", "google/gemini-3.7-pro"],
     modelEfforts: {
       "openai/gpt-5.5": ["none", "low", "medium", "high"],
@@ -86,17 +93,92 @@ export const PROVIDERS: ProviderDefinition[] = [
       "anthropic/claude-sonnet-4.6": ["low", "medium", "high", "max"],
     },
   },
-  { id: "ollama", label: "Ollama", packageName: "builtin", envKey: "OLLAMA_BASE_URL", defaultBaseUrl: "http://127.0.0.1:11434", models: ["qwen3-coder", "devstral", "llama3.3"] },
+  {
+    // Aggregator gateway: model IDs vary by account/catalog, so no seed models —
+    // the connection page's "Fetch models from endpoint" fills the list.
+    id: "tokenrouter",
+    label: "TokenRouter",
+    packageName: "builtin",
+    envKey: "TOKENROUTER_API_KEY",
+    defaultBaseUrl: "https://api.tokenrouter.com/v1",
+    models: [],
+  },
   {
     id: "deepseek",
     label: "DeepSeek",
     packageName: "builtin",
     envKey: "DEEPSEEK_API_KEY",
-    models: ["deepseek-chat", "deepseek-reasoner"],
+    defaultBaseUrl: "https://api.deepseek.com/v1",
+    models: ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-pro", "deepseek-v4-flash"],
     modelEfforts: {
       "deepseek-reasoner": ["low", "medium", "high"],
+      "deepseek-v4-pro": ["low", "medium", "high"],
     },
   },
+  {
+    id: "zai",
+    label: "Z.AI (GLM)",
+    packageName: "builtin",
+    envKey: "ZAI_API_KEY",
+    defaultBaseUrl: "https://api.z.ai/api/paas/v4",
+    models: ["glm-5.4", "glm-5.3", "glm-5.2", "glm-4.7-flash"],
+  },
+  {
+    id: "moonshot",
+    label: "Moonshot (Kimi)",
+    packageName: "builtin",
+    envKey: "MOONSHOT_API_KEY",
+    defaultBaseUrl: "https://api.moonshot.ai/v1",
+    models: ["kimi-k3", "kimi-k2.6", "kimi-k2.5"],
+  },
+  {
+    id: "nvidia",
+    label: "NVIDIA NIM",
+    packageName: "builtin",
+    envKey: "NVIDIA_API_KEY",
+    defaultBaseUrl: "https://integrate.api.nvidia.com/v1",
+    models: [
+      "nvidia/nemotron-3-ultra-550b-a55b",
+      "nvidia/nemotron-3.5-super-vl",
+      "deepseek-ai/deepseek-v4-pro",
+      "qwen/qwen3-next-80b-a3b-instruct",
+      "openai/gpt-oss-120b",
+    ],
+  },
+  {
+    id: "mimo",
+    label: "Xiaomi MiMo",
+    packageName: "builtin",
+    envKey: "MIMO_API_KEY",
+    defaultBaseUrl: "https://api.xiaomimimo.com/v1",
+    models: ["mimo-v2-pro", "mimo-v2-flash"],
+  },
+  {
+    id: "minimax",
+    label: "MiniMax",
+    packageName: "builtin",
+    envKey: "MINIMAX_API_KEY",
+    defaultBaseUrl: "https://api.minimax.io/v1",
+    models: ["MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash", "MiniMax-M3", "DeepSeek-Flash"],
+  },
+  {
+    id: "qwen",
+    label: "Qwen (DashScope)",
+    packageName: "builtin",
+    envKey: "DASHSCOPE_API_KEY",
+    defaultBaseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+    models: ["qwen4-max", "qwen3.7-plus", "qwen3.8-flash"],
+  },
+  {
+    id: "mistral",
+    label: "Mistral",
+    packageName: "builtin",
+    envKey: "MISTRAL_API_KEY",
+    defaultBaseUrl: "https://api.mistral.ai/v1",
+    models: ["mistral-large-latest", "codestral-latest", "mistral-small-latest"],
+  },
+  { id: "groq", label: "Groq", packageName: "builtin", envKey: "GROQ_API_KEY", defaultBaseUrl: "https://api.groq.com/openai/v1", models: ["openai/gpt-oss-120b", "llama-4-scout-17b-16e-instruct", "qwen/qwen3-32b"] },
+  { id: "xai", label: "xAI", packageName: "builtin", envKey: "XAI_API_KEY", defaultBaseUrl: "https://api.x.ai/v1", models: ["grok-4", "grok-4-fast", "grok-3-mini"] },
   {
     id: "opencode-zen",
     label: "OpenCode Zen",
@@ -111,8 +193,10 @@ export const PROVIDERS: ProviderDefinition[] = [
       "claude-sonnet-4-6": ["low", "medium", "high", "max"],
     },
   },
-  { id: "together", label: "Together AI", packageName: "builtin", envKey: "TOGETHER_AI_API_KEY", models: ["Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8"] },
-  { id: "fireworks", label: "Fireworks", packageName: "builtin", envKey: "FIREWORKS_API_KEY", models: ["accounts/fireworks/models/glm-5p2", "accounts/fireworks/models/qwen3-coder"] },
+  { id: "together", label: "Together AI", packageName: "builtin", envKey: "TOGETHER_AI_API_KEY", defaultBaseUrl: "https://api.together.xyz/v1", models: ["Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8"] },
+  { id: "fireworks", label: "Fireworks", packageName: "builtin", envKey: "FIREWORKS_API_KEY", defaultBaseUrl: "https://api.fireworks.ai/inference/v1", models: ["accounts/fireworks/models/glm-5p2", "accounts/fireworks/models/qwen3-coder"] },
+  { id: "cerebras", label: "Cerebras", packageName: "builtin", envKey: "CEREBRAS_API_KEY", defaultBaseUrl: "https://api.cerebras.ai/v1", models: ["gpt-oss-120b", "qwen-3-32b", "llama-3.3-70b"] },
+  { id: "ollama", label: "Ollama", packageName: "builtin", envKey: "OLLAMA_BASE_URL", defaultBaseUrl: "http://127.0.0.1:11434", models: ["qwen3-coder", "devstral", "llama3.3"] },
   {
     id: "azure",
     label: "Azure OpenAI",
@@ -124,9 +208,30 @@ export const PROVIDERS: ProviderDefinition[] = [
       "o3": ["low", "medium", "high"],
     },
   },
-  { id: "bedrock", label: "AWS Bedrock", packageName: "builtin", envKey: "AWS_ACCESS_KEY_ID", models: ["anthropic.claude-sonnet-4-6", "amazon.nova-pro-v1:0"] },
   { id: "custom", label: "Custom (OpenAI-compatible)", packageName: "builtin", envKey: "CUSTOM_API_KEY", models: [] },
 ];
+
+/** Default models + seeded metadata a new connection receives from its catalog entry. */
+export function getProviderSeed(def: ProviderDefinition): {
+  models: string[];
+  modelEfforts: Record<string, string[]>;
+  modelContextWindows: Record<string, number>;
+  modelMaxOutputs: Record<string, number>;
+} {
+  const models = Array.from(new Set((def.models || []).map((m) => m.trim()).filter(Boolean)));
+  const modelEfforts: Record<string, string[]> = {};
+  const modelContextWindows: Record<string, number> = {};
+  const modelMaxOutputs: Record<string, number> = {};
+  for (const model of models) {
+    const efforts = def.modelEfforts?.[model];
+    if (efforts?.length) modelEfforts[model] = [...efforts];
+    const ctx = resolveModelContextWindow(def.id, model, undefined, def);
+    if (ctx) modelContextWindows[model] = ctx;
+    const maxOut = resolveModelMaxOutput(def.id, model, undefined, def);
+    if (maxOut) modelMaxOutputs[model] = maxOut;
+  }
+  return { models, modelEfforts, modelContextWindows, modelMaxOutputs };
+}
 
 export function getProviderDefinition(providerId: string) { return PROVIDERS.find((provider) => provider.id === providerId) ?? PROVIDERS[0]; }
 
@@ -203,6 +308,13 @@ export function resolveModelEfforts(
   if (basename.includes("reasoner") || basename.includes("-r1")) return ["low", "medium", "high"];
   if (basename.includes("thinking")) return ["none", "low", "medium", "high"];
   if (/claude-(3[-.]7|opus-4|sonnet-4)/.test(basename)) return ["low", "medium", "high", "max"];
+  // Reasoning-capable families served behind OpenAI-compatible endpoints
+  // (GLM 4.5+, Kimi K2/K3, MiniMax M2+, Qwen 3.5+/4, DeepSeek V4, Nemotron,
+  // MiMo v2) all accept the standard effort ladder when the catalog/endpoint
+  // does not publish an explicit list.
+  if (/^(?:glm-(?:4\.[567]|5(?:[.-]|$))|kimi-k[23](?:[.-]|$)|minimax-m[234](?:[.-]|$)|qwen(?:3\.[5-9]|4)(?:[.-]|$)|deepseek-v4(?:[.-]|$)|nemotron(?:[.-]|$)|mimo-v2(?:\.[0-9]+)?(?:[.-]|$))/.test(basename)) {
+    return ["none", "low", "medium", "high"];
+  }
 
   return [];
 }
@@ -259,16 +371,9 @@ export async function fetchRemoteModels(baseUrl: string, apiKey?: string): Promi
         const id = typeof entry === "string" ? entry : entry?.id ?? entry?.name;
         if (typeof id === "string" && Boolean(id)) {
           models.push(id);
-          const rawEfforts = Array.isArray(entry?.reasoning?.supported_efforts)
-            ? entry.reasoning.supported_efforts
-            : Array.isArray(entry?.supported_efforts)
-            ? entry.supported_efforts
-            : Array.isArray(entry?.reasoning_efforts)
-            ? entry.reasoning_efforts
-            : undefined;
-
-          if (rawEfforts && rawEfforts.length) {
-            modelEfforts[id] = rawEfforts.filter((e: unknown): e is string => typeof e === "string");
+          const derivedEfforts = deriveEffortsFromEntry(entry);
+          if (derivedEfforts.length) {
+            modelEfforts[id] = derivedEfforts;
           }
           if (entry?.reasoning?.default_effort && typeof entry.reasoning.default_effort === "string") {
             defaultEfforts[id] = entry.reasoning.default_effort;
@@ -299,8 +404,210 @@ export type PublicCatalogModel = {
   context_length?: number;
   top_provider?: { context_length?: number; max_completion_tokens?: number; is_moderated?: boolean };
   architecture?: { modality?: string; tokenizer?: string; instruct_type?: string };
-  reasoning?: { supported_efforts?: string[]; default_effort?: string };
+  reasoning?: {
+    supported_efforts?: string[];
+    default_effort?: string;
+    mandatory?: boolean;
+    default_enabled?: boolean;
+  };
+  supported_parameters?: string[];
 };
+
+/** Strips routing/local variant suffixes that do not change the underlying model. */
+export function stripModelVariant(id: string): string {
+  return id
+    .trim()
+    .toLowerCase()
+    .replace(/:(?:free|batch|tee|online|nitro|extended|thinking|beta|alpha)$/i, "")
+    .replace(/-(?:free|cloud)$/i, "");
+}
+
+/**
+ * Derives the reasoning-effort ladder from a model catalog / /models entry.
+ * Prefers an explicit `reasoning.supported_efforts` list; when a model only
+ * advertises reasoning capability (reasoning object or reasoning-related
+ * supported_parameters) without a ladder, exposes the standard effort ladder
+ * (minus "none" when reasoning is mandatory).
+ */
+export function deriveEffortsFromEntry(entry: any): string[] {
+  if (!entry || typeof entry !== "object") return [];
+  const rawEfforts = Array.isArray(entry?.reasoning?.supported_efforts)
+    ? entry.reasoning.supported_efforts
+    : Array.isArray(entry?.supported_efforts)
+    ? entry.supported_efforts
+    : Array.isArray(entry?.reasoning_efforts)
+    ? entry.reasoning_efforts
+    : undefined;
+  if (rawEfforts) {
+    const filtered = rawEfforts.filter((e: unknown): e is string => typeof e === "string" && e.trim().length > 0);
+    if (filtered.length) return filtered;
+  }
+  const params: unknown[] = Array.isArray(entry?.supported_parameters) ? entry.supported_parameters : [];
+  const hasParam = (name: string) => params.some((p) => typeof p === "string" && p.toLowerCase() === name);
+  const reasoning = entry?.reasoning && typeof entry.reasoning === "object" ? (entry.reasoning as Record<string, unknown>) : undefined;
+  const capable = Boolean(reasoning) || hasParam("reasoning") || hasParam("reasoning_effort") || hasParam("include_reasoning");
+  if (!capable) return [];
+  const ladder = ["low", "medium", "high"];
+  return reasoning?.mandatory === true ? ladder : ["none", ...ladder];
+}
+
+/** Case-/variant-insensitive lookup into a model-name keyed metadata map. */
+export function lookupModelRecord<T>(record: Record<string, T> | undefined, modelName: string): T | undefined {
+  if (!record || !modelName) return undefined;
+  const normalized = modelName.trim().toLowerCase();
+  const stripped = stripModelVariant(normalized);
+  const base = normalized.split("/").pop() || normalized;
+  const strippedBase = stripped.split("/").pop() || stripped;
+  const queries = new Set([normalized, stripped, base, strippedBase]);
+  const entries = Object.entries(record);
+  // Exact (case-insensitive) on full id or basename.
+  for (const [key, value] of entries) {
+    if (queries.has(key.trim().toLowerCase())) return value;
+  }
+  // Org-prefixed keys: match on the basename segment.
+  for (const [key, value] of entries) {
+    const keyBase = key.trim().toLowerCase().split("/").pop() || "";
+    if (keyBase && queries.has(keyBase)) return value;
+  }
+  return undefined;
+}
+
+/**
+ * Finds the catalog entry for a model name. Tolerates routing/local suffixes
+ * (`:free`, `:batch`, `-free`, `-cloud`), org prefixes and dated/size-suffixed
+ * local IDs, preferring exact matches over fuzzy prefix matches.
+ */
+export function findCatalogMatch(catalog: PublicCatalogModel[], modelName: string): PublicCatalogModel | undefined {
+  if (!Array.isArray(catalog) || !modelName) return undefined;
+  const normalized = modelName.trim().toLowerCase();
+  if (!normalized) return undefined;
+  const stripped = stripModelVariant(normalized);
+  const queries = Array.from(
+    new Set([
+      normalized,
+      stripped,
+      normalized.split("/").pop() || normalized,
+      stripped.split("/").pop() || stripped,
+    ])
+  ).filter(Boolean);
+  // "~" rows are OpenRouter aliases — only used as a last resort.
+  const pool = catalog.filter((m) => m && typeof m.id === "string" && m.id && !m.id.startsWith("~"));
+  const entries = pool.map((model) => {
+    const id = model.id.toLowerCase();
+    return { model, id, base: id.split("/").pop() || id };
+  });
+
+  // 1) exact catalog id
+  for (const q of queries) {
+    const hit = entries.find((e) => e.id === q);
+    if (hit) return hit.model;
+  }
+  // 2) org-prefixed id ending with /<name>
+  for (const q of queries) {
+    if (q.includes("/")) continue;
+    const hits = entries.filter((e) => e.id.endsWith(`/${q}`));
+    if (hits.length) {
+      hits.sort((a, b) => a.id.length - b.id.length);
+      return hits[0].model;
+    }
+  }
+  // 3) same-org match for "org/model" inputs
+  if (normalized.includes("/")) {
+    const org = normalized.split("/")[0];
+    const hits = entries.filter((e) => e.id.startsWith(`${org}/`) && queries.includes(e.base));
+    if (hits.length) return hits[0].model;
+  }
+  // 4) exact basename
+  for (const q of queries) {
+    const qBase = q.split("/").pop() || q;
+    const hit = entries.find((e) => e.base === qBase);
+    if (hit) return hit.model;
+  }
+  // 5) separator-insensitive equality (claude-sonnet-4-6 vs claude-sonnet-4.6)
+  const clean = (value: string) => value.replace(/[-_.:]/g, "");
+  for (const q of queries) {
+    const qBaseClean = clean(q.split("/").pop() || q);
+    if (qBaseClean.length < 4) continue;
+    const hit = entries.find((e) => clean(e.base) === qBaseClean || clean(e.id) === clean(q));
+    if (hit) return hit.model;
+  }
+  // 6) prefix containment in EITHER direction (handles dated/size-suffixed
+  //    local IDs like "nemotron-3.5-super-vl-120b-a12b" → "nemotron-3.5-super-vl").
+  let best: { model: PublicCatalogModel; score: number } | undefined;
+  const inputOrg = normalized.includes("/") ? normalized.split("/")[0] : "";
+  for (const q of queries) {
+    const qBaseClean = clean(q.split("/").pop() || q);
+    if (qBaseClean.length < 5) continue;
+    for (const e of entries) {
+      const eClean = clean(e.base);
+      if (eClean.length < 5) continue;
+      let overlap = 0;
+      if (eClean.startsWith(qBaseClean)) overlap = qBaseClean.length;
+      else if (qBaseClean.startsWith(eClean)) overlap = eClean.length;
+      if (!overlap) continue;
+      const longer = Math.max(qBaseClean.length, eClean.length);
+      if (overlap / longer < 0.6) continue;
+      const sameOrg = inputOrg && e.id.startsWith(`${inputOrg}/`) ? 10 : 0;
+      const score = overlap * 10 + (overlap / longer) * 100 + sameOrg;
+      if (!best || score > best.score) best = { model: e.model, score };
+    }
+  }
+  if (best) return best.model;
+
+  // 7) alias rows ("~org/model") as a last resort.
+  for (const alias of catalog) {
+    if (!alias || typeof alias.id !== "string" || !alias.id.startsWith("~")) continue;
+    const aliasId = alias.id.slice(1).toLowerCase();
+    const aliasBase = aliasId.split("/").pop() || aliasId;
+    if (queries.includes(aliasId) || queries.includes(aliasBase)) return alias;
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Short-lived /models cache: discovering metadata for a batch of models (or
+// the background fill on providers:list) must not hit the provider endpoint
+// once per model. Errors are cached briefly too so a dead endpoint does not
+// stall every model in a large import.
+const remoteModelsCache = new Map<string, { timestamp: number; result?: RemoteModelsResult; error?: Error }>();
+const REMOTE_MODELS_CACHE_TTL_MS = 60_000;
+const REMOTE_MODELS_ERROR_TTL_MS = 15_000;
+
+function remoteModelsCacheKey(baseUrl: string, apiKey?: string): string {
+  const base = baseUrl.trim().replace(/\/+$/, "").toLowerCase();
+  let digest = "";
+  if (apiKey && apiKey !== "********") {
+    let hash = 0;
+    for (let i = 0; i < apiKey.length; i++) hash = (Math.imul(hash, 31) + apiKey.charCodeAt(i)) | 0;
+    digest = `${apiKey.length}:${hash}`;
+  }
+  return `${base}|${digest}`;
+}
+
+async function fetchRemoteModelsCached(baseUrl: string, apiKey?: string): Promise<RemoteModelsResult> {
+  const key = remoteModelsCacheKey(baseUrl, apiKey);
+  const now = Date.now();
+  const cached = remoteModelsCache.get(key);
+  if (cached) {
+    if (cached.result && now - cached.timestamp < REMOTE_MODELS_CACHE_TTL_MS) return cached.result;
+    if (cached.error && now - cached.timestamp < REMOTE_MODELS_ERROR_TTL_MS) throw cached.error;
+  }
+  try {
+    const result = await fetchRemoteModels(baseUrl, apiKey);
+    if (remoteModelsCache.size > 64) remoteModelsCache.clear();
+    remoteModelsCache.set(key, { timestamp: now, result });
+    return result;
+  } catch (error) {
+    const err = error instanceof Error ? error : new Error(String(error));
+    if (remoteModelsCache.size > 64) remoteModelsCache.clear();
+    remoteModelsCache.set(key, { timestamp: now, error: err });
+    throw err;
+  }
+}
+
+export function clearRemoteModelsCache(): void {
+  remoteModelsCache.clear();
+}
 
 let publicCatalogCache: { timestamp: number; data: PublicCatalogModel[] } | null = null;
 
@@ -329,57 +636,33 @@ export async function fetchPublicCatalogModels(): Promise<PublicCatalogModel[]> 
  * 2. Querying the public models catalog for remote model reasoning metadata.
  * 3. Falling back to known provider definitions and model patterns.
  */
-export async function autoDiscoverModelEfforts(
+export type EffortDiscoverySource = "remote" | "catalog" | "fallback";
+
+export async function discoverModelEfforts(
   config: ProviderConfig,
   modelName: string
-): Promise<string[]> {
-  if (!modelName) return [];
-  const normalized = modelName.trim().toLowerCase();
-  const basename = normalized.includes("/") ? normalized.split("/").pop()! : normalized;
+): Promise<{ efforts: string[]; source: EffortDiscoverySource }> {
+  if (!modelName) return { efforts: [], source: "fallback" };
 
   // 1. If provider has a custom endpoint / baseUrl or is OpenRouter, query that endpoint first
   if (config.baseUrl || config.provider === "openrouter") {
     try {
       const endpoint = config.baseUrl || "https://openrouter.ai/api/v1";
-      const remote = await fetchRemoteModels(endpoint, config.apiKey);
-      if (remote.modelEfforts[modelName]?.length) {
-        return remote.modelEfforts[modelName];
-      }
-      if (remote.modelEfforts[basename]?.length) {
-        return remote.modelEfforts[basename];
-      }
-      for (const [key, val] of Object.entries(remote.modelEfforts)) {
-        if (key.toLowerCase() === normalized || key.toLowerCase().endsWith("/" + normalized) || key.toLowerCase().endsWith("/" + basename)) {
-          if (val?.length) return val;
-        }
-      }
+      const remote = await fetchRemoteModelsCached(endpoint, config.apiKey);
+      const hit = lookupModelRecord(remote.modelEfforts, modelName);
+      if (hit?.length) return { efforts: hit, source: "remote" };
     } catch {
       // Fall through to public catalog / known models
     }
   }
 
-  // 2. Query public catalog
+  // 2. Query public catalog. A catalog hit is authoritative even when the
+  //    model exposes no reasoning at all (an empty ladder means "standard").
   try {
     const catalog = await fetchPublicCatalogModels();
-    // A. Direct or suffix match
-    let match = catalog.find((m) => {
-      const mId = m.id.toLowerCase();
-      return mId === normalized || mId.endsWith("/" + normalized);
-    });
-
-    // B. Basename match or normalized dash/dot match (e.g. claude-sonnet-4-6 vs claude-sonnet-4.6)
-    if (!match) {
-      const cleanBase = basename.replace(/[-_.]/g, "");
-      match = catalog.find((m) => {
-        const mBase = m.id.toLowerCase().split("/").pop()!;
-        if (mBase === basename) return true;
-        const cleanMBase = mBase.replace(/[-_.]/g, "");
-        return cleanMBase === cleanBase || cleanMBase.startsWith(cleanBase);
-      });
-    }
-
-    if (match?.reasoning?.supported_efforts?.length) {
-      return match.reasoning.supported_efforts.filter((e): e is string => typeof e === "string");
+    const match = findCatalogMatch(catalog, modelName);
+    if (match) {
+      return { efforts: deriveEffortsFromEntry(match), source: "catalog" };
     }
   } catch {
     // Fall through
@@ -388,10 +671,18 @@ export async function autoDiscoverModelEfforts(
   // 3. Fallback to known provider definitions and patterns
   try {
     const def = getProviderDefinition(config.provider);
-    return resolveModelEfforts(config.provider, modelName, config, def);
+    return { efforts: resolveModelEfforts(config.provider, modelName, config, def), source: "fallback" };
   } catch {
-    return resolveModelEfforts(config.provider, modelName, config);
+    return { efforts: resolveModelEfforts(config.provider, modelName, config), source: "fallback" };
   }
+}
+
+/** Convenience wrapper returning just the effort ladder. */
+export async function autoDiscoverModelEfforts(
+  config: ProviderConfig,
+  modelName: string
+): Promise<string[]> {
+  return (await discoverModelEfforts(config, modelName)).efforts;
 }
 
 
@@ -448,8 +739,11 @@ export const KNOWN_MODEL_CONTEXT_WINDOWS: Record<string, number> = {
   "deepseek-chat": 131_072,
   "deepseek-r1": 131_072,
   "deepseek-v3": 131_072,
-  "deepseek-v4.1-flash": 131_072,
-  "deepseek-v4.1-flash-free": 131_072,
+  "deepseek-v4-pro": 1_048_576,
+  "deepseek-v4-flash": 1_048_576,
+  "deepseek-v4.1-flash": 1_048_576,
+  "deepseek-v4.1-flash-free": 1_048_576,
+  "deepseek-flash": 131_072,
 
   // Meta LLaMA
   "llama-3.3-70b-instruct": 131_072,
@@ -470,22 +764,54 @@ export const KNOWN_MODEL_CONTEXT_WINDOWS: Record<string, number> = {
   "qwen-2.5-coder-32b-instruct": 131_072,
   "qwen3.5:4b": 32_768,
   "qwen3.8-max-prime": 1_000_000,
+  "qwen4-max": 1_000_000,
+  "qwen3.7-plus": 1_000_000,
+  "qwen3.7-flash": 1_000_000,
+  "qwen3.7-max": 1_000_000,
+  "qwen3.8-flash": 1_000_000,
+  "qwen3-next-80b-a3b-instruct": 262_144,
+  "qwen-3-32b": 131_072,
 
   // NVIDIA
-  "nemotron-3-ultra-550b-a55b": 1_048_576,
+  "nemotron-3-ultra-550b-a55b": 262_144,
   "nemotron-3.5-super-vl": 1_048_576,
   "nemotron-3.5-super-vl-120b-a12b": 1_048_576,
+  "nemotron-3.5-lightning": 262_144,
+  "gpt-oss-120b": 131_072,
 
   // Zai / GLM
-  "glm-4.7-flash": 200_000,
-  "glm-4.5": 128_000,
-  "glm-4.7": 128_000,
-  "glm-5": 128_000,
-  "glm-5.3": 128_000,
-  "glm-5.3-flash": 128_000,
+  "glm-4.7-flash": 131_072,
+  "glm-4.5": 131_072,
+  "glm-4.5-air": 131_072,
+  "glm-4.6": 202_752,
+  "glm-4.7": 202_752,
+  "glm-5": 204_800,
+  "glm-5.1": 204_800,
+  "glm-5.2": 1_048_576,
+  "glm-5.3": 1_048_576,
+  "glm-5.3-flash": 1_048_576,
+  "glm-5.3-flashx": 1_048_576,
+  "glm-5.4": 1_048_576,
 
   // Moonshot / Kimi
-  "kimi-k3": 262_144,
+  "kimi-k2.5": 262_144,
+  "kimi-k2.6": 262_144,
+  "kimi-k3": 1_048_576,
+  "kimi-k3.1-pro": 1_048_576,
+
+  // MiniMax
+  "minimax-m4": 1_048_576,
+  "minimax-m4-highspeed": 1_048_576,
+  "minimax-m3.1-flash": 1_048_576,
+  "minimax-m3": 1_048_576,
+  "minimax-m2.7": 196_608,
+  "minimax-m2.5": 65_536,
+
+  // Xiaomi MiMo
+  "mimo-v2-pro": 131_072,
+  "mimo-v2-flash": 131_072,
+  "mimo-v2.6-pro": 1_048_576,
+  "mimo-v2.6-flash": 1_048_576,
 };
 
 export const KNOWN_MODEL_MAX_OUTPUTS: Record<string, number> = {
@@ -512,21 +838,40 @@ export const KNOWN_MODEL_MAX_OUTPUTS: Record<string, number> = {
   "gpt-4o-mini": 16_384,
   "deepseek-reasoner": 32_768,
   "deepseek-r1": 32_768,
-  "deepseek-v4-pro": 32_768,
-  "deepseek-v4-flash": 32_768,
+  "deepseek-v4-pro": 393_216,
+  "deepseek-v4-flash": 393_216,
+  "deepseek-v4.1-flash": 943_718,
+  "deepseek-v4.1-flash-free": 943_718,
   "gemini-3.7-pro": 65_536,
   "gemini-3.7-flash": 65_536,
   "gemini-2.5-pro": 65_536,
   "gemini-2.5-flash": 65_536,
   "gemini-2.0-flash": 8_192,
   "mistral-large-latest": 32_768,
-  "kimi-k2.5": 32_768,
-  "kimi-k2.6": 32_768,
-  "kimi-k3": 32_768,
-  "glm-5": 32_768,
-  "glm-5.2": 32_768,
-  "glm-5.3": 32_768,
+  "kimi-k2.5": 235_929,
+  "kimi-k2.6": 235_929,
+  "kimi-k3": 943_718,
+  "glm-4.7-flash": 117_964,
+  "glm-5": 128_000,
+  "glm-5.1": 65_535,
+  "glm-5.2": 943_718,
+  "glm-5.3": 943_718,
+  "glm-5.3-flash": 943_718,
+  "glm-5.4": 943_718,
   "grok-4": 32_768,
+  "minimax-m4": 524_288,
+  "minimax-m4-highspeed": 524_288,
+  "minimax-m3.1-flash": 524_288,
+  "minimax-m3": 512_000,
+  "qwen4-max": 131_072,
+  "qwen3.7-plus": 131_072,
+  "qwen3.8-flash": 65_536,
+  "qwen3-next-80b-a3b-instruct": 32_768,
+  "gpt-oss-120b": 32_768,
+  "nemotron-3-ultra-550b-a55b": 235_929,
+  "nemotron-3.5-super-vl": 943_718,
+  "mimo-v2-pro": 32_768,
+  "mimo-v2-flash": 16_384,
 };
 
 export function resolveModelContextWindow(
@@ -635,20 +980,18 @@ export function formatTokenCount(tokens: number): string {
 export async function autoDiscoverModelContextWindow(
   config: ProviderConfig,
   modelName: string
-): Promise<{ contextWindow: number; maxOutput?: number; tokenizer?: string; modality?: string }> {
-  if (!modelName) return { contextWindow: 128_000 };
-  const normalized = modelName.trim().toLowerCase();
-  const basename = normalized.includes("/") ? normalized.split("/").pop()! : normalized;
+): Promise<{ contextWindow: number; maxOutput?: number; tokenizer?: string; modality?: string; source: "remote" | "catalog" | "fallback" }> {
+  if (!modelName) return { contextWindow: 128_000, source: "fallback" };
 
-  // 1. Endpoint / baseUrl query
+  // 1. Endpoint / baseUrl query (cached; tolerant of case and variant suffixes)
   if (config.baseUrl || config.provider === "openrouter") {
     try {
       const endpoint = config.baseUrl || "https://openrouter.ai/api/v1";
-      const remote = await fetchRemoteModels(endpoint, config.apiKey);
-      const ctx = remote.modelContextWindows?.[modelName] ?? remote.modelContextWindows?.[basename];
-      const maxOut = remote.modelMaxOutputs?.[modelName] ?? remote.modelMaxOutputs?.[basename];
+      const remote = await fetchRemoteModelsCached(endpoint, config.apiKey);
+      const ctx = lookupModelRecord(remote.modelContextWindows, modelName);
+      const maxOut = lookupModelRecord(remote.modelMaxOutputs, modelName);
       if (ctx) {
-        return { contextWindow: ctx, maxOutput: maxOut };
+        return { contextWindow: ctx, maxOutput: maxOut, source: "remote" };
       }
     } catch {
       // Fall through
@@ -658,20 +1001,7 @@ export async function autoDiscoverModelContextWindow(
   // 2. Public catalog
   try {
     const catalog = await fetchPublicCatalogModels();
-    let match = catalog.find((m) => {
-      const mId = m.id.toLowerCase();
-      return mId === normalized || mId.endsWith("/" + normalized);
-    });
-    if (!match) {
-      const cleanBase = basename.replace(/[-_.]/g, "");
-      match = catalog.find((m) => {
-        const mBase = m.id.toLowerCase().split("/").pop()!;
-        if (mBase === basename) return true;
-        const cleanMBase = mBase.replace(/[-_.]/g, "");
-        return cleanMBase === cleanBase || cleanMBase.startsWith(cleanBase);
-      });
-    }
-
+    const match = findCatalogMatch(catalog, modelName);
     if (match) {
       const ctx = match.context_length || match.top_provider?.context_length;
       const maxOut = match.top_provider?.max_completion_tokens;
@@ -681,6 +1011,7 @@ export async function autoDiscoverModelContextWindow(
           maxOutput: maxOut,
           tokenizer: match.architecture?.tokenizer,
           modality: match.architecture?.modality,
+          source: "catalog",
         };
       }
     }
@@ -691,5 +1022,5 @@ export async function autoDiscoverModelContextWindow(
   // 3. Fallback
   const fallback = resolveModelContextWindow(config.provider, modelName, config);
   const maxOutput = resolveModelMaxOutput(config.provider, modelName, config);
-  return { contextWindow: fallback, maxOutput };
+  return { contextWindow: fallback, maxOutput, source: "fallback" };
 }

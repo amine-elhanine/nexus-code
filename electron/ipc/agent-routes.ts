@@ -26,6 +26,7 @@ import { isGitRepo, getSessionWorktree, createSessionWorktree } from "../worktre
 import { agentBrowserService } from "../browser-service.js";
 import { isProjectRunRequest } from "../task-routing.js";
 import { cancelCommandApprovals } from "../approval-service.js";
+import { cancelPendingUserQuestions } from "./user-questions.js";
 import { pushCheckpoint } from "../checkpoint-stack.js";
 import { isLikelyDevServerCommand, extractLocalDevServerUrl, waitForLocalServer } from "../project-preview.js";
 import { assertPayload, AgentRunSchema, AgentCancelSchema, AgentSteerSchema } from "./schemas.js";
@@ -300,10 +301,23 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
     });
   });
 
+  // Renderer hydration after a reload: the page lost its running state while
+  // the main-process runs kept going. Exposes active agent/home runs (those
+  // driving withRunSlot, which records a start timestamp).
+  ipcMain.handle("agent:active-runs", () => {
+    const runs: Array<{ sessionId: string; startedAt: number }> = [];
+    for (const sessionId of ctx.activeRunSessions) {
+      const startedAt = ctx.activeRunStartedAt?.get(sessionId);
+      if (typeof startedAt === "number") runs.push({ sessionId, startedAt });
+    }
+    return runs;
+  });
+
   ipcMain.handle("agent:cancel", (_event, sessionId?: string) => {
     assertPayload(AgentCancelSchema, [sessionId], "agent:cancel");
     cancelCommandRun(sessionId);
     cancelCommandApprovals(sessionId);
+    cancelPendingUserQuestions(sessionId);
     if (sessionId) clearSteeringQueue(sessionId);
     return true;
   });

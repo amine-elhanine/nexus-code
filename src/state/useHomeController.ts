@@ -10,6 +10,7 @@ import type {
 import { getSessionUsage } from "../utils/format.js";
 import { createAgentEventSink } from "./agentEventPipeline.js";
 import { useInflightGuard } from "./useComposer.js";
+import { useActiveRunHydration } from "./useActiveRunHydration.js";
 
 // Stable empty identities (same pattern as useAppController): a fresh `[]`
 // allocated per render broke effects keyed on message/event arrays.
@@ -59,6 +60,41 @@ export function useHomeController() {
   const [liveEvents, setLiveEvents] = useState<Record<string, ChatItem[]>>({});
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(new Set());
   const [runStartedAtBySession, setRunStartedAtBySession] = useState<Record<string, number>>({});
+
+  // Reattach running-session state when the renderer reloads mid-run (see
+  // useActiveRunHydration — main holds the run slot while the page restarts).
+  useActiveRunHydration(api, {
+    markRunning: (runs) => {
+      setRunningSessionIds((current) => {
+        const next = new Set(current);
+        for (const run of runs) next.add(run.sessionId);
+        return next;
+      });
+      setRunStartedAtBySession((curr) => {
+        const next = { ...curr };
+        for (const run of runs) {
+          if (next[run.sessionId] === undefined) next[run.sessionId] = Number(run.startedAt) || Date.now();
+        }
+        return next;
+      });
+    },
+    pruneRunning: (sessionIds) => {
+      if (!sessionIds.length) return;
+      const drop = new Set(sessionIds);
+      setRunningSessionIds((current) => {
+        let changed = false;
+        const next = new Set(current);
+        for (const id of drop) if (next.has(id)) { next.delete(id); changed = true; }
+        return changed ? next : current;
+      });
+      setRunStartedAtBySession((curr) => {
+        let changed = false;
+        const next = { ...curr };
+        for (const id of drop) if (next[id] !== undefined) { delete next[id]; changed = true; }
+        return changed ? next : curr;
+      });
+    },
+  });
 
   const clearRunStartedAt = useCallback((bucket: string) => {
     setRunStartedAtBySession((curr) => {

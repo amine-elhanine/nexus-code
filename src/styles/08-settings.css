@@ -497,3 +497,237 @@
   display: flex;
   gap: 14px;
 }
+
+/* ── Provider picker (Settings → Providers → Add provider) ─────────────── */
+.provider-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 10px;
+  padding: 3px 8px 3px 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel2);
+  color: var(--muted);
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.provider-back-btn:hover {
+  color: var(--text);
+  border-color: var(--line2);
+  background: var(--panel);
+}
+.provider-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel2);
+  color: var(--muted);
+}
+.provider-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+}
+.provider-pick-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  max-height: 380px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.provider-pick-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.provider-pick-card:hover {
+  border-color: var(--line2);
+  background: var(--panel);
+  transform: translateY(-1px);
+}
+.provider-pick-card:focus-visible {
+  outline: 1px solid var(--nexus-green);
+  outline-offset: 1px;
+}
+.provider-pick-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.provider-pick-text strong {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.provider-pick-text small {
+  font-size: 9px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.provider-fetch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ==========================================================================
+   Full-page Settings view (replaces the former popup modal)
+   The inner tree keeps .modal-card.settings-modal-card so every existing
+   settings/provider/marketplace style continues to apply; only the page
+   container and sizing are overridden here.
+   ========================================================================== */
+.settings-page {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-app, var(--bg, #0b0d12));
+  animation: fadeIn 0.14s ease-out;
+}
+
+.app-root .settings-page .modal-card.settings-page-card {
+  width: 100% !important;
+  max-width: none !important;
+  height: 100% !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: var(--panel, var(--bg-surface-elevated)) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+  animation: none !important;
+  flex: 1;
+}
+
+.app-root .settings-page .modal-card-head.settings-page-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  padding: 10px 160px 10px 18px !important;
+  margin: 0 !important;
+  border-bottom: 1px solid var(--border, var(--line)) !important;
+  background: var(--panel, var(--surface-1)) !important;
+  -webkit-app-region: drag;
+  box-sizing: border-box;
+}
+
+.settings-page-head-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.settings-page-head-left h2 {
+  margin: 0;
+  line-height: 1.15;
+}
+
+.settings-page-head-left p {
+  margin: 1px 0 0;
+  line-height: 1.3;
+}
+
+.settings-page-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  -webkit-app-region: no-drag;
+}
+
+.settings-page-back,
+.settings-page-head button {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--border, var(--line));
+  background: var(--surface-2, var(--panel2));
+  color: var(--text-secondary, var(--muted));
+  cursor: pointer;
+  transition: all 0.15s ease;
+  flex: none;
+}
+
+.settings-page-back:hover,
+.settings-page-head button:hover {
+  color: var(--text-primary, var(--text));
+  border-color: var(--border-strong, var(--line2));
+  background: var(--surface-1, var(--panel));
+}
+
+.app-root .settings-page .settings-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.app-root .settings-page .settings-side {
+  width: 252px;
+  padding: 14px 12px;
+}
+
+.app-root .settings-page .settings-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 28px 48px 48px;
+}
+
+/* Keep form content readable on wide windows without touching fixed modals
+   (ConfirmModal renders a .modal-layer directly inside the body). */
+.app-root .settings-page .settings-body > :not(.modal-layer) {
+  width: 100%;
+  max-width: 1120px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+@media (max-width: 980px) {
+  .app-root .settings-page .settings-side {
+    width: 210px;
+  }
+  .app-root .settings-page .settings-body {
+    padding: 20px 22px 32px;
+  }
+}

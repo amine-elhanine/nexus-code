@@ -3,6 +3,8 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { uid } from "./uid.js";
+import type { ScheduledJobRecord } from "./scheduled-jobs-types.js";
+import type { ChannelConfig, GatewayBindings } from "./channel-types.js";
 
 // Lazy Electron access (plain-node safe for unit tests): under node,
 // require("electron") resolves to the binary path string, so all property
@@ -75,6 +77,8 @@ export type AppSettings = {
   notebookVisionProviderId?: string;
   notebookVisionModel?: string;
   theme?: string;
+  /** Keep the app (and its scheduled tasks) running in the system tray after the window closes. */
+  runInBackground?: boolean;
 };
 export type PluginRegistryEntry = {
   id: string;
@@ -119,8 +123,12 @@ export type AgentUsage = { inputTokens: number; outputTokens: number; totalToken
 export type ChatAttachment = { url: string; name: string; mimeType: string; size: number };
 export type SessionBranchVariant = { id: string; createdAt: string; messages: SessionRecord["messages"] };
 export type SessionBranchGroup = { allVariants: SessionBranchVariant[]; activeIdx: number };
-export type SessionRecord = { id: string; title: string; createdAt: string; updatedAt: string; memory: string; checkpointId?: string; checkpointIds?: string[]; usage?: AgentUsage; branches?: Record<string, SessionBranchGroup>; messages: Array<{ role: "user" | "assistant" | "event"; text: string; images?: string[]; attachments?: ChatAttachment[]; kind?: "status" | "tool" | "token" | "assistant" | "plan" | "error" | "usage" | "context" | "subagent" | "artifact" | "thinking" | "stream-reset"; createdAt: string; plan?: Array<{ content: string; status: "pending" | "in_progress" | "completed" }>; usage?: AgentUsage; context?: { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean }; subagent?: SubagentItem; artifact?: unknown; detail?: string; userFeedback?: "up" | "down" }>; model?: { providerId: string; model: string; effort?: string } };
-type PersistedState = { stateVersion?: number; projects: ProjectRecord[]; providers: ProviderConfig[]; embeddingProviders?: EmbeddingProviderConfig[]; mcpServers?: McpServerConfig[]; skills?: SkillsConfig; hooks?: HooksConfig; trustedHookHashes?: Record<string, string>; rules?: RulesConfig; appSettings?: AppSettings; pluginRegistry?: PluginRegistryConfig; pluginStates?: Record<string, PersistedPluginState>; notebookParser?: NotebookParserConfig; homeSessions?: SessionRecord[]; homeMemory?: string };
+/** Surface that created a session — desktop is the implicit default for
+ *  pre-existing records. Scheduled/CLI/gateway runs are tagged so the UI and
+ *  analytics can tell unattended work apart. */
+export type SessionOrigin = "desktop" | "cli" | "gateway" | "scheduler";
+export type SessionRecord = { id: string; title: string; createdAt: string; updatedAt: string; memory: string; checkpointId?: string; checkpointIds?: string[]; usage?: AgentUsage; branches?: Record<string, SessionBranchGroup>; origin?: SessionOrigin; messages: Array<{ role: "user" | "assistant" | "event"; text: string; images?: string[]; attachments?: ChatAttachment[]; kind?: "status" | "tool" | "token" | "assistant" | "plan" | "error" | "usage" | "context" | "subagent" | "artifact" | "thinking" | "stream-reset"; createdAt: string; plan?: Array<{ content: string; status: "pending" | "in_progress" | "completed" }>; usage?: AgentUsage; context?: { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean }; subagent?: SubagentItem; artifact?: unknown; detail?: string; userFeedback?: "up" | "down" }>; model?: { providerId: string; model: string; effort?: string } };
+type PersistedState = { stateVersion?: number; projects: ProjectRecord[]; providers: ProviderConfig[]; embeddingProviders?: EmbeddingProviderConfig[]; mcpServers?: McpServerConfig[]; skills?: SkillsConfig; hooks?: HooksConfig; trustedHookHashes?: Record<string, string>; rules?: RulesConfig; appSettings?: AppSettings; pluginRegistry?: PluginRegistryConfig; pluginStates?: Record<string, PersistedPluginState>; notebookParser?: NotebookParserConfig; homeSessions?: SessionRecord[]; homeMemory?: string; scheduledJobs?: ScheduledJobRecord[]; channels?: ChannelConfig[]; gatewayBindings?: GatewayBindings };
 
 let cache: PersistedState | null = null;
 
@@ -447,6 +455,13 @@ async function doEnsureLoaded(): Promise<PersistedState> {
     cache.providers = cache.providers || [];
     cache.embeddingProviders = cache.embeddingProviders || [];
     cache.homeSessions = cache.homeSessions || [];
+    cache.scheduledJobs = cache.scheduledJobs || [];
+    cache.channels = cache.channels || [];
+    cache.gatewayBindings = cache.gatewayBindings && typeof cache.gatewayBindings === "object" ? cache.gatewayBindings : {};
+    cache.channels.forEach((channel) => {
+      channel.allowedChatIds = Array.isArray(channel.allowedChatIds) ? channel.allowedChatIds.map(String) : [];
+      if (channel.token) channel.token = decryptSecret(channel.token, `channel:${channel.id}:token`);
+    });
     cache.providers.forEach((provider) => {
       delete provider.keyNeedsReentry;
       provider.keyNeedsReentryReason = undefined;
@@ -573,6 +588,10 @@ function buildEncryptedSnapshot(stripMessages: boolean): PersistedState {
     homeSessions: stripSessions(cache.homeSessions || []),
     providers: (cache.providers || []).map((provider) => ({ ...provider, apiKey: keepOrEncrypt(provider.apiKey, `provider:${provider.id}`), keyNeedsReentry: undefined, keyNeedsReentryReason: undefined })),
     embeddingProviders: (cache.embeddingProviders || []).map((provider) => ({ ...provider, apiKey: keepOrEncrypt(provider.apiKey, `emb:${provider.id}`) })),
+    channels: (cache.channels || []).map((channel) => ({
+      ...channel,
+      token: channel.token ? keepOrEncrypt(channel.token, `channel:${channel.id}:token`) : "",
+    })),
     notebookParser: cache.notebookParser ? { ...cache.notebookParser, apiKey: keepOrEncrypt(cache.notebookParser.apiKey, "parser") } : undefined,
     mcpServers: (cache.mcpServers || []).map((server) => ({
       ...server,
@@ -739,10 +758,10 @@ export async function getSession(projectId: string, sessionId: string) {
   }
   return session;
 }
-export async function createSession(projectId: string, title = "New coding task") {
+export async function createSession(projectId: string, title = "New coding task", origin?: SessionOrigin) {
   const project = await getProject(projectId);
   if (!project) throw new Error("Project not found");
-  const session: SessionRecord = { id: uid("session"), title, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), memory: "", messages: [] };
+  const session: SessionRecord = { id: uid("session"), title, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), memory: "", messages: [], ...(origin ? { origin } : {}) };
   project.sessions.unshift(session);
   sortSessionsInPlace(project.sessions);
   project.updatedAt = new Date().toISOString();
@@ -1096,17 +1115,32 @@ function requireProvider(state: PersistedState, providerId: string) {
   return provider;
 }
 
-export async function createProviderConnection(input: { provider: string; label: string; apiKey: string; baseUrl?: string }): Promise<ProviderConfig> {
+export async function createProviderConnection(input: {
+  provider: string;
+  label: string;
+  apiKey: string;
+  baseUrl?: string;
+  /** Seed models + metadata from the preconfigured provider catalog. Optional — a bare connection starts with no models. */
+  models?: string[];
+  modelEfforts?: Record<string, string[]>;
+  modelContextWindows?: Record<string, number>;
+  modelMaxOutputs?: Record<string, number>;
+}): Promise<ProviderConfig> {
   const state = await ensureLoaded();
+  const models = Array.from(new Set((input.models || []).map((m) => m.trim()).filter(Boolean)));
+  const nonEmpty = <T extends Record<string, unknown>>(map?: T): T | undefined => (map && Object.keys(map).length ? map : undefined);
   const provider: ProviderConfig = {
     id: uid("provider"),
     provider: input.provider,
     label: input.label.trim() || "Provider",
     apiKey: (input.apiKey || "").trim(),
     baseUrl: input.baseUrl?.trim() || undefined,
-    models: [],
+    models,
     supervisorModels: [],
     modelEndpoints: {},
+    ...(nonEmpty(input.modelEfforts) ? { modelEfforts: input.modelEfforts } : {}),
+    ...(nonEmpty(input.modelContextWindows) ? { modelContextWindows: input.modelContextWindows } : {}),
+    ...(nonEmpty(input.modelMaxOutputs) ? { modelMaxOutputs: input.modelMaxOutputs } : {}),
     enabled: true,
   };
   state.providers.push(provider);
@@ -1481,6 +1515,51 @@ export async function saveSearchConfig(input: { backend?: SearchBackend; tavilyK
   return { ...app };
 }
 export async function saveAppSettings(input: AppSettings) { const state = await ensureLoaded(); state.appSettings = { ...state.appSettings, ...input }; await persist(); return state.appSettings; }
+
+// ── Scheduled (cron) jobs ──────────────────────────────────────────────────
+// Persisted in the same encrypted-at-rest state file as projects/providers
+// (no secrets live on these records; prompts/workspace roots only).
+export async function listScheduledJobs(): Promise<ScheduledJobRecord[]> {
+  const state = await ensureLoaded();
+  state.scheduledJobs = state.scheduledJobs || [];
+  return structuredClone(state.scheduledJobs);
+}
+export async function saveScheduledJobs(jobs: ScheduledJobRecord[]): Promise<void> {
+  const state = await ensureLoaded();
+  state.scheduledJobs = Array.isArray(jobs) ? structuredClone(jobs) : [];
+  await persist();
+}
+
+// ── Omnichannel gateway channels + chat bindings ────────────────────────────
+// Bot tokens are encrypted at rest with the same safeStorage path as provider
+// keys; a masked round-trip ("********") keeps the stored token (defensive —
+// route handlers already preserve it before calling saveChannels).
+export async function listChannels(): Promise<ChannelConfig[]> {
+  const state = await ensureLoaded();
+  state.channels = state.channels || [];
+  return structuredClone(state.channels);
+}
+export async function saveChannels(channels: ChannelConfig[]): Promise<void> {
+  const state = await ensureLoaded();
+  const existing = new Map((state.channels || []).map((channel) => [channel.id, channel]));
+  state.channels = (Array.isArray(channels) ? structuredClone(channels) : []).map((channel) => {
+    if (typeof channel.token === "string" && isMaskedSecret(channel.token)) {
+      return { ...channel, token: existing.get(channel.id)?.token ?? "" };
+    }
+    return channel;
+  });
+  await persist();
+}
+export async function getGatewayBindings(): Promise<GatewayBindings> {
+  const state = await ensureLoaded();
+  state.gatewayBindings = state.gatewayBindings && typeof state.gatewayBindings === "object" ? state.gatewayBindings : {};
+  return structuredClone(state.gatewayBindings);
+}
+export async function saveGatewayBindings(bindings: GatewayBindings): Promise<void> {
+  const state = await ensureLoaded();
+  state.gatewayBindings = bindings && typeof bindings === "object" ? structuredClone(bindings) : {};
+  await persist();
+}
 export async function getPluginRegistryConfig(): Promise<PluginRegistryConfig> {
   const value = (await ensureLoaded()).pluginRegistry;
   return {

@@ -10,6 +10,9 @@ import assert from "node:assert/strict";
 const {
   assertPayload, AgentRunSchema, HomeRunSchema, WorkspaceWriteSchema, WorkspaceReadSchema,
   AttachmentSaveSchema, AgentCancelSchema, ConfigToggleSchema, McpSaveSchema,
+  ScheduledJobCreateSchema, ScheduledJobUpdateSchema, ScheduledJobIdSchema, CronDescribeSchema,
+  BackgroundModeSchema, AppSettingsSaveSchema,
+  ChannelSaveSchema, ChannelIdSchema, ChannelTestSchema,
 } = await import("../dist-electron/ipc/schemas.js");
 
 test("ipc schemas: valid payloads pass and extra keys are tolerated (looseObject)", () => {
@@ -67,4 +70,59 @@ test("ipc schemas: mcp save constrains transport enum and env value size", () =>
   assert.doesNotThrow(() => assertPayload(McpSaveSchema, base, "mcp:save"));
   assert.throws(() => assertPayload(McpSaveSchema, { ...base, transport: "carrier-pigeon" }, "mcp:save"));
   assert.throws(() => assertPayload(McpSaveSchema, { ...base, env: { K: "x".repeat(16_385) } }, "mcp:save"));
+});
+
+test("ipc schemas: scheduler create/update validate cron, mode and bounds", () => {
+  const valid = { name: "Nightly", prompt: "Run tests", cron: "0 9 * * *", projectId: "proj-1", mode: "auto" };
+  assert.doesNotThrow(() => assertPayload(ScheduledJobCreateSchema, valid, "scheduler:create"));
+  assert.doesNotThrow(() => assertPayload(ScheduledJobCreateSchema, { ...valid, providerId: "", model: "" }, "scheduler:create"));
+  assert.throws(() => assertPayload(ScheduledJobCreateSchema, { ...valid, name: "" }, "scheduler:create"));
+  assert.throws(() => assertPayload(ScheduledJobCreateSchema, { ...valid, prompt: "x".repeat(20_001) }, "scheduler:create"));
+  assert.throws(() => assertPayload(ScheduledJobCreateSchema, { ...valid, mode: "root" }, "scheduler:create"));
+  assert.throws(() => assertPayload(ScheduledJobCreateSchema, { ...valid, cron: "x".repeat(121) }, "scheduler:create"));
+  assert.doesNotThrow(() => assertPayload(ScheduledJobUpdateSchema, ["schedjob_1", { enabled: false }], "scheduler:update"));
+  assert.throws(() => assertPayload(ScheduledJobUpdateSchema, ["schedjob_1", { mode: "yolo" }], "scheduler:update"));
+  assert.throws(() => assertPayload(ScheduledJobIdSchema, [42], "scheduler:delete"));
+  assert.doesNotThrow(() => assertPayload(CronDescribeSchema, ["*/5 * * * *"], "scheduler:describe-cron"));
+  assert.throws(() => assertPayload(CronDescribeSchema, [123], "scheduler:describe-cron"));
+  assert.doesNotThrow(() => assertPayload(BackgroundModeSchema, true, "scheduler:background:set"));
+  assert.throws(() => assertPayload(BackgroundModeSchema, "yes", "scheduler:background:set"));
+  // Strict app-settings schema accepts the new runInBackground toggle and rejects junk.
+  assert.doesNotThrow(() => assertPayload(AppSettingsSaveSchema, { runInBackground: true }, "app-settings:save"));
+  assert.throws(() => assertPayload(AppSettingsSaveSchema, { runInBackground: "true" }, "app-settings:save"));
+});
+
+test("ipc schemas: channel save/test validate kind, bounds and allowlist size", () => {
+  const valid = {
+    kind: "telegram",
+    name: "Telegram",
+    token: "123:secret",
+    allowedChatIds: ["111", "222"],
+    projectId: "proj-1",
+    mode: "auto",
+  };
+  assert.doesNotThrow(() => assertPayload(ChannelSaveSchema, valid, "channels:save"));
+  assert.doesNotThrow(() => assertPayload(ChannelSaveSchema, { ...valid, token: "********" }, "channels:save"));
+  assert.doesNotThrow(() => assertPayload(ChannelSaveSchema, { id: "channel_1", kind: "telegram", name: "Renamed", enabled: false }, "channels:save"));
+  assert.throws(() => assertPayload(ChannelSaveSchema, { ...valid, kind: "discord" }, "channels:save"));
+  assert.throws(() => assertPayload(ChannelSaveSchema, { ...valid, name: "" }, "channels:save"));
+  assert.throws(() => assertPayload(ChannelSaveSchema, { ...valid, token: "x".repeat(513) }, "channels:save"));
+  assert.throws(() => assertPayload(ChannelSaveSchema, { ...valid, mode: "root" }, "channels:save"));
+  assert.throws(
+    () => assertPayload(ChannelSaveSchema, { ...valid, allowedChatIds: Array.from({ length: 201 }, (_, i) => String(i)) }, "channels:save"),
+    /Invalid channels:save payload/,
+  );
+  assert.throws(() => assertPayload(ChannelSaveSchema, { ...valid, allowedChatIds: ["x".repeat(129)] }, "channels:save"));
+  assert.doesNotThrow(() => assertPayload(ChannelIdSchema, ["channel_1"], "channels:delete"));
+  assert.throws(() => assertPayload(ChannelIdSchema, [123], "channels:delete"));
+  assert.doesNotThrow(() => assertPayload(ChannelTestSchema, { id: "channel_1", token: "********" }, "channels:test"));
+  assert.throws(() => assertPayload(ChannelTestSchema, { token: "x".repeat(513) }, "channels:test"));
+});
+
+test("ipc schemas: channel agentMode and sessionId are validated", () => {
+  const base = { kind: "telegram", name: "Telegram", token: "123:secret" };
+  assert.doesNotThrow(() => assertPayload(ChannelSaveSchema, { ...base, agentMode: "home", sessionId: "" }, "channels:save"));
+  assert.doesNotThrow(() => assertPayload(ChannelSaveSchema, { ...base, agentMode: "code", sessionId: "session_1", projectId: "p1" }, "channels:save"));
+  assert.throws(() => assertPayload(ChannelSaveSchema, { ...base, agentMode: "notebook" }, "channels:save"));
+  assert.throws(() => assertPayload(ChannelSaveSchema, { ...base, sessionId: 42 }, "channels:save"));
 });

@@ -22,6 +22,7 @@ const UNIT_TESTS = [
   "test/os-sandbox.test.mjs",
   "test/prompt-caching.test.mjs",
   "test/rate-limit.test.mjs",
+  "test/run-recovery.test.mjs",
   "test/checkpoint-resume.test.mjs",
   "test/checkpoint-binary.test.mjs",
   "test/widget-blocks.test.mjs",
@@ -68,6 +69,7 @@ const UNIT_TESTS = [
   "test/project-memory.test.mjs",
   "test/memory-format.test.mjs",
   "test/provider-crud.test.mjs",
+  "test/provider-catalog.test.mjs",
   "test/path-normalization.test.mjs",
   "test/chat-inline-images.test.mjs",
   "test/sliding-plan-drawer.test.mjs",
@@ -124,6 +126,13 @@ const UNIT_TESTS = [
   "test/supervisor-orchestrator.test.mjs",
   "test/home-performance-optimizations.test.mjs",
   "test/home-visual-and-reasoning-recovery.test.mjs",
+  "test/cron.test.mjs",
+  "test/scheduler-service.test.mjs",
+  "test/scheduler-runner.test.mjs",
+  "test/telegram-adapter.test.mjs",
+  "test/gateway-service.test.mjs",
+  "test/gateway-runner.test.mjs",
+  "test/channel-store.test.mjs",
 ];
 
 console.log(`Running ${UNIT_TESTS.length} unit tests...\n`);
