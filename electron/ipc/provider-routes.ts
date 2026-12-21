@@ -3,7 +3,7 @@
 // as "keep the stored key".
 
 import { ipcMain } from "electron";
-import { autoDiscoverModelContextWindow, autoDiscoverModelEfforts, fetchRemoteModels, resolveModelContextWindow, resolveModelEfforts, resolveModelMaxOutput, PROVIDERS } from "../providers.js";
+import { autoDiscoverModelContextWindow, autoDiscoverModelEfforts, discoverModelEfforts, fetchRemoteModels, getProviderSeed, resolveModelContextWindow, resolveModelEfforts, resolveModelMaxOutput, PROVIDERS } from "../providers.js";
 import {
   createProviderConnection, isMaskedSecret, listMcpServersMasked, listProviders, maskMcpServers, removeMcpServer,
   removeProvider, removeProviderModel, setProviderEnabled, updateProviderConnection, updateProviderKey,
@@ -27,12 +27,17 @@ export function registerProviderRoutes(_ctx: MainIpcContext): void {
   ipcMain.handle("providers:definitions", () => PROVIDERS);
   ipcMain.handle("providers:list", async () => {
     const list = await listProviders();
-    // Non-blocking background fill for legacy models that have no modelEfforts entry,
-    // deduplicated per providerId:model so repeated UI polls never spawn discovery storms.
+    // Non-blocking background fill for models missing metadata entries,
+    // deduplicated per providerId:model so repeated UI polls never spawn
+    // discovery storms. Only MISSING fields are filled — stored metadata is
+    // never overwritten, and the generic 128k fallback is not persisted as if
+    // it had been detected (the UI resolver already falls back to it).
     for (const p of list) {
       if (!p.models || !p.models.length) continue;
       const missing = p.models.filter((m) => {
-        if (p.modelEfforts?.[m] !== undefined && p.modelContextWindows?.[m] !== undefined) return false;
+        const needsEfforts = p.modelEfforts?.[m] === undefined;
+        const needsCtx = p.modelContextWindows?.[m] === undefined;
+        if (!needsEfforts && !needsCtx) return false;
         const key = `${p.id}::${m}`;
         if (discoveredMetadataKeys.has(key)) return false;
         discoveredMetadataKeys.add(key);
@@ -42,13 +47,22 @@ export function registerProviderRoutes(_ctx: MainIpcContext): void {
         setTimeout(async () => {
           for (const m of missing) {
             try {
-              const detected = await autoDiscoverModelEfforts(p, m);
-              const ctx = await autoDiscoverModelContextWindow(p, m);
-              await updateProviderModel(p.id, m, {
-                efforts: detected,
-                contextWindow: ctx?.contextWindow,
-                maxOutput: ctx?.maxOutput,
-              });
+              const patch: { efforts?: string[]; contextWindow?: number; maxOutput?: number } = {};
+              if (p.modelEfforts?.[m] === undefined) {
+                const discovered = await discoverModelEfforts(p, m);
+                if (discovered.efforts.length || discovered.source !== "fallback") {
+                  patch.efforts = discovered.efforts;
+                }
+              }
+              if (p.modelContextWindows?.[m] === undefined) {
+                const ctx = await autoDiscoverModelContextWindow(p, m);
+                const confident = ctx.source !== "fallback" || ctx.contextWindow !== 128_000;
+                if (confident && ctx.contextWindow) patch.contextWindow = ctx.contextWindow;
+                if (confident && ctx.maxOutput && p.modelMaxOutputs?.[m] === undefined) patch.maxOutput = ctx.maxOutput;
+              }
+              if (Object.keys(patch).length > 0) {
+                await updateProviderModel(p.id, m, patch);
+              }
             } catch {
               // Best-effort metadata discovery failure during background fill; keep key marked for this session
             }
@@ -60,9 +74,24 @@ export function registerProviderRoutes(_ctx: MainIpcContext): void {
   });
   // Granular provider CRUD: the renderer never sends (or holds) the real key
   // except through provider:updateKey, and model edits cannot touch it.
-  ipcMain.handle("provider:create", async (_event, input: { provider: string; label: string; apiKey: string; baseUrl?: string }) => {
+  // A preconfigured provider is seeded from the catalog (default base URL,
+  // curated models + known metadata) so pick-provider → paste-key → connect
+  // yields a usable connection; the user can still add/remove any model.
+  ipcMain.handle("provider:create", async (_event, input: { provider: string; label: string; apiKey: string; baseUrl?: string; models?: string[] }) => {
     assertPayload(ProviderCreateSchema, input, "provider:create");
-    return maskProviders([await createProviderConnection(input)])[0];
+    const def = PROVIDERS.find((d) => d.id === input.provider);
+    const seed = def && input.provider !== "custom" ? getProviderSeed(def) : null;
+    const created = await createProviderConnection({
+      provider: input.provider,
+      label: input.label || def?.label || "Provider",
+      apiKey: input.apiKey,
+      baseUrl: input.baseUrl?.trim() || def?.defaultBaseUrl,
+      models: input.models !== undefined ? input.models : seed?.models ?? [],
+      modelEfforts: seed?.modelEfforts,
+      modelContextWindows: seed?.modelContextWindows,
+      modelMaxOutputs: seed?.modelMaxOutputs,
+    });
+    return maskProviders([created])[0];
   });
   ipcMain.handle("provider:updateMeta", async (_event, providerId: string, patch: { label?: string; baseUrl?: string }) => {
     assertPayload(ProviderUpdateMetaSchema, patch, "provider:updateMeta");
@@ -87,9 +116,9 @@ export function registerProviderRoutes(_ctx: MainIpcContext): void {
       for (const m of models) {
         if (!resolvedEfforts[m]) {
           try {
-            const detected = await autoDiscoverModelEfforts(stored, m);
-            if (detected && detected.length) {
-              resolvedEfforts[m] = detected;
+            const discovered = await discoverModelEfforts(stored, m);
+            if (discovered.efforts.length || discovered.source !== "fallback") {
+              resolvedEfforts[m] = discovered.efforts;
             }
           } catch {
             const fallback = resolveModelEfforts(stored.provider, m, stored);
@@ -98,11 +127,14 @@ export function registerProviderRoutes(_ctx: MainIpcContext): void {
         }
         try {
           const ctx = await autoDiscoverModelContextWindow(stored, m);
-          if (ctx?.contextWindow) resolvedContexts[m] = ctx.contextWindow;
-          if (ctx?.maxOutput) resolvedMaxOutputs[m] = ctx.maxOutput;
+          // Never bake the generic 128k fallback into the stored model: leave
+          // it unset so a later catalog/endpoint refresh can still fill it.
+          const confident = ctx.source !== "fallback" || ctx.contextWindow !== 128_000;
+          if (confident && ctx?.contextWindow) resolvedContexts[m] = ctx.contextWindow;
+          if (confident && ctx?.maxOutput) resolvedMaxOutputs[m] = ctx.maxOutput;
         } catch {
           const fallbackCtx = resolveModelContextWindow(stored.provider, m, stored);
-          if (fallbackCtx) resolvedContexts[m] = fallbackCtx;
+          if (fallbackCtx && fallbackCtx !== 128_000) resolvedContexts[m] = fallbackCtx;
         }
       }
     }
@@ -131,18 +163,23 @@ export function registerProviderRoutes(_ctx: MainIpcContext): void {
     assertPayload(ProviderModelDetectSchema, [providerId, model], "provider:model:detect");
     const rawProviders = await listProviders();
     const stored = rawProviders.find((p) => p.id === providerId);
-    if (!stored) return { contextWindow: 128_000 };
+    if (!stored) return { contextWindow: 128_000, source: "fallback" };
     try {
       const detected = await autoDiscoverModelContextWindow(stored, model);
-      await updateProviderModel(providerId, model, {
-        contextWindow: detected.contextWindow,
-        maxOutput: detected.maxOutput,
-      });
+      const confident = detected.source !== "fallback" || detected.contextWindow !== 128_000;
+      const existingCtx = stored.modelContextWindows?.[model];
+      // Don't let an unknown-model fallback wipe metadata that was already known.
+      if (confident || existingCtx === undefined || existingCtx === 128_000) {
+        await updateProviderModel(providerId, model, {
+          contextWindow: detected.contextWindow,
+          maxOutput: detected.maxOutput,
+        });
+      }
       return detected;
     } catch {
       const fallback = resolveModelContextWindow(stored.provider, model, stored);
       const maxOutput = resolveModelMaxOutput(stored.provider, model, stored);
-      return { contextWindow: fallback, maxOutput };
+      return { contextWindow: fallback, maxOutput, source: "fallback" };
     }
   });
   ipcMain.handle("provider:model:detect-efforts", async (_event, providerId: string, model: string) => {
@@ -151,11 +188,12 @@ export function registerProviderRoutes(_ctx: MainIpcContext): void {
     const stored = rawProviders.find((p) => p.id === providerId);
     if (!stored) return [];
     try {
-      const detected = await autoDiscoverModelEfforts(stored, model);
-      if (detected) {
-        await updateProviderModel(providerId, model, { efforts: detected });
+      const discovered = await discoverModelEfforts(stored, model);
+      const hasStored = stored.modelEfforts?.[model] !== undefined;
+      if (discovered.efforts.length || discovered.source !== "fallback" || !hasStored) {
+        await updateProviderModel(providerId, model, { efforts: discovered.efforts });
       }
-      return detected || [];
+      return discovered.efforts;
     } catch {
       const fallback = resolveModelEfforts(stored.provider, model, stored);
       if (fallback.length) {

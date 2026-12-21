@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Plus, Trash2, KeyRound, X, RefreshCw, Loader2, Check, Power, PowerOff, Sparkles } from "lucide-react";
+import { Plus, Trash2, KeyRound, X, RefreshCw, Loader2, Check, Power, PowerOff, Sparkles, Search, ChevronLeft } from "lucide-react";
 import { formatEffortLabel, formatContextWindow, resolveModelContextWindow } from "../../utils/modelEfforts.js";
 import { ConfirmModal } from "../../modals/ConfirmModal.js";
 import type { ChatEndpointKind, ProviderConfig, ProviderDefinition } from "../../types.js";
@@ -38,14 +38,17 @@ export function ProviderManager({
 }) {
   const [pane, setPane] = useState<Pane>({ kind: "create" });
   const [fetching, setFetching] = useState(false);
+  const [refreshingMeta, setRefreshingMeta] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ProviderConfig | null>(null);
 
-  // Create-form state
-  const [newDefId, setNewDefId] = useState(definitions[0]?.id || "openai");
+  // Create-form state: empty selection shows the preconfigured provider picker;
+  // choosing one reveals the key + optional endpoint form.
+  const [newDefId, setNewDefId] = useState("");
+  const [defSearch, setDefSearch] = useState("");
   const [newLabel, setNewLabel] = useState("");
-  const [newBaseUrl, setNewBaseUrl] = useState(definitions[0]?.defaultBaseUrl || "");
+  const [newBaseUrl, setNewBaseUrl] = useState("");
   const [newApiKey, setNewApiKey] = useState("");
 
   // Detail (connection) draft state
@@ -59,7 +62,12 @@ export function ProviderManager({
 
   const api = window.nexus;
   const selected = pane.kind === "detail" ? providers.find((p) => p.id === pane.providerId) : undefined;
-  const createDef = definitions.find((d) => d.id === newDefId) || definitions[0];
+  const createDef = definitions.find((d) => d.id === newDefId);
+  const filteredDefs = definitions.filter((d) => {
+    const q = defSearch.trim().toLowerCase();
+    if (!q) return true;
+    return d.label.toLowerCase().includes(q) || d.id.toLowerCase().includes(q);
+  });
   const isCustomCreate = newDefId === "custom";
   const isCustom = selected?.provider === "custom";
   const needsKey = (defId: string) => defId !== "ollama" && defId !== "custom";
@@ -68,12 +76,22 @@ export function ProviderManager({
     onProvidersChange(providers.map((p) => (p.id === updated.id ? updated : p)));
   }
 
-  function resetCreateForm(defId?: string) {
-    const def = definitions.find((d) => d.id === defId) || definitions[0];
-    setNewDefId(def?.id || "openai");
+  function resetCreateForm() {
+    setNewDefId("");
+    setDefSearch("");
+    setNewLabel("");
+    setNewBaseUrl("");
+    setNewApiKey("");
+  }
+
+  function selectCreateDef(defId: string) {
+    const def = definitions.find((d) => d.id === defId);
+    setNewDefId(defId);
     setNewLabel("");
     setNewBaseUrl(def?.defaultBaseUrl || "");
     setNewApiKey("");
+    setNote("");
+    setError("");
   }
 
   function openDetail(provider: ProviderConfig) {
@@ -107,7 +125,11 @@ export function ProviderManager({
       });
       onProvidersChange([...providers, created]);
       openDetail(created);
-      setNote(`Connection created. Now add the models you want to use.`);
+      setNote(
+        created.models?.length
+          ? `Connection created with ${created.models.length} default model${created.models.length === 1 ? "" : "s"} — add, rename or remove any models below.`
+          : "Connection created. Add models below or fetch the full list from the endpoint."
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to create the connection.");
     }
@@ -195,6 +217,33 @@ export function ProviderManager({
       setNote(detected?.contextWindow ? `Context limit for ${model}: ${formatContextWindow(detected.contextWindow)} (${detected.contextWindow.toLocaleString()} tokens)` : `Context limit for ${model} resolved.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to detect context window.");
+    }
+  }
+
+  async function refreshAllMetadata() {
+    if (!selected) return;
+    const models = selected.models || [];
+    if (!models.length) return;
+    setRefreshingMeta(true);
+    setNote(`Refreshing metadata for ${models.length} model${models.length === 1 ? "" : "s"}…`);
+    setError("");
+    try {
+      for (const model of models) {
+        try {
+          await api.detectProviderModelEfforts(selected.id, model);
+          await api.detectProviderModelContext(selected.id, model);
+        } catch {
+          /* keep going — one bad model must not stop the rest */
+        }
+      }
+      const all = await api.listProviders();
+      const fresh = all.find((p) => p.id === selected.id);
+      if (fresh) applyProvider(fresh);
+      setNote(`Refreshed reasoning efforts and context windows for ${models.length} model${models.length === 1 ? "" : "s"}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to refresh model metadata.");
+    } finally {
+      setRefreshingMeta(false);
     }
   }
 
@@ -336,56 +385,109 @@ export function ProviderManager({
         </div>
 
         {pane.kind === "create" ? (
-          <div className="provider-form">
-            <div className="form-title">
-              <span>Add provider</span>
-              <small>Step 1 · connection</small>
-            </div>
-            <label>
-              Provider
-              <select value={newDefId} onChange={(e) => resetCreateForm(e.target.value)}>
-                {definitions.map((def) => (
-                  <option key={def.id} value={def.id}>{def.label}</option>
-                ))}
-              </select>
-            </label>
-            {isCustomCreate && (
-              <label>
-                Display name
-                <input value={newLabel} onChange={(e) => setNewLabel(e.target.value)} placeholder="My local server" />
-              </label>
-            )}
-            <label>
-              API key {!needsKey(newDefId) && <small>optional</small>}
-              <input
-                type="password"
-                value={newApiKey}
-                onChange={(e) => setNewApiKey(e.target.value)}
-                placeholder={needsKey(newDefId) ? createDef?.envKey || "Provider API key" : "Only if your endpoint requires a key"}
-              />
-            </label>
-            <label>
-              Base URL <small>{isCustomCreate ? "required" : "optional"}</small>
-              <input
-                value={newBaseUrl}
-                onChange={(e) => setNewBaseUrl(e.target.value)}
-                placeholder={isCustomCreate ? "http://127.0.0.1:1234/v1" : createDef?.defaultBaseUrl || "Provider default"}
-              />
-            </label>
-            <div className="settings-note">
-              <span>Models are added in the next step, individually — nothing is lost if you skip a field now; every part stays editable.</span>
-            </div>
-            {error && <div style={{ margin: "6px 0", color: "var(--red)", fontSize: "11px" }}>{error}</div>}
-            <div className="modal-actions" style={{ marginTop: "12px" }}>
+          createDef ? (
+            <div className="provider-form">
+              <div className="form-title">
+                <span>{isCustomCreate ? "New provider" : createDef.label}</span>
+                <small>Step 2 · {isCustomCreate ? "endpoint details" : "paste your API key"}</small>
+              </div>
               <button
-                className="primary full"
-                disabled={!createDef || (isCustomCreate && !newBaseUrl.trim()) || (needsKey(newDefId) && !newApiKey.trim())}
-                onClick={() => void handleCreate()}
+                type="button"
+                className="provider-back-btn"
+                onClick={() => { resetCreateForm(); setNote(""); setError(""); }}
               >
-                <Check size={14} /> Create connection
+                <ChevronLeft size={13} /> Choose another provider
               </button>
+              {isCustomCreate && (
+                <label>
+                  Display name
+                  <input value={newLabel} onChange={(e) => setNewLabel(e.target.value)} placeholder="My local server" />
+                </label>
+              )}
+              <label>
+                API key {!needsKey(newDefId) && <small>optional</small>}
+                <input
+                  type="password"
+                  autoFocus
+                  value={newApiKey}
+                  onChange={(e) => setNewApiKey(e.target.value)}
+                  placeholder={needsKey(newDefId) ? createDef.envKey || "Provider API key" : "Only if your endpoint requires a key"}
+                />
+              </label>
+              <label>
+                Base URL <small>{isCustomCreate ? "required" : "optional — preconfigured"}</small>
+                <input
+                  value={newBaseUrl}
+                  onChange={(e) => setNewBaseUrl(e.target.value)}
+                  placeholder={isCustomCreate ? "http://127.0.0.1:1234/v1" : createDef.defaultBaseUrl || "Provider default"}
+                />
+              </label>
+              <div className="settings-note">
+                <span>
+                  {createDef.models.length > 0
+                    ? `Connecting seeds ${createDef.models.length} default model${createDef.models.length === 1 ? "" : "s"} — you can add, rename or remove as many models as you want right after.`
+                    : isCustomCreate
+                      ? "Any OpenAI-compatible endpoint works. Add as many models as you want in the next step."
+                      : "No default models for this provider — after connecting, click “Fetch models from endpoint” or add model names manually."}
+                </span>
+              </div>
+              {error && <div style={{ margin: "6px 0", color: "var(--red)", fontSize: "11px" }}>{error}</div>}
+              <div className="modal-actions" style={{ marginTop: "12px" }}>
+                <button
+                  className="primary full"
+                  disabled={!createDef || (isCustomCreate && !newBaseUrl.trim()) || (needsKey(newDefId) && !newApiKey.trim())}
+                  onClick={() => void handleCreate()}
+                >
+                  <Check size={14} /> Connect {isCustomCreate ? "provider" : createDef.label}
+                </button>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="provider-form">
+              <div className="form-title">
+                <span>Add provider</span>
+                <small>Step 1 · choose a provider</small>
+              </div>
+              <div className="provider-search">
+                <Search size={13} />
+                <input
+                  value={defSearch}
+                  onChange={(e) => setDefSearch(e.target.value)}
+                  placeholder="Search providers — OpenAI, Claude, OpenRouter, Z.AI…"
+                  aria-label="Search providers"
+                />
+              </div>
+              <div className="provider-pick-grid">
+                {filteredDefs.map((def) => (
+                  <button
+                    type="button"
+                    key={def.id}
+                    className="provider-pick-card"
+                    onClick={() => selectCreateDef(def.id)}
+                    title={def.defaultBaseUrl ? `${def.label} · ${def.defaultBaseUrl}` : def.label}
+                  >
+                    <span className="provider-logo">{def.label.slice(0, 1)}</span>
+                    <span className="provider-pick-text">
+                      <strong>{def.label}</strong>
+                      <small>
+                        {def.id === "custom"
+                          ? "Any OpenAI-compatible endpoint"
+                          : def.models.length
+                            ? `${def.models.length} default model${def.models.length === 1 ? "" : "s"}`
+                            : "Fetch models after connecting"}
+                      </small>
+                    </span>
+                  </button>
+                ))}
+              </div>
+              {!filteredDefs.length && (
+                <div className="settings-note">
+                  <span>No provider matches “{defSearch}”. Try another name or pick Custom (OpenAI-compatible).</span>
+                </div>
+              )}
+              {error && <div style={{ margin: "6px 0", color: "var(--red)", fontSize: "11px" }}>{error}</div>}
+            </div>
+          )
         ) : selected ? (
           <div className="provider-form">
             <div className="form-title">
@@ -555,7 +657,7 @@ export function ProviderManager({
                 value={modelInput}
                 onChange={(e) => setModelInput(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void addModels(); } }}
-                placeholder="Model name (e.g. gpt-5.5-mini)"
+                placeholder="Model name(s) — comma or newline separated (e.g. gpt-5.5, o3)"
               />
               <button type="button" className="secondary" disabled={!modelInput.trim()} onClick={() => void addModels()}>
                 <Plus size={13} /> Add
@@ -580,6 +682,14 @@ export function ProviderManager({
             <div className="provider-fetch">
               <button className="secondary" disabled={fetching} onClick={() => void fetchModels()}>
                 {fetching ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />} Fetch models from endpoint
+              </button>
+              <button
+                className="secondary"
+                disabled={refreshingMeta || !(selected.models || []).length}
+                onClick={() => void refreshAllMetadata()}
+                title="Re-detect reasoning efforts and context windows for every model on this provider"
+              >
+                {refreshingMeta ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />} Refresh metadata
               </button>
             </div>
             {note && <div style={{ margin: "6px 0", color: "var(--green)", fontSize: "11px" }}>{note}</div>}

@@ -5,7 +5,7 @@ import {
   Folder, FolderOpen, GitBranch, Home, Sparkles, X, Globe, Bot,
   MessageSquare, MoreHorizontal, MoreVertical, PanelLeft, PanelRight, Pencil, Plus, RefreshCw, Search,
   Terminal, Trash2, SlidersHorizontal, Database, Cpu, Brain, Command, TriangleAlert, AppWindow, CheckCircle2,
-  Maximize2, Minimize2
+  Maximize2, Minimize2, CalendarClock
 } from "lucide-react";
 import { WindowControls } from "./components/common/WindowControls.js";
 import { ConfirmModal } from "./modals/ConfirmModal.js";
@@ -16,6 +16,8 @@ import { SkillsModal } from "./modals/SkillsModal.js";
 import { SettingsModal } from "./modals/SettingsModal.js";
 import { CommandPalette } from "./components/ui/CommandPalette.js";
 import { DaemonsModal } from "./components/daemons/DaemonsModal.js";
+import { ScheduledJobsModal } from "./components/scheduler/ScheduledJobsModal.js";
+import { ChannelsModal } from "./components/scheduler/ChannelsModal.js";
 import { ProjectRulesModal } from "./components/rules/ProjectRulesModal.js";
 import { CodeInspectorSidebar } from "./components/code/CodeInspectorSidebar.js";
 import { CodeOverviewCard } from "./components/code/CodeOverviewCard.js";
@@ -140,6 +142,7 @@ export function App() {
     customCommands,
     installedSkills,
     refreshSkills,
+    refreshSessions,
     showDaemonsModal,
     setShowDaemonsModal,
     inspectDiffFile,
@@ -330,6 +333,8 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [searchFilter, setSearchFilter] = useState("");
   const [showSettings, setShowSettings] = useState(false);
+  const [showScheduledJobs, setShowScheduledJobs] = useState(false);
+  const [showChannels, setShowChannels] = useState(false);
   const [settingsInitialSection, setSettingsInitialSection] = useState<string | undefined>(undefined);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [attachmentPreview, setAttachmentPreview] = useState<ChatAttachment | null>(null);
@@ -346,6 +351,26 @@ export function App() {
     };
     window.addEventListener("nexus-theme-change", handleThemeChange);
     return () => window.removeEventListener("nexus-theme-change", handleThemeChange);
+  }, []);
+
+  // Background scheduled runs and channel (gateway) runs create sessions in
+  // the main process (Code or Home); refresh both sidebars when one finishes
+  // so new sessions appear unprompted.
+  const refreshSessionsRef = useRef(refreshSessions);
+  refreshSessionsRef.current = refreshSessions;
+  const refreshHomeSessionsRef = useRef(home.refreshSessions);
+  refreshHomeSessionsRef.current = home.refreshSessions;
+  useEffect(() => {
+    const refreshAll = () => {
+      void refreshSessionsRef.current();
+      void refreshHomeSessionsRef.current?.();
+    };
+    const offScheduler = window.nexus?.onSchedulerRunFinished?.(refreshAll);
+    const offGateway = window.nexus?.onGatewayRunFinished?.(refreshAll);
+    return () => {
+      offScheduler?.();
+      offGateway?.();
+    };
   }, []);
 
   const isLightTheme = isThemeLight(currentThemeId);
@@ -754,12 +779,30 @@ export function App() {
     return api.onUpdaterStatus((state) => setUpdater(state as UpdaterState));
   }, [api]);
 
-  useEffect(() => api.onCommandApprovalRequest((request) => setApprovalQueue((prev) => [...prev, request])), [api]);
   useEffect(() => {
-    const off = (api as unknown as { onUserQuestionRequest?: (l: (r: { id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> }) => void) => () => void }).onUserQuestionRequest?.((request) => {
+    const applyApproval = (request: { id: string; runId?: string; command: string; cwd: string; reason: string; approvalKey?: string; createdAt?: string }) =>
+      setApprovalQueue((prev) => (prev.some((item) => item.id === request.id) ? prev : [...prev, request as (typeof prev)[number]]));
+    const off = api.onCommandApprovalRequest(applyApproval);
+    // Renderer reload recovery: main keeps a waiting run + its pending
+    // approval alive; pull anything still pending once our listener is live.
+    void (api as unknown as { getPendingApprovals?: () => Promise<Array<{ id: string; runId?: string; command: string; cwd: string; reason: string; approvalKey?: string; createdAt: string }>> }).getPendingApprovals?.()
+      .then((pending) => { if (Array.isArray(pending)) pending.forEach(applyApproval); })
+      .catch(() => {});
+    return off;
+  }, [api]);
+  useEffect(() => {
+    const applyQuestion = (request: { id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> }) => {
       setQuestionAnswers({});
       setUserQuestion(request);
-    });
+    };
+    const off = (api as unknown as { onUserQuestionRequest?: (l: (r: { id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> }) => void) => () => void }).onUserQuestionRequest?.(applyQuestion);
+    void (api as unknown as { getPendingUserQuestions?: () => Promise<Array<{ id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> }>> }).getPendingUserQuestions?.()
+      .then((pending) => {
+        if (!Array.isArray(pending) || !pending.length) return;
+        // Restore the most recent waiting question (only if none is showing yet).
+        setUserQuestion((current) => current ?? pending[pending.length - 1]);
+      })
+      .catch(() => {});
     return off;
   }, [api]);
 
@@ -1343,6 +1386,22 @@ export function App() {
               <Command size={14} />
               <span>Commands</span>
               <kbd style={{ marginLeft: "auto", fontSize: "0.7rem", opacity: 0.6 }}>⌘K</kbd>
+            </button>
+            <button
+              className="footer-btn"
+              onClick={() => setShowScheduledJobs(true)}
+              title="Scheduled tasks"
+            >
+              <CalendarClock size={14} />
+              <span>Scheduled</span>
+            </button>
+            <button
+              className="footer-btn"
+              onClick={() => setShowChannels(true)}
+              title="Chat channels (Telegram gateway)"
+            >
+              <MessageSquare size={14} />
+              <span>Channels</span>
             </button>
             <button
               className="footer-btn"
@@ -2616,6 +2675,43 @@ export function App() {
       {showDaemonsModal && (
         <DaemonsModal
           onClose={() => setShowDaemonsModal(false)}
+        />
+      )}
+
+      {showScheduledJobs && (
+        <ScheduledJobsModal
+          projects={projects.map((project) => ({ id: project.id, name: project.name, root: project.root }))}
+          providers={providers.map((provider) => ({
+            id: provider.id,
+            label: provider.label,
+            provider: provider.provider,
+            models: provider.models || [],
+            enabled: provider.enabled,
+          }))}
+          activeProjectId={activeProject?.id}
+          onClose={() => {
+            setShowScheduledJobs(false);
+            void refreshSessions();
+          }}
+          onDataChanged={() => void refreshSessions()}
+        />
+      )}
+
+      {showChannels && (
+        <ChannelsModal
+          projects={projects.map((project) => ({ id: project.id, name: project.name, root: project.root }))}
+          providers={providers.map((provider) => ({
+            id: provider.id,
+            label: provider.label,
+            provider: provider.provider,
+            models: provider.models || [],
+            enabled: provider.enabled,
+          }))}
+          activeProjectId={activeProject?.id}
+          onClose={() => {
+            setShowChannels(false);
+            void refreshSessions();
+          }}
         />
       )}
 

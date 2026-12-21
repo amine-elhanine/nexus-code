@@ -318,10 +318,51 @@ const nexusApi = {
   registerVisualDocument: (html: string) => invoke("visual:register", html),
   unregisterVisualDocument: (id: string) => invoke("visual:unregister", id),
 
+  // Scheduled (cron) tasks
+  listScheduledJobs: () => invoke("scheduler:list"),
+  createScheduledJob: (input: Record<string, unknown>) => invoke("scheduler:create", input),
+  updateScheduledJob: (id: string, patch: Record<string, unknown>) => invoke("scheduler:update", id, patch),
+  deleteScheduledJob: (id: string) => invoke("scheduler:delete", id),
+  runScheduledJobNow: (id: string) => invoke("scheduler:run-now", id),
+  cancelScheduledJob: (id: string) => invoke("scheduler:cancel", id),
+  describeCron: (cron: string) => invoke("scheduler:describe-cron", cron),
+  getBackgroundMode: () => invoke("scheduler:background:get"),
+  setBackgroundMode: (enabled: boolean) => invoke("scheduler:background:set", enabled),
+  onScheduledJobsChanged: (listener: (jobs: unknown[]) => void) => {
+    const handler = (_event: IpcRendererEvent, jobs: unknown[]) => listener(jobs);
+    ipcRenderer.on("scheduler:changed", handler);
+    return () => ipcRenderer.removeListener("scheduler:changed", handler);
+  },
+  onSchedulerRunFinished: (listener: (payload: { jobId: string; run: any }) => void) => {
+    const handler = (_event: IpcRendererEvent, payload: { jobId: string; run: any }) => listener(payload);
+    ipcRenderer.on("scheduler:run-finished", handler);
+    return () => ipcRenderer.removeListener("scheduler:run-finished", handler);
+  },
+
+  // Omnichannel gateway channels
+  listChannels: () => invoke("channels:list"),
+  saveChannel: (payload: Record<string, unknown>) => invoke("channels:save", payload),
+  deleteChannel: (id: string) => invoke("channels:delete", id),
+  testChannel: (payload: { id?: string; token?: string }) => invoke("channels:test", payload),
+  getGatewayStatus: () => invoke("channels:status"),
+  onGatewayStatus: (listener: (status: any) => void) => {
+    const handler = (_event: IpcRendererEvent, status: any) => listener(status);
+    ipcRenderer.on("gateway:status", handler);
+    return () => ipcRenderer.removeListener("gateway:status", handler);
+  },
+  onGatewayRunFinished: (listener: (info: any) => void) => {
+    const handler = (_event: IpcRendererEvent, info: any) => listener(info);
+    ipcRenderer.on("gateway:run-finished", handler);
+    return () => ipcRenderer.removeListener("gateway:run-finished", handler);
+  },
+
   runAgent: (payload: { request: string; images?: string[]; attachments?: Array<{ url: string; name: string; mimeType: string; size: number }>; providerId?: string; model?: string; effort?: string; contextWindow?: number; maxOutput?: number; mode?: string; sessionId?: string; projectId?: string }) => invoke("agent:run", payload),
   cancelAgent: (sessionId?: string) => invoke("agent:cancel", sessionId),
+  getActiveAgentRuns: () => invoke("agent:active-runs"),
   resolveCommandApproval: (id: string, decision: "once" | "session" | "deny") => invoke("command:approval", { id, decision }),
+  getPendingApprovals: () => invoke("approvals:pending"),
   resolveUserQuestion: (id: string, answers?: Record<string, string> | null, cancelled?: boolean) => invoke("question:resolve", { id, answers, cancelled }),
+  getPendingUserQuestions: () => invoke("question:pending"),
   onUserQuestionRequest: (listener: (request: { id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> }) => void) => {
     const handler = (_event: IpcRendererEvent, request: { id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> }) => listener(request);
     ipcRenderer.on("question:request", handler);

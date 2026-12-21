@@ -30,7 +30,7 @@ Nexus is an **autonomous AI desktop agent** engineered with **Electron + React +
 - a plain-function **supervisor loop** for deterministic outer execution, disk checkpointing, and verify/repair self-healing,
 - **progressive-disclosure skills**, todo planning and subagent delegation built directly into the loop.
 
-Everything executes on your local machine: your API keys (safely encrypted via OS keychain/DPAPI), your choice of 15+ cloud or local models (including offline Ollama), and all session storage residing on disk — with **zero proprietary telemetry or middleman cloud**.
+Everything executes on your local machine: your API keys (safely encrypted via OS keychain/DPAPI), your choice of 20+ cloud or local providers (including offline Ollama), and all session storage residing on disk — with **zero proprietary telemetry or middleman cloud**.
 
 ---
 
@@ -135,7 +135,7 @@ Nexus features a redesigned, interactive step execution feed inspired by **OpenC
 
 | Feature | Details |
 |---|---|
-| **15 LLM Providers** | OpenAI, Anthropic Claude, Google Gemini, Mistral, Groq, xAI Grok, OpenRouter, DeepSeek, OpenCode Zen, Together AI, Fireworks, Azure OpenAI, AWS Bedrock, local **Ollama**, and custom OpenAI-compatible endpoints with dynamic model discovery. |
+| **22 LLM Providers** | OpenAI, Claude (Anthropic), Google Gemini, OpenRouter, TokenRouter, DeepSeek, Z.AI (GLM), Moonshot (Kimi), NVIDIA NIM, Xiaomi MiMo, MiniMax, Qwen (DashScope), Mistral, Groq, xAI Grok, OpenCode Zen, Together AI, Fireworks, Cerebras, Azure OpenAI, local **Ollama**, and custom OpenAI-compatible endpoints — pick a provider, paste your key, and add as many models as you want with dynamic model discovery. |
 | **Model Context Protocol (MCP)** | Native MCP client supporting `stdio`, `HTTP`, and `SSE` transports. Features connection health testing, isolated fault boundaries, and encrypted configurations. |
 | **Plugin Marketplace** | Redesigned desktop store in Settings. Features Omni-search, status filters, capability chips (Skills, Subagents, Commands, Rules, Hooks), Grid/List views, slide-over details modal, custom registry feeds, and local auto-discovery dev roots. |
 | **Modular Bundled Suites** | Includes **Nexus Engineering Suite** (curated rules & workflows across TypeScript, Python, React, Rust, Go, Vue, Swift, Docker, PostgreSQL) and **Nexus Research Studio** (deep research, agent evaluation, docx/pptx/xlsx/pdf tooling). |
@@ -361,6 +361,33 @@ npm run dist:dir
 
 ---
 
+## Chat Channels — Omnichannel Gateway
+
+Nexus can answer and work for you from chat apps (Telegram first):
+
+- **Channels panel** (sidebar footer → Channels): add a Telegram bot token (encrypted at rest like provider keys), allowlist chat IDs, pick an **assistant mode** — **Home** general assistant (default, no code project needed) or **Code** workspace (choose the project and permissions) — and optionally pick an existing Home chat / project session or create a new one (**New chat / New session**). Test the token and start or stop the adapter. Only allowlisted chats can run tasks; an unpaired chat receives its numeric chat ID so you can allowlist it.
+- **Per-chat sessions & commands**: each chat keeps per-area persistent sessions (Home conversation + Code session) and reuses prior user/assistant turns as conversation history. Commands: `/help`, `/area [home|code]`, `/session [new|number|id]`, `/new`, `/mode [plan|ask|auto|full]`, `/status`, `/project <name or id>`, `/projects`, `/cancel`.
+- **Live progress & chat approvals**: a placeholder message updates with tool/status progress and the final answer (long replies are split under Telegram's 4096-character limit). Risky commands and edit approvals arrive as inline buttons — **Allow once / Allow session / Deny** — resolved through the same approval service as the desktop modal, and desktop approval modals stay clear of chat-owned runs.
+- **Headless gateway daemon**: `npm run gateway:daemon` runs adapters without Electron; `npm run gateway:check` prints configured channels and exits. Provide an env-defined channel with `NEXUS_TELEGRAM_BOT_TOKEN`, `NEXUS_TELEGRAM_ALLOWED_CHATS` (`123,456`), `NEXUS_GATEWAY_PROJECT_ID` or `NEXUS_GATEWAY_PROJECT_ROOT`, and optional `NEXUS_GATEWAY_MODE` when stored tokens are OS-encrypted and unavailable to plain Node. Do not run the desktop app and the daemon against the same state file at once.
+
+Channels and chat bindings live in `nexus-state.json` (`channels`, `gatewayBindings`). Adapters implement the `ChannelAdapter` interface in `electron/gateway/types.ts`; the gateway service (`electron/gateway/gateway-service.ts`) handles pairing, commands, queueing, approvals and status independently of the platform.
+
+---
+
+## Scheduled Tasks & Always-On Runtime
+
+Nexus can run prompts autonomously on a cron schedule, without you watching:
+
+- **Scheduled panel** (sidebar footer → Scheduled): create tasks that run in the **Home general assistant** by default (no code workspace needed) or in a **Code workspace** (choose the project and Plan / Ask / Auto / Full permissions). Describe what should be done each time and pick a schedule with the friendly builder — every day at a time, selected days of the week, a day of each month, a repeating interval (minutes/hours), or custom cron (advanced) — with live description and next-run preview. Optional provider/model override, enable/pause, **Run now**, **Stop**, and capped run history.
+- **Own session per run**: each run creates a fresh session titled `⏰ <task> · <time>` — a Home chat for assistant tasks, or a Code session tagged `origin: "scheduler"` with an undo checkpoint for mutating modes — and shows a desktop notification. Open the session from the sidebar and use **Undo run** like any other session.
+- **Unattended approval policy**: scheduled runs never block on approval prompts nobody is watching. Risky commands and edit approvals are denied immediately (even while the app is open) unless `NEXUS_APPROVAL=allow` is set or the task runs in Full access mode; the hard destructive guardrails always apply.
+- **Background tray mode**: enable **Keep running in the system tray** in the Scheduled panel so closing the window hides Nexus instead of quitting and schedules keep firing. Disable it (default) to keep the old close-to-quit behavior.
+- **Headless daemon**: `npm run scheduler:daemon` runs the same scheduler engine without Electron. It shares `nexus-state.json` with the desktop app (do not run both against the same state at once), supports `--once` (tick due tasks and exit) and `--list`, and reads `NEXUS_API_KEY` (+ optional `NEXUS_MODEL`, `NEXUS_BASE_URL`, `NEXUS_PROVIDER_KIND`) when provider keys are OS-encrypted and unavailable to plain Node.
+
+Scheduled jobs live in `scheduledJobs` inside `nexus-state.json`; one unattended run executes at a time via a FIFO queue that aborts on cancel and skips overlapping occurrences instead of stacking them. Missed runs while the app/daemon was closed are not replayed — the next future occurrence is scheduled.
+
+---
+
 ## Headless CLI & Evaluation Harness
 
 Nexus includes headless evaluation runners to benchmark models and prompt assets against standardized suites:
@@ -388,7 +415,7 @@ nexus/
 ├── electron/                   # Electron Main Process (TypeScript)
 │   ├── main.ts                 # Window management, lifecycle, IPC registry
 │   ├── agent-service.ts        # Agent core: graph orchestration, verify/repair, streaming
-│   ├── providers.ts            # 15 LLM provider integrations & model factory
+│   ├── providers.ts            # 22 preconfigured LLM providers, model metadata & factory
 │   ├── command-service.ts      # Shell execution, permission gates, approval prompts
 │   ├── code-tools.ts           # Code intelligence tools (definitions, references, outline)
 │   ├── edit-tools.ts           # Atomic apply_patch, search-and-replace, file mutations

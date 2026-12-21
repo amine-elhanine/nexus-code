@@ -16,6 +16,7 @@ import {
 import { getAgentBackend, beginCommandRun, cancelCommandRun, endCommandRun, isCommandRunCancelled } from "../command-service.js";
 import { buildResumeNote, collectResumeContext } from "../resume-note.js";
 import { cancelCommandApprovals } from "../approval-service.js";
+import { cancelPendingUserQuestions } from "./user-questions.js";
 import { clearSteeringQueue } from "../agent/steering-queue.js";
 import { recordDeliverable, isSubstantiveHomeTask, parseHomeMemory, addMemoryFact } from "../home-memory-service.js";
 import { assertPayload, HomeRunSchema, AgentCancelSchema } from "./schemas.js";
@@ -263,6 +264,7 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
     assertPayload(AgentCancelSchema, [sessionId], "home:cancel");
     cancelCommandRun(sessionId);
     cancelCommandApprovals(sessionId);
+    cancelPendingUserQuestions(sessionId);
     if (sessionId) clearSteeringQueue(sessionId);
     return true;
   });

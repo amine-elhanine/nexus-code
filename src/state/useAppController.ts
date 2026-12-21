@@ -3,6 +3,7 @@ import type { SlashCommand } from "../components/chat/SlashCommandPopup.js";
 import { nowIso } from "../utils/format.js";
 import { createAgentEventSink } from "./agentEventPipeline.js";
 import { useInflightGuard } from "./useComposer.js";
+import { useActiveRunHydration } from "./useActiveRunHydration.js";
 import { isKnownBinaryFile } from "../utils/binaryFiles.js";
 import { resolveModelEfforts } from "../utils/modelEfforts.js";
 import type {
@@ -25,12 +26,15 @@ import type {
 const EMPTY_MESSAGES: ChatItem[] = [];
 const EMPTY_EVENTS: ChatItem[] = [];
 
+// Mirrors electron/providers.ts PROVIDERS — only used until the IPC catalog
+// loads (or if it fails). Keep in sync when editing the provider catalog.
 export const FALLBACK_PROVIDERS: ProviderDefinition[] = [
   {
     id: "openai",
     label: "OpenAI",
     packageName: "builtin",
     envKey: "OPENAI_API_KEY",
+    defaultBaseUrl: "https://api.openai.com/v1",
     models: ["gpt-5.5", "gpt-5.5-mini", "gpt-4.1", "gpt-4.1-mini", "o3", "o4-mini"],
     modelEfforts: {
       "gpt-5.5": ["none", "low", "medium", "high"],
@@ -41,9 +45,10 @@ export const FALLBACK_PROVIDERS: ProviderDefinition[] = [
   },
   {
     id: "anthropic",
-    label: "Anthropic",
+    label: "Claude (Anthropic)",
     packageName: "builtin",
     envKey: "ANTHROPIC_API_KEY",
+    defaultBaseUrl: "https://api.anthropic.com",
     models: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
     modelEfforts: {
       "claude-opus-4-6": ["low", "medium", "high", "max"],
@@ -55,6 +60,7 @@ export const FALLBACK_PROVIDERS: ProviderDefinition[] = [
     label: "Google Gemini",
     packageName: "builtin",
     envKey: "GOOGLE_API_KEY",
+    defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
     models: ["gemini-3.7-pro", "gemini-3.7-flash", "gemini-2.5-flash"],
     modelEfforts: {
       "gemini-3.7-pro": ["none", "low", "medium", "high"],
@@ -62,14 +68,12 @@ export const FALLBACK_PROVIDERS: ProviderDefinition[] = [
       "gemini-2.5-flash": ["none", "low", "medium", "high"],
     },
   },
-  { id: "mistral", label: "Mistral", packageName: "builtin", envKey: "MISTRAL_API_KEY", models: ["mistral-large-latest", "codestral-latest", "mistral-small-latest"] },
-  { id: "groq", label: "Groq", packageName: "builtin", envKey: "GROQ_API_KEY", models: ["openai/gpt-oss-120b", "llama-4-scout-17b-16e-instruct", "qwen/qwen3-32b"] },
-  { id: "xai", label: "xAI", packageName: "builtin", envKey: "XAI_API_KEY", models: ["grok-4", "grok-4-fast", "grok-3-mini"] },
   {
     id: "openrouter",
     label: "OpenRouter",
     packageName: "builtin",
     envKey: "OPENROUTER_API_KEY",
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
     models: ["anthropic/claude-sonnet-4.6", "openai/gpt-5.5", "google/gemini-3.7-pro"],
     modelEfforts: {
       "openai/gpt-5.5": ["none", "low", "medium", "high"],
@@ -77,17 +81,28 @@ export const FALLBACK_PROVIDERS: ProviderDefinition[] = [
       "anthropic/claude-sonnet-4.6": ["low", "medium", "high", "max"],
     },
   },
-  { id: "ollama", label: "Ollama", packageName: "builtin", envKey: "OLLAMA_BASE_URL", defaultBaseUrl: "http://127.0.0.1:11434", models: ["qwen3-coder", "devstral", "llama3.3"] },
+  { id: "tokenrouter", label: "TokenRouter", packageName: "builtin", envKey: "TOKENROUTER_API_KEY", defaultBaseUrl: "https://api.tokenrouter.com/v1", models: [] },
   {
     id: "deepseek",
     label: "DeepSeek",
     packageName: "builtin",
     envKey: "DEEPSEEK_API_KEY",
-    models: ["deepseek-chat", "deepseek-reasoner"],
+    defaultBaseUrl: "https://api.deepseek.com/v1",
+    models: ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-pro", "deepseek-v4-flash"],
     modelEfforts: {
       "deepseek-reasoner": ["low", "medium", "high"],
+      "deepseek-v4-pro": ["low", "medium", "high"],
     },
   },
+  { id: "zai", label: "Z.AI (GLM)", packageName: "builtin", envKey: "ZAI_API_KEY", defaultBaseUrl: "https://api.z.ai/api/paas/v4", models: ["glm-5.4", "glm-5.3", "glm-5.2", "glm-4.7-flash"] },
+  { id: "moonshot", label: "Moonshot (Kimi)", packageName: "builtin", envKey: "MOONSHOT_API_KEY", defaultBaseUrl: "https://api.moonshot.ai/v1", models: ["kimi-k3", "kimi-k2.6", "kimi-k2.5"] },
+  { id: "nvidia", label: "NVIDIA NIM", packageName: "builtin", envKey: "NVIDIA_API_KEY", defaultBaseUrl: "https://integrate.api.nvidia.com/v1", models: ["nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3.5-super-vl", "deepseek-ai/deepseek-v4-pro", "qwen/qwen3-next-80b-a3b-instruct", "openai/gpt-oss-120b"] },
+  { id: "mimo", label: "Xiaomi MiMo", packageName: "builtin", envKey: "MIMO_API_KEY", defaultBaseUrl: "https://api.xiaomimimo.com/v1", models: ["mimo-v2-pro", "mimo-v2-flash"] },
+  { id: "minimax", label: "MiniMax", packageName: "builtin", envKey: "MINIMAX_API_KEY", defaultBaseUrl: "https://api.minimax.io/v1", models: ["MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash", "MiniMax-M3", "DeepSeek-Flash"] },
+  { id: "qwen", label: "Qwen (DashScope)", packageName: "builtin", envKey: "DASHSCOPE_API_KEY", defaultBaseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", models: ["qwen4-max", "qwen3.7-plus", "qwen3.8-flash"] },
+  { id: "mistral", label: "Mistral", packageName: "builtin", envKey: "MISTRAL_API_KEY", defaultBaseUrl: "https://api.mistral.ai/v1", models: ["mistral-large-latest", "codestral-latest", "mistral-small-latest"] },
+  { id: "groq", label: "Groq", packageName: "builtin", envKey: "GROQ_API_KEY", defaultBaseUrl: "https://api.groq.com/openai/v1", models: ["openai/gpt-oss-120b", "llama-4-scout-17b-16e-instruct", "qwen/qwen3-32b"] },
+  { id: "xai", label: "xAI", packageName: "builtin", envKey: "XAI_API_KEY", defaultBaseUrl: "https://api.x.ai/v1", models: ["grok-4", "grok-4-fast", "grok-3-mini"] },
   {
     id: "opencode-zen",
     label: "OpenCode Zen",
@@ -102,8 +117,10 @@ export const FALLBACK_PROVIDERS: ProviderDefinition[] = [
       "claude-sonnet-4-6": ["low", "medium", "high", "max"],
     },
   },
-  { id: "together", label: "Together AI", packageName: "builtin", envKey: "TOGETHER_AI_KEY", models: ["Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8"] },
-  { id: "fireworks", label: "Fireworks", packageName: "builtin", envKey: "FIREWORKS_API_KEY", models: ["accounts/fireworks/models/glm-5p2", "accounts/fireworks/models/qwen3-coder"] },
+  { id: "together", label: "Together AI", packageName: "builtin", envKey: "TOGETHER_AI_API_KEY", defaultBaseUrl: "https://api.together.xyz/v1", models: ["Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8"] },
+  { id: "fireworks", label: "Fireworks", packageName: "builtin", envKey: "FIREWORKS_API_KEY", defaultBaseUrl: "https://api.fireworks.ai/inference/v1", models: ["accounts/fireworks/models/glm-5p2", "accounts/fireworks/models/qwen3-coder"] },
+  { id: "cerebras", label: "Cerebras", packageName: "builtin", envKey: "CEREBRAS_API_KEY", defaultBaseUrl: "https://api.cerebras.ai/v1", models: ["gpt-oss-120b", "qwen-3-32b", "llama-3.3-70b"] },
+  { id: "ollama", label: "Ollama", packageName: "builtin", envKey: "OLLAMA_BASE_URL", defaultBaseUrl: "http://127.0.0.1:11434", models: ["qwen3-coder", "devstral", "llama3.3"] },
   {
     id: "azure",
     label: "Azure OpenAI",
@@ -115,7 +132,6 @@ export const FALLBACK_PROVIDERS: ProviderDefinition[] = [
       "o3": ["low", "medium", "high"],
     },
   },
-  { id: "bedrock", label: "AWS Bedrock", packageName: "builtin", envKey: "AWS_ACCESS_KEY_ID", models: ["anthropic.claude-sonnet-4-6", "amazon.nova-pro-v1:0"] },
   { id: "custom", label: "Custom (OpenAI-compatible)", packageName: "builtin", envKey: "CUSTOM_API_KEY", models: [] },
 ];
 
@@ -268,6 +284,41 @@ export function useAppController() {
   });
 
   const api = window.nexus;
+
+  // Reattach running-session state when the renderer reloads mid-run: main
+  // keeps the agent run alive and holds its run slot until it finishes.
+  useActiveRunHydration(api, {
+    markRunning: (runs) => {
+      setRunningSessionIds((current) => {
+        const next = new Set(current);
+        for (const run of runs) next.add(run.sessionId);
+        return next;
+      });
+      setRunStartedAtBySession((curr) => {
+        const next = { ...curr };
+        for (const run of runs) {
+          if (next[run.sessionId] === undefined) next[run.sessionId] = Number(run.startedAt) || Date.now();
+        }
+        return next;
+      });
+    },
+    pruneRunning: (sessionIds) => {
+      if (!sessionIds.length) return;
+      const drop = new Set(sessionIds);
+      setRunningSessionIds((current) => {
+        let changed = false;
+        const next = new Set(current);
+        for (const id of drop) if (next.has(id)) { next.delete(id); changed = true; }
+        return changed ? next : current;
+      });
+      setRunStartedAtBySession((curr) => {
+        let changed = false;
+        const next = { ...curr };
+        for (const id of drop) if (next[id] !== undefined) { delete next[id]; changed = true; }
+        return changed ? next : curr;
+      });
+    },
+  });
 
   useEffect(() => {
     void Promise.all([
@@ -1262,6 +1313,25 @@ export function useAppController() {
     }
   }
 
+  /** Reload projects + the active project's sessions without disturbing the
+   *  active session (used after background/scheduled runs create sessions). */
+  async function refreshSessions() {
+    try {
+      const projectList =
+        (await (api as { listProjectsSummary?: () => Promise<ProjectRecord[]> }).listProjectsSummary?.()) ??
+        (await api.listProjects());
+      setProjects(projectList);
+      const current = activeProjectRef.current;
+      if (!current) return;
+      const fresh = await api.listSessions(current.id);
+      if (Array.isArray(fresh)) setSessions(sortSessionsByUpdatedAt(fresh as unknown as SessionRecord[]));
+      const updatedActive = projectList.find((project) => project.id === current.id);
+      if (updatedActive) setActiveProject(updatedActive);
+    } catch (error) {
+      console.error("Failed to refresh sessions", error);
+    }
+  }
+
   return {
     projects,
     activeProject,
@@ -1311,6 +1381,7 @@ export function useAppController() {
     setSkillsEnabled,
     installedSkills,
     refreshSkills,
+    refreshSessions,
     rulesEnabled,
     setRulesEnabled,
     confirmDialog,

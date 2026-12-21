@@ -152,8 +152,11 @@ export const KNOWN_MODEL_CONTEXT_WINDOWS: Record<string, number> = {
   "deepseek-chat": 131_072,
   "deepseek-r1": 131_072,
   "deepseek-v3": 131_072,
-  "deepseek-v4.1-flash": 131_072,
-  "deepseek-v4.1-flash-free": 131_072,
+  "deepseek-v4-pro": 1_048_576,
+  "deepseek-v4-flash": 1_048_576,
+  "deepseek-v4.1-flash": 1_048_576,
+  "deepseek-v4.1-flash-free": 1_048_576,
+  "deepseek-flash": 131_072,
 
   // Meta LLaMA
   "llama-3.3-70b-instruct": 131_072,
@@ -174,22 +177,54 @@ export const KNOWN_MODEL_CONTEXT_WINDOWS: Record<string, number> = {
   "qwen-2.5-coder-32b-instruct": 131_072,
   "qwen3.5:4b": 32_768,
   "qwen3.8-max-prime": 1_000_000,
+  "qwen4-max": 1_000_000,
+  "qwen3.7-plus": 1_000_000,
+  "qwen3.7-flash": 1_000_000,
+  "qwen3.7-max": 1_000_000,
+  "qwen3.8-flash": 1_000_000,
+  "qwen3-next-80b-a3b-instruct": 262_144,
+  "qwen-3-32b": 131_072,
 
   // NVIDIA
-  "nemotron-3-ultra-550b-a55b": 1_048_576,
+  "nemotron-3-ultra-550b-a55b": 262_144,
   "nemotron-3.5-super-vl": 1_048_576,
   "nemotron-3.5-super-vl-120b-a12b": 1_048_576,
+  "nemotron-3.5-lightning": 262_144,
+  "gpt-oss-120b": 131_072,
 
   // Zai / GLM
-  "glm-4.7-flash": 200_000,
-  "glm-4.5": 128_000,
-  "glm-4.7": 128_000,
-  "glm-5": 128_000,
-  "glm-5.3": 128_000,
-  "glm-5.3-flash": 128_000,
+  "glm-4.7-flash": 131_072,
+  "glm-4.5": 131_072,
+  "glm-4.5-air": 131_072,
+  "glm-4.6": 202_752,
+  "glm-4.7": 202_752,
+  "glm-5": 204_800,
+  "glm-5.1": 204_800,
+  "glm-5.2": 1_048_576,
+  "glm-5.3": 1_048_576,
+  "glm-5.3-flash": 1_048_576,
+  "glm-5.3-flashx": 1_048_576,
+  "glm-5.4": 1_048_576,
 
   // Moonshot / Kimi
-  "kimi-k3": 262_144,
+  "kimi-k2.5": 262_144,
+  "kimi-k2.6": 262_144,
+  "kimi-k3": 1_048_576,
+  "kimi-k3.1-pro": 1_048_576,
+
+  // MiniMax
+  "minimax-m4": 1_048_576,
+  "minimax-m4-highspeed": 1_048_576,
+  "minimax-m3.1-flash": 1_048_576,
+  "minimax-m3": 1_048_576,
+  "minimax-m2.7": 196_608,
+  "minimax-m2.5": 65_536,
+
+  // Xiaomi MiMo
+  "mimo-v2-pro": 131_072,
+  "mimo-v2-flash": 131_072,
+  "mimo-v2.6-pro": 1_048_576,
+  "mimo-v2.6-flash": 1_048_576,
 };
 
 export const KNOWN_MODEL_MAX_OUTPUTS: Record<string, number> = {

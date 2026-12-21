@@ -53,6 +53,7 @@ function openAiBaseFor(config: ClientProviderConfig): string {
   if (raw) return raw;
   switch (config.provider) {
     case "openrouter": return "https://openrouter.ai/api/v1";
+    case "tokenrouter": return "https://api.tokenrouter.com/v1";
     case "opencode-zen": return "https://opencode.ai/zen/v1";
     case "together": return "https://api.together.xyz/v1";
     case "fireworks": return "https://api.fireworks.ai/inference/v1";
@@ -60,9 +61,25 @@ function openAiBaseFor(config: ClientProviderConfig): string {
     case "groq": return "https://api.groq.com/openai/v1";
     case "xai": return "https://api.x.ai/v1";
     case "mistral": return "https://api.mistral.ai/v1";
+    case "zai": return "https://api.z.ai/api/paas/v4";
+    case "moonshot": return "https://api.moonshot.ai/v1";
+    case "nvidia": return "https://integrate.api.nvidia.com/v1";
+    case "mimo": return "https://api.xiaomimimo.com/v1";
+    case "minimax": return "https://api.minimax.io/v1";
+    case "qwen": return "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
+    case "cerebras": return "https://api.cerebras.ai/v1";
     default: return "https://api.openai.com/v1";
   }
 }
+
+// Providers with a built-in wire protocol / default base URL. Everything else
+// (plugins, ad-hoc gateways) must supply an explicit baseUrl.
+const BUILTIN_PROVIDERS = new Set([
+  "openai", "anthropic", "google", "azure", "custom", "ollama",
+  "together", "fireworks", "openrouter", "tokenrouter", "deepseek", "groq",
+  "xai", "mistral", "opencode-zen", "zai", "moonshot", "nvidia", "mimo",
+  "minimax", "qwen", "cerebras",
+]);
 
 export interface ClientFactoryOptions {
   reasoningEffort?: string;
@@ -110,7 +127,7 @@ export async function createChatClient(config: ClientProviderConfig, modelName: 
   }
 
   // Plugin-registered providers: OpenAI-compatible with a mandatory base URL.
-  if (!["openai", "anthropic", "google", "azure", "bedrock", "custom", "ollama", "together", "fireworks", "openrouter", "deepseek", "groq", "xai", "mistral", "opencode-zen"].includes(provider)) {
+  if (!BUILTIN_PROVIDERS.has(provider)) {
     const baseUrl = (config.baseUrl || "").trim();
     if (!baseUrl) throw new Error(`Provider "${providerId}" needs a base URL.`);
     return createOpenAICompatClient({

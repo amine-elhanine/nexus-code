@@ -5,11 +5,19 @@
 // monolithic registration and are exercised by test/renderer-security and
 // test/ipc-adversarial.
 
-import { app, BrowserWindow, ipcMain, shell, session, protocol, net } from "electron";
+import { app, BrowserWindow, ipcMain, shell, session, protocol, net, Notification, Tray, Menu, nativeImage } from "electron";
 import path from "node:path";
 import { existsSync, promises as fs } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { setApprovalNotifier } from "./approval-service.js";
+import { setApprovalNotifier, cancelCommandApprovals } from "./approval-service.js";
+import { getAppSettings, listScheduledJobs, saveScheduledJobs, listChannels, getGatewayBindings, saveGatewayBindings } from "./store.js";
+import { cancelCommandRun } from "./command-service.js";
+import { ScheduledJobsService } from "./scheduled-jobs-service.js";
+import { createScheduledJobExecutor } from "./scheduled-runner.js";
+import { registerSchedulerRoutes } from "./ipc/scheduler-routes.js";
+import { GatewayService } from "./gateway/gateway-service.js";
+import { createGatewayRunner } from "./gateway/gateway-runner.js";
+import { registerChannelRoutes } from "./ipc/channel-routes.js";
 import { onNotebookJobProgress, recoverInterruptedJobs } from "./notebook-jobs.js";
 import { recoverInterruptedGenerationJobs } from "./notebook-generation-jobs.js";
 import { terminalService } from "./terminal-service.js";
@@ -59,6 +67,7 @@ if (!hasSingleInstanceLock) {
   app.on("second-instance", () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
+      if (!mainWindow.isVisible()) mainWindow.show();
       mainWindow.focus();
     }
   });
@@ -76,6 +85,49 @@ let activeSessionId: string | null = null;
 let activeProjectRoot: string | null = null;
 let settings: AgentSettings = { model: process.env.OPENAI_MODEL || "gpt-4.1-mini", baseUrl: process.env.OPENAI_BASE_URL || "" };
 const activeRunSessions = new Set<string>();
+const activeRunStartedAt = new Map<string, number>();
+// Phase 0 background runtime: keep the scheduler alive in the system tray
+// after the window is closed. Off by default (closing the window still quits).
+let backgroundMode = false;
+let isQuitting = false;
+let tray: Tray | null = null;
+let scheduledJobsService: ScheduledJobsService | null = null;
+let gatewayService: GatewayService | null = null;
+
+function ensureTray() {
+  if (tray) return;
+  try {
+    const iconPath = getAppIcon();
+    if (!iconPath) return;
+    const image = nativeImage.createFromPath(iconPath);
+    if (image.isEmpty()) return;
+    const trayImage = image.resize({ width: 16, height: 16 });
+    tray = new Tray(trayImage);
+    tray.setToolTip("Nexus — scheduled tasks can run while the window is closed");
+    tray.setContextMenu(Menu.buildFromTemplate([
+      {
+        label: "Open Nexus",
+        click: () => {
+          if (mainWindow) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        },
+      },
+      { type: "separator" },
+      { label: "Quit Nexus", click: () => { isQuitting = true; app.quit(); } },
+    ]));
+    tray.on("click", () => {
+      if (!mainWindow) return;
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    });
+  } catch {
+    tray = null;
+  }
+}
 
 const CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -169,7 +221,19 @@ function createWindow() {
       event.preventDefault();
     }
   });
-  setApprovalNotifier((request) => mainWindow?.webContents.send("command:approval-request", request));
+  mainWindow.on("close", (event) => {
+    // Background mode: closing the window hides it to the tray so scheduled
+    // tasks keep firing. An explicit quit (tray menu / app.quit) still exits.
+    if (!backgroundMode || isQuitting) return;
+    event.preventDefault();
+    mainWindow?.hide();
+  });
+  setApprovalNotifier((request) => {
+    // Chat-owned runs are answered with inline buttons by the gateway; the
+    // desktop approval modal only handles runs initiated in the app.
+    if (gatewayService?.ownsRun(request.runId)) return;
+    mainWindow?.webContents.send("command:approval-request", request);
+  });
   onNotebookJobProgress((progress) => mainWindow?.webContents.send("notebook:progress", progress));
 }
 
@@ -229,6 +293,7 @@ const ipcContext: MainIpcContext = {
     set: (next) => { settings = next; },
   },
   activeRunSessions,
+  activeRunStartedAt,
   // Assigned by registerUserQuestionRoutes below, before any agent route can
   // invoke it (runs cannot start before registration finishes).
   askUserBlocking: () => { throw new Error("ask_user bridge is not ready yet."); },
@@ -321,7 +386,88 @@ app.whenReady().then(async () => {
   registerAgentRoutes(ipcContext);
   registerHomeRunRoutes(ipcContext);
 
+  // Scheduled (cron) tasks: persistent jobs + unattended executor. The same
+  // service runs headless in scripts/scheduler-daemon.mjs.
+  scheduledJobsService = new ScheduledJobsService({
+    store: { load: listScheduledJobs, save: saveScheduledJobs },
+    executor: createScheduledJobExecutor(),
+    cancelActiveRun: (sessionId) => {
+      cancelCommandRun(sessionId);
+      cancelCommandApprovals(sessionId);
+    },
+    onChanged: (jobs) => {
+      mainWindow?.webContents.send("scheduler:changed", jobs);
+    },
+    onRunFinished: (job, run) => {
+      const body = run.status === "success"
+        ? (run.responsePreview || "Run finished.")
+        : (run.error || "Run failed.");
+      try {
+        if (Notification.isSupported()) {
+          new Notification({
+            title: `Scheduled task: ${job.name} — ${run.status}`,
+            body: String(body).slice(0, 240),
+          }).show();
+        }
+      } catch { /* notifications are best-effort */ }
+      mainWindow?.webContents.send("scheduler:run-finished", { jobId: job.id, run });
+    },
+    onEvent: (_jobId, sessionId, event) => {
+      if (sessionId && event && typeof event === "object") {
+        emitFor(sessionId, event as Omit<AgentEvent, "sessionId" | "timestamp">);
+      }
+    },
+  });
+  registerSchedulerRoutes(ipcContext, scheduledJobsService, {
+    onBackgroundModeChanged: (enabled) => {
+      backgroundMode = enabled;
+      if (enabled) {
+        ensureTray();
+      } else {
+        tray?.destroy();
+        tray = null;
+      }
+    },
+  });
+
+  // Omnichannel gateway: chat platforms (Telegram) talk to the same agent
+  // runtime through persistent per-chat session bindings.
+  gatewayService = new GatewayService({
+    store: { loadBindings: getGatewayBindings, saveBindings: saveGatewayBindings },
+    runner: createGatewayRunner(),
+    cancelRun: (sessionId) => {
+      cancelCommandRun(sessionId);
+      cancelCommandApprovals(sessionId);
+    },
+    logger: (message) => console.log(message),
+    onChanged: (status) => {
+      mainWindow?.webContents.send("gateway:status", status);
+    },
+    onRunFinished: (info) => {
+      mainWindow?.webContents.send("gateway:run-finished", info);
+      try {
+        if (Notification.isSupported()) {
+          const body = info.error ? info.error : info.cancelled ? "Run cancelled." : (info.result?.response || "Run finished.");
+          new Notification({
+            title: `Channel: ${info.channelName} — ${info.cancelled ? "cancelled" : info.error ? "failed" : "done"}`,
+            body: String(body).slice(0, 240),
+          }).show();
+        }
+      } catch { /* notifications are best-effort */ }
+    },
+  });
+  registerChannelRoutes(ipcContext, gatewayService);
+  void listChannels()
+    .then((channels) => gatewayService?.reload(channels))
+    .catch((error) => console.error("[gateway] failed to start:", error));
+
+  backgroundMode = (await getAppSettings().catch(() => ({})) as { runInBackground?: boolean }).runInBackground === true;
+  if (backgroundMode) ensureTray();
+
   createWindow();
+  void scheduledJobsService.start().catch((error) => {
+    console.error("[scheduler] failed to start:", error);
+  });
   // Silent startup update check (packaged builds only — dev runs report
   // up-to-date locally). Delayed so it never slows down launch.
   if (app.isPackaged) {
@@ -329,7 +475,14 @@ app.whenReady().then(async () => {
       void updaterService.check(true).catch(() => {});
     }, 15000);
   }
-  app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  app.on("activate", () => {
+    if (mainWindow && !mainWindow.isVisible()) {
+      mainWindow.show();
+      mainWindow.focus();
+      return;
+    }
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
 });
 // Async child-process shutdown. before-quit cannot await (the process exits
 // once the handler returns), which previously let the app quit before daemon
@@ -338,11 +491,32 @@ app.whenReady().then(async () => {
 // child-process owner, then re-enter quit. The shutdownDone guard makes the
 // second pass fall through.
 let shutdownChildrenDone = false;
+app.on("before-quit", () => { isQuitting = true; });
 app.on("will-quit", (event) => {
   if (shutdownChildrenDone) return;
   event.preventDefault();
+  isQuitting = true;
   void (async () => {
     try {
+      scheduledJobsService?.stop({ cancelRunning: true });
+      if (scheduledJobsService) {
+        // Give in-flight scheduled runs a brief window to record their
+        // cancelled state before quitting, but never block exit on a stuck run.
+        await Promise.race([
+          scheduledJobsService.waitForIdle().catch(() => undefined),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      }
+      if (gatewayService) {
+        const gateway = gatewayService;
+        await Promise.race([
+          (async () => {
+            await gateway.stop({ cancelRunning: true }).catch(() => undefined);
+            await gateway.waitForIdle().catch(() => undefined);
+          })(),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      }
       await Promise.allSettled([
         daemonService.stopAllDaemons(),
         stopAllPluginProcesses(),
@@ -355,4 +529,7 @@ app.on("will-quit", (event) => {
     app.quit();
   })();
 });
-app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
+app.on("window-all-closed", () => {
+  if (backgroundMode) return;
+  if (process.platform !== "darwin") app.quit();
+});

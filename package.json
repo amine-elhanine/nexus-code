@@ -30,6 +30,11 @@
     "dist": "npm run build && electron-builder",
     "dist:dir": "npm run build && electron-builder --dir",
     "cli": "node scripts/agent-cli.mjs",
+    "scheduler:daemon": "node scripts/scheduler-daemon.mjs",
+    "scheduler:list": "node scripts/scheduler-daemon.mjs --list",
+    "scheduler:tick": "node scripts/scheduler-daemon.mjs --once",
+    "gateway:daemon": "node scripts/gateway-daemon.mjs",
+    "gateway:check": "node scripts/gateway-daemon.mjs --check",
     "eval:agent": "npm run build:electron && node scripts/eval-agent.mjs",
     "eval:notebook": "npm run build:electron && node scripts/eval-notebook.mjs",
     "test:terminal-ipc": "npm run build:electron && node test/verify-terminal-ipc.mjs"

@@ -224,10 +224,12 @@ export type RunLaneIo<T extends RunResult = RunResult> = {
 /** Slot lifecycle wrapper: acquire → run → release, with run bookkeeping. */
 export async function withRunSlot<T>(io: Pick<RunLaneIo, "ctx" | "sessionId">, fn: () => Promise<T>): Promise<T> {
   await acquireRunSlot(io.ctx.activeRunSessions, io.sessionId);
+  io.ctx.activeRunStartedAt?.set(io.sessionId, Date.now());
   beginCommandRun(io.sessionId);
   try {
     return await fn();
   } finally {
+    io.ctx.activeRunStartedAt?.delete(io.sessionId);
     releaseRunSlot(io.ctx.activeRunSessions, io.sessionId);
     endCommandRun(io.sessionId);
   }

@@ -28,11 +28,11 @@ const { responseHasVisualBlocks } = await import("../dist-electron/agent/verify-
 
 test("resolveModelMaxOutput resolves modern reasoning and large models while respecting overrides", () => {
   assert.equal(resolveModelMaxOutput("nvidia", "mistralai/mistral-large-4-1t-a52b"), 32_768);
-  assert.equal(resolveModelMaxOutput("nvidia", "nvidia/nemotron-3.5-super-vl"), 32_768);
+  assert.equal(resolveModelMaxOutput("nvidia", "nvidia/nemotron-3.5-super-vl"), 943_718);
   assert.equal(resolveModelMaxOutput("openai", "gpt-5.5"), 65_536);
   assert.equal(resolveModelMaxOutput("anthropic", "claude-opus-4-6"), 64_000);
   assert.equal(resolveModelMaxOutput("google", "gemini-3.7-pro"), 65_536);
-  assert.equal(resolveModelMaxOutput("opencode-zen", "deepseek-v4-pro"), 32_768);
+  assert.equal(resolveModelMaxOutput("opencode-zen", "deepseek-v4-pro"), 393_216);
 
   const overridden = resolveModelMaxOutput("nvidia", "mistralai/mistral-large-4-1t-a52b", {
     id: "nvidia",
