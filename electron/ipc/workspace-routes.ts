@@ -17,19 +17,19 @@ import { getWorkspaceGit, listWorkspaceFiles, readWorkspaceFile, readWorkspaceFi
 import { ensureGitRepo } from "../repo-service.js";
 import { createSessionWorktree, getSessionWorktree, mergeWorktreeToMain, discardSessionWorktree, getSessionWorktreeDiff, isGitRepo } from "../worktree-service.js";
 import { listArtifacts, getArtifact, updateArtifactStatus, type ArtifactStatus } from "../artifacts-service.js";
-import { readSessionTrajectory } from "../trajectory-service.js";
+import { exportSessionTrajectory, readSessionTrajectory } from "../trajectory-service.js";
 import { boundedExecFile } from "../shell-subprocess.js";
 import { runProjectCommand } from "../command-service.js";
 import { ATTACHMENT_EXT_BY_MIME, resolveAttachmentBytes } from "../attachment-utils.js";
 import { clearCheckpoint, popCheckpoint } from "../checkpoint-stack.js";
 import { getSession } from "../store.js";
 import { recordUserFeedback } from "../agent/run-telemetry.js";
-import { recordLessonOutcome } from "../agent/self-improvement.js";
+import { recordLessonOutcome, recordMemoryOutcome, recordSkillOutcome } from "../agent/self-improvement.js";
 import type { MainIpcContext } from "./context.js";
 import {
   assertPayload, WorkspaceReadSchema, WorkspaceWriteSchema, WorkspaceCommandSchema, WorkspaceRevertHunkSchema,
   WorkspaceGitStageSchema, WorkspaceGitCommitSchema, WorkspaceGitCheckoutSchema,
-  WorktreeMergeSchema, ArtifactUpdateStatusSchema, AttachmentSaveSchema, AttachmentReadSchema,
+  WorktreeMergeSchema, ArtifactUpdateStatusSchema, AttachmentSaveSchema, AttachmentReadSchema, TrajectoryExportSchema,
 } from "./schemas.js";
 
 const execFileAsync = boundedExecFile;
@@ -225,9 +225,15 @@ export function registerWorkspaceRoutes(ctx: MainIpcContext): void {
     if (ok && active.sessionId) {
       const telemetryRoot = wt?.worktreePath || root;
       try {
-        const { appliedLessonIds } = await recordUserFeedback(telemetryRoot, active.sessionId, "undone");
+        const { appliedLessonIds, skillsLoaded, factsApplied } = await recordUserFeedback(telemetryRoot, active.sessionId, "undone");
         if (appliedLessonIds.length > 0) {
           await recordLessonOutcome(telemetryRoot, appliedLessonIds, "undone");
+        }
+        if (skillsLoaded.length > 0) {
+          await recordSkillOutcome(telemetryRoot, skillsLoaded, "undone");
+        }
+        if (factsApplied.length > 0) {
+          await recordMemoryOutcome(telemetryRoot, factsApplied, "undone");
         }
       } catch { /* feedback telemetry is best-effort */ }
     }
@@ -306,5 +312,12 @@ export function registerWorkspaceRoutes(ctx: MainIpcContext): void {
   ipcMain.handle("trajectory:get", async (_event, sessionId: string) => {
     const root = ctx.requireRoot();
     return readSessionTrajectory(root, sessionId);
+  });
+  ipcMain.handle("trajectory:export", async (_event, input: { sessionId: string; format?: "jsonl.gz" | "json" | "json.gz" | "summary" }) => {
+    assertPayload(TrajectoryExportSchema, input, "trajectory:export");
+    const root = ctx.requireRoot();
+    const exported = await exportSessionTrajectory(root, input.sessionId, { format: input.format });
+    // Buffers cross IPC as Uint8Array/Buffer; the renderer converts to a Blob.
+    return exported;
   });
 }

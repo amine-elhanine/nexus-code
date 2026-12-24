@@ -89,6 +89,44 @@ export function loadedSkillNamesFromMessages(messages: any[]): string[] {
 export function describeToolCall(name: string, args: any): string {
   if (!args || typeof args !== "object") return "";
   const str = (v: unknown) => (typeof v === "string" ? v : "");
+  // App plugin MCP tools (mcp__presentations__*, mcp__documents__*, …).
+  const mcpMatch = /^mcp__([a-z0-9-]+)__(.+)$/i.exec(name);
+  if (mcpMatch) {
+    const action = mcpMatch[2];
+    const pick = (v: unknown) => (typeof v === "string" && v.trim() ? shortLine(v, 70) : "");
+    switch (action) {
+      case "open_document":
+        return pick(args.path) || pick(args.title) || "open document";
+      case "get_view":
+        if (args.slide != null) return `slide ${args.slide}`;
+        if (args.sheet) return `sheet ${args.sheet}`;
+        if (args.offset != null) return `from paragraph ${args.offset}`;
+        if (args.query) return `"${shortLine(String(args.query), 50)}"`;
+        return "current document";
+      case "update_text":
+        return args.find ? `"${shortLine(String(args.find), 34)}" → "${shortLine(String(args.replace ?? ""), 34)}"` : "edit text";
+      case "delete_slide":
+        return `slide ${args.slide}`;
+      case "append_text":
+        return shortLine(String(args.text || ""), 60) || "append text";
+      case "update_cell":
+        return `${args.sheet ? `${args.sheet}!` : ""}${args.cell || "cell"} = ${shortLine(String(args.value ?? ""), 30)}`;
+      case "delete_row":
+        return `${args.sheet ? `${args.sheet}!` : ""}row ${args.row}`;
+      case "search":
+        return `"${shortLine(String(args.query || ""), 60)}"`;
+      case "write":
+        return pick(args.path) || pick(args.title) || "write note";
+      case "delete_note":
+        return pick(args.path) || pick(args.title) || "delete note";
+      case "delete_document":
+        return "close document";
+      case "list_vaults":
+        return "vaults";
+      default:
+        return shortLine(action.replace(/_/g, " "), 60);
+    }
+  }
   // Backend tools use `file_path`; custom tools use `filePath`.
   const file = str(args.file_path || args.filePath || args.file || args.path);
   switch (name) {

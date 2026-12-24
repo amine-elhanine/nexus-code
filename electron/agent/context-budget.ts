@@ -37,6 +37,12 @@ export type ContextBudgetInput = {
   emit: (type: "status", text: string) => void;
   onEvent: (event: { type: "status"; sessionId: string; text: string; usage: { inputTokens: number; outputTokens: number; totalTokens: number } }) => void;
   sessionId?: string;
+  /**
+   * Fires right before history compaction discards/replaces older turns, so
+   * callers can flush durable memory from the history that is about to be
+   * summarized away. Best-effort: errors/rejections are swallowed.
+   */
+  onBeforeCompaction?: (history: HistoryInput[]) => void | Promise<void>;
 };
 
 export type ContextBudgetSummary = {
@@ -108,8 +114,18 @@ export async function prepareContextBudget(input: ContextBudgetInput): Promise<C
       .filter((t) => t.role === "user" || t.role === "assistant")
       .map((t) => ({ role: t.role as "user" | "assistant", text: t.text }));
   } else if (isSimple) {
+    if (input.onBeforeCompaction) {
+      try {
+        await input.onBeforeCompaction(history);
+      } catch { /* memory flush is best-effort */ }
+    }
     compactedHistory = compactHistory(history, Math.min(3000, historyBudget));
   } else {
+    if (input.onBeforeCompaction) {
+      try {
+        await input.onBeforeCompaction(history);
+      } catch { /* memory flush is best-effort */ }
+    }
     const pct = Math.round((projectedHistoryTokens / modelContextWindow) * 100);
     emit("status", `Auto-compacting context (${formatTokenCount(estimatedHistoryTokens)} / ${formatContextWindow(modelContextWindow)} tokens, ~${pct}% capacity) — condensing history…`);
 

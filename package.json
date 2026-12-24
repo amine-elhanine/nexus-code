@@ -37,6 +37,7 @@
     "gateway:check": "node scripts/gateway-daemon.mjs --check",
     "eval:agent": "npm run build:electron && node scripts/eval-agent.mjs",
     "eval:notebook": "npm run build:electron && node scripts/eval-notebook.mjs",
+    "eval:batch": "npm run build:electron && node scripts/eval-batch.mjs",
     "test:terminal-ipc": "npm run build:electron && node test/verify-terminal-ipc.mjs"
   },
   "build": {
@@ -67,7 +68,7 @@
       "public/**/*"
     ],
     "win": {
-      "icon": "build/icon.png",
+      "icon": "build/icon.ico",
       "target": [
         "nsis",
         "portable"

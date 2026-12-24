@@ -5,7 +5,7 @@ import {
   Folder, FolderOpen, GitBranch, Home, Sparkles, X, Globe, Bot,
   MessageSquare, MoreHorizontal, MoreVertical, PanelLeft, PanelRight, Pencil, Plus, RefreshCw, Search,
   Terminal, Trash2, SlidersHorizontal, Database, Cpu, Brain, Command, TriangleAlert, AppWindow, CheckCircle2,
-  Maximize2, Minimize2, CalendarClock
+  Maximize2, Minimize2, CalendarClock, Puzzle
 } from "lucide-react";
 import { WindowControls } from "./components/common/WindowControls.js";
 import { ConfirmModal } from "./modals/ConfirmModal.js";
@@ -14,6 +14,10 @@ import { ProviderModal } from "./modals/ProviderModal.js";
 import { McpModal } from "./modals/McpModal.js";
 import { SkillsModal } from "./modals/SkillsModal.js";
 import { SettingsModal } from "./modals/SettingsModal.js";
+import { PluginMarketplacePage } from "./modals/PluginMarketplacePage.js";
+import { AppPluginPanel } from "./components/apps/AppPluginPanel.js";
+import { AppPluginIcon } from "./components/apps/AppPluginIcon.js";
+import { getAppPluginMeta } from "./utils/appPlugins.js";
 import { CommandPalette } from "./components/ui/CommandPalette.js";
 import { DaemonsModal } from "./components/daemons/DaemonsModal.js";
 import { ScheduledJobsModal } from "./components/scheduler/ScheduledJobsModal.js";
@@ -194,10 +198,8 @@ export function App() {
     liveEventsBySession,
     undoRun,
     undoLatest,
-    undoLevels,
     canUndo,
     undoing,
-    keepChanges,
     switchModel,
     switchEffort,
     handleProvidersChange,
@@ -335,6 +337,7 @@ export function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showScheduledJobs, setShowScheduledJobs] = useState(false);
   const [showChannels, setShowChannels] = useState(false);
+  const [showMarketplace, setShowMarketplace] = useState(false);
   const [settingsInitialSection, setSettingsInitialSection] = useState<string | undefined>(undefined);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [attachmentPreview, setAttachmentPreview] = useState<ChatAttachment | null>(null);
@@ -441,11 +444,232 @@ export function App() {
   const [diffTabOpen, setDiffTabOpen] = useState(false);
   const [terminalTabOpen, setTerminalTabOpen] = useState(false);
   const [memoryTabOpen, setMemoryTabOpen] = useState(false);
+  const [appPanelsByMode, setAppPanelsByMode] = useState<{
+    home: string[];
+    code: string[];
+    notebook: string[];
+  }>({ home: [], code: [], notebook: [] });
+  const [homeAppPanelRequest, setHomeAppPanelRequest] = useState<{ appId: string; token: number } | null>(null);
+  const [notebookAppTab, setNotebookAppTab] = useState<string>("");
   const [showAddTabMenu, setShowAddTabMenu] = useState(false);
   const tabsScrollRef = useRef<HTMLDivElement | null>(null);
   const addBtnRef = useRef<HTMLButtonElement | null>(null);
   const addTabWrapperRef = useRef<HTMLDivElement | null>(null);
   const [menuPositionStyle, setMenuPositionStyle] = useState<React.CSSProperties>({});
+
+  // App plugin workspaces (Marketplace → Apps → Open): each plugin runs in the
+  // modes configured for it (Home / Code / Notebook). Open routes to the
+  // plugin's configured mode (current mode when allowed, else its first mode)
+  // and focuses that mode's right-sidebar workspace.
+  const openAppPanel = useCallback(
+    (appId: string, modes?: string[]) => {
+      const meta = getAppPluginMeta(appId);
+      if (!meta) return false;
+      type PanelMode = "home" | "code" | "notebook";
+      const validModes = (modes && modes.length ? modes : ["home", "code", "notebook"])
+        .filter((mode): mode is PanelMode => mode === "home" || mode === "code" || mode === "notebook");
+      const configured: PanelMode[] = validModes.length ? validModes : ["home", "code", "notebook"];
+      const currentArea: PanelMode = area === "home" || area === "code" || area === "notebook" ? area : "home";
+      const targetMode: PanelMode = configured.includes(currentArea) ? currentArea : configured[0];
+      setAppPanelsByMode((prev) =>
+        prev[targetMode].includes(appId)
+          ? prev
+          : { ...prev, [targetMode]: [...prev[targetMode], appId] }
+      );
+      if (targetMode === "code") {
+        setCodeRightSidebarOpen(true);
+        setCodeRightSidebarTab(`app:${appId}`);
+        if (area !== "code") void enterCode();
+        if (!activeSession && activeProject) void createSession();
+      } else if (targetMode === "home") {
+        setHomeAppPanelRequest({ appId, token: Date.now() + Math.random() });
+        if (area !== "home") setArea("home");
+      } else {
+        setNotebookAppTab(`app:${appId}`);
+        if (area !== "notebook") setArea("notebook");
+      }
+      return true;
+    },
+    [area, activeSession, activeProject, enterCode, createSession, setArea]
+  );
+
+  // Agent-first plugin usage (Marketplace → Apps → "Use with agent"): route
+  // straight into the agent composer in the app's configured mode with a
+  // starter prompt — the agent drives the app itself (automate_app / MCP
+  // tools / the built-in Browser) instead of opening it externally.
+  const useAppWithAgent = useCallback(
+    (appId: string, appName: string, modes?: string[]) => {
+      type PanelMode = "home" | "code" | "notebook";
+      const validModes = (modes && modes.length ? modes : ["home", "code", "notebook"]).filter(
+        (mode): mode is PanelMode => mode === "home" || mode === "code" || mode === "notebook"
+      );
+      const configured: PanelMode[] = validModes.length ? validModes : ["home", "code", "notebook"];
+      const currentArea: PanelMode = area === "home" || area === "code" || area === "notebook" ? area : "home";
+      const targetMode: PanelMode = configured.includes(currentArea) ? currentArea : configured[0];
+      const starter = `Use ${appName} to `;
+      setShowMarketplace(false);
+      if (targetMode === "code") {
+        if (area !== "code") void enterCode();
+        setDraft(starter);
+      } else if (targetMode === "notebook") {
+        if (area !== "notebook") setArea("notebook");
+        notebook.setDraft(starter);
+      } else {
+        if (area !== "home") setArea("home");
+        home.setDraft(starter);
+      }
+      void appId;
+    },
+    [area, enterCode, home, notebook, setArea, setDraft]
+  );
+
+  const removeAppPanelFromMode = useCallback((mode: "home" | "code" | "notebook", appId: string) => {
+    setAppPanelsByMode((prev) => ({ ...prev, [mode]: prev[mode].filter((id) => id !== appId) }));
+  }, []);
+
+  const closeCodeAppPanel = useCallback(
+    (appId: string) => {
+      const tabId = `app:${appId}`;
+      const remaining = appPanelsByMode.code.filter((id) => id !== appId);
+      setAppPanelsByMode((prev) => ({ ...prev, code: prev.code.filter((id) => id !== appId) }));
+      if (codeRightSidebarTab !== tabId) return;
+      if (remaining.length > 0) {
+        setCodeRightSidebarTab(`app:${remaining[remaining.length - 1]}`);
+      } else if (openFiles.length > 0) {
+        setCodeRightSidebarTab("editor");
+      } else if (diffTabOpen) {
+        setCodeRightSidebarTab("diff");
+      } else if (terminalTabOpen) {
+        setCodeRightSidebarTab("terminal");
+      } else if (inspectorTabOpen) {
+        setCodeRightSidebarTab("inspector");
+      } else if (memoryTabOpen) {
+        setCodeRightSidebarTab("memory");
+      } else if (codeSelectedArtifact) {
+        setCodeRightSidebarTab("artifact");
+      } else if (codeBrowserTabs.length > 0) {
+        setCodeRightSidebarTab(codeBrowserTabs[codeBrowserTabs.length - 1].id);
+      } else {
+        setCodeRightSidebarOpen(false);
+      }
+    },
+    [
+      appPanelsByMode.code,
+      codeRightSidebarTab,
+      openFiles.length,
+      diffTabOpen,
+      terminalTabOpen,
+      inspectorTabOpen,
+      memoryTabOpen,
+      codeSelectedArtifact,
+      codeBrowserTabs,
+    ]
+  );
+
+  const closeNotebookAppPanel = useCallback(
+    (appId: string) => {
+      const tabId = `app:${appId}`;
+      const remaining = appPanelsByMode.notebook.filter((id) => id !== appId);
+      setAppPanelsByMode((prev) => ({ ...prev, notebook: prev.notebook.filter((id) => id !== appId) }));
+      if (notebookAppTab === tabId) {
+        setNotebookAppTab(remaining.length ? `app:${remaining[remaining.length - 1]}` : "");
+      }
+    },
+    [appPanelsByMode.notebook, notebookAppTab]
+  );
+
+  const activeNotebookAppTab = (() => {
+    const list = appPanelsByMode.notebook;
+    if (!list.length) return "";
+    if (notebookAppTab.startsWith("app:") && list.includes(notebookAppTab.slice(4))) return notebookAppTab;
+    return `app:${list[0]}`;
+  })();
+
+  // When a plugin's configured modes change in Marketplace → Apps, drop that
+  // plugin's open workspace from modes it is no longer enabled for.
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const list = (event as CustomEvent).detail;
+      if (!Array.isArray(list)) return;
+      const modesById = new Map<string, string[]>();
+      for (const entry of list) {
+        if (entry && typeof entry.id === "string") {
+          modesById.set(entry.id, Array.isArray(entry.modes) ? entry.modes.map((mode: unknown) => String(mode)) : []);
+        }
+      }
+      setAppPanelsByMode((prev) => {
+        const next = { home: [...prev.home], code: [...prev.code], notebook: [...prev.notebook] };
+        let changed = false;
+        for (const mode of ["home", "code", "notebook"] as const) {
+          next[mode] = next[mode].filter((appId) => {
+            const modes = modesById.get(appId);
+            const allowed = !modes || modes.length === 0 || modes.includes(mode);
+            if (!allowed) changed = true;
+            return allowed;
+          });
+        }
+        return changed ? next : prev;
+      });
+    };
+    window.addEventListener("nexus:app-plugin-modes-changed", handler);
+    return () => window.removeEventListener("nexus:app-plugin-modes-changed", handler);
+  }, []);
+
+  // If the active Code app panel was removed (tab closed or mode disabled),
+  // fall back to another open tab or close the sidebar.
+  useEffect(() => {
+    if (!codeRightSidebarTab.startsWith("app:")) return;
+    const appId = codeRightSidebarTab.slice(4);
+    if (appPanelsByMode.code.includes(appId)) return;
+    const remaining = appPanelsByMode.code;
+    if (remaining.length > 0) {
+      setCodeRightSidebarTab(`app:${remaining[remaining.length - 1]}`);
+    } else if (openFiles.length > 0) {
+      setCodeRightSidebarTab("editor");
+    } else if (diffTabOpen) {
+      setCodeRightSidebarTab("diff");
+    } else if (terminalTabOpen) {
+      setCodeRightSidebarTab("terminal");
+    } else if (inspectorTabOpen) {
+      setCodeRightSidebarTab("inspector");
+    } else if (memoryTabOpen) {
+      setCodeRightSidebarTab("memory");
+    } else if (codeSelectedArtifact) {
+      setCodeRightSidebarTab("artifact");
+    } else if (codeBrowserTabs.length > 0) {
+      setCodeRightSidebarTab(codeBrowserTabs[codeBrowserTabs.length - 1].id);
+    } else {
+      setCodeRightSidebarOpen(false);
+    }
+  }, [
+    appPanelsByMode.code,
+    codeRightSidebarTab,
+    openFiles.length,
+    diffTabOpen,
+    terminalTabOpen,
+    inspectorTabOpen,
+    memoryTabOpen,
+    codeSelectedArtifact,
+    codeBrowserTabs,
+  ]);
+
+  // When an agent MCP tool opens/selects a document, focus the matching app
+  // panel in the mode the agent ran in (payload.mode) or the current mode.
+  useEffect(() => {
+    if (typeof api?.onAppResourcesChanged !== "function") return;
+    const off = api.onAppResourcesChanged((payload) => {
+      if (!payload?.openPanel || !payload.appId) return;
+      if (!getAppPluginMeta(payload.appId)) return;
+      const payloadMode =
+        payload.mode === "home" || payload.mode === "code" || payload.mode === "notebook"
+          ? payload.mode
+          : undefined;
+      openAppPanel(payload.appId, payloadMode ? [payloadMode] : undefined);
+    });
+    return () => {
+      if (typeof off === "function") off();
+    };
+  }, [api, openAppPanel]);
 
   const handleToggleAddMenu = (e?: React.MouseEvent) => {
     e?.stopPropagation();
@@ -1405,6 +1629,14 @@ export function App() {
             </button>
             <button
               className="footer-btn"
+              onClick={() => setShowMarketplace(true)}
+              title="Plugin Marketplace"
+            >
+              <Puzzle size={14} />
+              <span>Marketplace</span>
+            </button>
+            <button
+              className="footer-btn"
               onClick={() => openSettingsSection("appearance")}
               title="Settings (⌘,)"
             >
@@ -1444,6 +1676,10 @@ export function App() {
                   contextUsage={getSessionContextUsage(home.activeSession)}
                   activeSessionId={home.activeSession?.id}
                   sessionTitle={home.activeSession?.title}
+                  appPanels={appPanelsByMode.home}
+                  appPanelRequest={homeAppPanelRequest}
+                  appPanelSessionId={home.activeSession?.id || "default"}
+                  onCloseAppPanel={(appId) => removeAppPanelFromMode("home", appId)}
                   homeFiles={home.homeFiles}
                   homeSessionFiles={home.homeSessionFiles}
                   onRefreshSessionFiles={() => {
@@ -1581,12 +1817,6 @@ export function App() {
                         providers={providers}
                         definitions={providerDefinitions}
                         files={files}
-                        checkpointId={activeSession?.checkpointId}
-                        diffCount={diff.length}
-                        diffFiles={diff}
-                        undoLevels={undoLevels}
-                        onUndoRun={(id) => void undoRun(id)}
-                        onKeepChanges={() => void keepChanges()}
                         onOpenDiff={() => {
                           setDiffTabOpen(true);
                           setCodeRightSidebarOpen(true);
@@ -1954,6 +2184,42 @@ export function App() {
                                 </button>
                               </div>
                             )}
+
+                            {appPanelsByMode.code.map((panelAppId) => {
+                              const meta = getAppPluginMeta(panelAppId);
+                              if (!meta) return null;
+                              const tabId = `app:${panelAppId}`;
+                              return (
+                                <div
+                                  key={tabId}
+                                  role="button"
+                                  tabIndex={0}
+                                  className={`sidebar-tab app-plugin-tab ${codeRightSidebarTab === tabId ? "active" : ""}`}
+                                  onClick={() => {
+                                    setCodeRightSidebarTab(tabId);
+                                    setCodeRightSidebarOpen(true);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ") setCodeRightSidebarTab(tabId);
+                                  }}
+                                  title={`${meta.title} — MCP ${meta.mcpServer}`}
+                                >
+                                  <AppPluginIcon appId={panelAppId} size={12} />
+                                  <span className="sidebar-tab-text">{meta.title}</span>
+                                  <button
+                                    type="button"
+                                    className="sidebar-tab-close-btn"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      closeCodeAppPanel(panelAppId);
+                                    }}
+                                    title={`Close ${meta.title}`}
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                </div>
+                              );
+                            })}
 
                             {/* + Add Tab Button with Dropdown (inside the scroll container right next to the tabs) */}
                             <div className="sidebar-tab-add-wrapper" ref={addTabWrapperRef}>
@@ -2328,6 +2594,36 @@ export function App() {
                               />
                             </div>
                           )}
+
+                          {/* App plugin document workspaces (Presentations / Documents / Spreadsheets / Notes) */}
+                          {appPanelsByMode.code.map((panelAppId) => {
+                            const meta = getAppPluginMeta(panelAppId);
+                            if (!meta) return null;
+                            const tabId = `app:${panelAppId}`;
+                            return (
+                              <div
+                                key={tabId}
+                                className="app-panel-tab-host"
+                                style={{
+                                  display: codeRightSidebarTab === tabId ? "flex" : "none",
+                                  flexDirection: "column",
+                                  flex: 1,
+                                  minHeight: 0,
+                                  width: "100%",
+                                  height: "100%",
+                                  overflow: "hidden",
+                                }}
+                              >
+                                <AppPluginPanel
+                                  appId={panelAppId}
+                                  sessionId={activeSession?.id || "default"}
+                                  mode="code"
+                                  workspaceFiles={files}
+                                  onCloseTab={() => closeCodeAppPanel(panelAppId)}
+                                />
+                              </div>
+                            );
+                          })}
                         </div>
                       </aside>
                     )}
@@ -2336,8 +2632,10 @@ export function App() {
               )}
 
               {area === "notebook" && (
-                <NotebookView
-                  notebooks={notebook.notebooks}
+                <div className="notebook-area-shell">
+                  <div className="notebook-area-main">
+                    <NotebookView
+                      notebooks={notebook.notebooks}
                   sourceCounts={notebook.sourceCounts}
                   activeNotebook={notebook.activeNotebook}
                   setActiveNotebook={(nb) => notebook.enterNotebook(nb)}
@@ -2552,7 +2850,95 @@ export function App() {
                   onOpenProviders={() => setShowProviders(true)}
                   hasProvider={providers.length > 0}
                   customCommands={customCommands}
-                />
+                    />
+                  </div>
+                  {appPanelsByMode.notebook.length > 0 && (
+                    <aside
+                      className="workbench-right-sidebar app-plugin-dock"
+                      style={{
+                        width: 460,
+                        minWidth: 320,
+                        maxWidth: "60%",
+                        height: "100%",
+                        borderLeft: "1px solid var(--border-default)",
+                        background: "var(--bg-surface)",
+                        display: "flex",
+                        flexDirection: "column",
+                        position: "relative",
+                        zIndex: 10,
+                        flexShrink: 0,
+                      }}
+                    >
+                      <div className="sidebar-tab-strip">
+                        <div className="sidebar-tabs-scroll-container">
+                          {appPanelsByMode.notebook.map((panelAppId) => {
+                            const meta = getAppPluginMeta(panelAppId);
+                            if (!meta) return null;
+                            const tabId = `app:${panelAppId}`;
+                            return (
+                              <div
+                                key={tabId}
+                                role="button"
+                                tabIndex={0}
+                                className={`sidebar-tab app-plugin-tab ${activeNotebookAppTab === tabId ? "active" : ""}`}
+                                onClick={() => setNotebookAppTab(tabId)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") setNotebookAppTab(tabId);
+                                }}
+                                title={`${meta.title} — MCP ${meta.mcpServer}`}
+                              >
+                                <AppPluginIcon appId={panelAppId} size={12} />
+                                <span className="sidebar-tab-text">{meta.title}</span>
+                                <button
+                                  type="button"
+                                  className="sidebar-tab-close-btn"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    closeNotebookAppPanel(panelAppId);
+                                  }}
+                                  title={`Close ${meta.title}`}
+                                >
+                                  <X size={11} />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div style={{ flex: 1 }} />
+                      </div>
+                      <div style={{ display: "flex", flex: 1, minHeight: 0, width: "100%", height: "100%", position: "relative" }}>
+                        {appPanelsByMode.notebook.map((panelAppId) => {
+                          const meta = getAppPluginMeta(panelAppId);
+                          if (!meta) return null;
+                          const tabId = `app:${panelAppId}`;
+                          return (
+                            <div
+                              key={tabId}
+                              className="app-panel-tab-host"
+                              style={{
+                                display: activeNotebookAppTab === tabId ? "flex" : "none",
+                                flexDirection: "column",
+                                flex: 1,
+                                minHeight: 0,
+                                width: "100%",
+                                height: "100%",
+                                overflow: "hidden",
+                              }}
+                            >
+                              <AppPluginPanel
+                                appId={panelAppId}
+                                sessionId={notebook.activeChat?.id || "notebook"}
+                                mode="notebook"
+                                workspaceFiles={[]}
+                                onCloseTab={() => closeNotebookAppPanel(panelAppId)}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </aside>
+                  )}
+                </div>
               )}
             </Suspense>
           </ErrorBoundary>
@@ -2642,6 +3028,19 @@ export function App() {
           onQuitAndInstall={() => void api.quitAndInstallUpdate()}
           onClose={() => setShowSettings(false)}
           initialSection={settingsInitialSection}
+        />
+      )}
+
+      {showMarketplace && (
+        <PluginMarketplacePage
+          hasProject={Boolean(activeProject)}
+          activeMode={area}
+          onClose={() => setShowMarketplace(false)}
+          onOpenAppPanel={(appId, modes) => {
+            setShowMarketplace(false);
+            openAppPanel(appId, modes);
+          }}
+          onUseAppWithAgent={useAppWithAgent}
         />
       )}
 

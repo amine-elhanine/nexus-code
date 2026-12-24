@@ -20,10 +20,10 @@ export type AgentUsage = {
   supervisorModel?: string;
 };
 export type AgentContextBreakdownEntry = { label: string; tokens: number };
-export type AgentContextSnapshot = { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean; breakdown?: AgentContextBreakdownEntry[]; /** Run-cumulative exact input + cache-hit tokens for the hover-card cache rate. */ cacheInputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number };
+export type AgentContextSnapshot = { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean; /** Provider/model the snapshot was computed for (differs from the session model after a failover swap). */ providerId?: string; model?: string; breakdown?: AgentContextBreakdownEntry[]; /** Run-cumulative exact input + cache-hit tokens for the hover-card cache rate. */ cacheInputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number };
 /** Renderer-facing context meter snapshot: the last persisted AgentContextSnapshot
  *  flattened onto the usage shape the model/context line components consume. */
-export type AgentContextUsageSnapshot = AgentUsage & { contextWindow?: number; compactionThreshold?: number; usedTokens?: number; breakdown?: AgentContextBreakdownEntry[]; cacheInputTokens?: number };
+export type AgentContextUsageSnapshot = AgentUsage & { contextWindow?: number; compactionThreshold?: number; usedTokens?: number; providerId?: string; model?: string; breakdown?: AgentContextBreakdownEntry[]; cacheInputTokens?: number };
 export function formatCost(cost: number | null | undefined): string {
   return cost == null ? "—" : `~$${cost.toFixed(4)}`;
 }

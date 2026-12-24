@@ -302,10 +302,25 @@ export const AppSettingsSaveSchema = z.object({
   notebookVisionModel: NonEmptyString.optional(),
   theme: z.string().max(40).optional(),
   runInBackground: z.boolean().optional(),
+  executionBackend: z.object({
+    kind: z.enum(["local", "docker", "ssh"]),
+    dockerImage: z.string().max(200).optional(),
+    sshTarget: z.string().max(200).optional(),
+    sshPort: z.number().int().min(1).max(65535).optional(),
+    sshRoot: z.string().max(500).optional(),
+  }).strict().optional(),
 }).strict();
 
 export const SandboxConfigSaveSchema = z.object({
   commandSandbox: z.enum(["off", "auto", "strict"]),
+}).strict();
+
+export const ExecutionBackendSaveSchema = z.object({
+  kind: z.enum(["local", "docker", "ssh"]),
+  dockerImage: z.string().max(200).optional(),
+  sshTarget: z.string().max(200).optional(),
+  sshPort: z.number().int().min(1).max(65535).optional(),
+  sshRoot: z.string().max(500).optional(),
 }).strict();
 
 export const EmbeddingProviderUpsertSchema = NotebookEmbeddingProviderSchema;
@@ -430,6 +445,31 @@ export const SelfImproveLessonDeleteSchema = z.object({
 
 export const SelfImproveSkillPromoteSchema = z.object({
   skillPath: z.string().min(1).max(2_048),
+}).strict();
+
+export const SelfImproveSkillCandidateSchema = z.object({
+  id: z.string().min(1).max(120),
+}).strict();
+
+export const SkillsHubInstallSchema = z.object({
+  hubSkillId: z.string().min(1).max(200),
+  scope: z.enum(["global", "project"]).optional(),
+}).strict();
+
+export const SkillsHubInstallUrlSchema = z.object({
+  url: z.string().min(8).max(2048),
+  scope: z.enum(["global", "project"]).optional(),
+}).strict();
+
+export const MigrationApplySchema = z.object({
+  source: z.enum(["claude", "cursor", "codex", "openclaw"]),
+  itemIds: z.array(z.string().min(1).max(200)).max(200).optional(),
+  importKeys: z.boolean().optional(),
+}).strict();
+
+export const TrajectoryExportSchema = z.object({
+  sessionId: z.string().min(1).max(200),
+  format: z.enum(["jsonl.gz", "json", "json.gz", "summary"]).optional(),
 }).strict();
 
 export const VisualRegisterSchema = z.string().min(1).max(512_000);

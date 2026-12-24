@@ -12,7 +12,8 @@ import {
 import { ensureHomeDir } from "../home-service.js";
 import { resolveSupervisorRunConfig } from "../agent/supervisor-orchestrator.js";
 import { recordUserFeedback } from "../agent/run-telemetry.js";
-import { recordLessonOutcome } from "../agent/self-improvement.js";
+import { recordLessonOutcome, recordMemoryOutcome, recordSkillOutcome } from "../agent/self-improvement.js";
+import { createStoreSessionSearch } from "../session-search-store.js";
 import { enqueueSteeringMessage, clearSteeringQueue } from "../agent/steering-queue.js";
 import {
   runProjectAgent, RunCancelledError, isContinueRequest, getLastRunCheckpoint, loadLastRunCheckpoint,
@@ -233,6 +234,7 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
           agentBackend: backend,
           editPolicy,
           supervisor,
+          searchSessionHistory: createStoreSessionSearch(root),
           resumeMessages: stored?.messages ?? null,
           resumePlanItems: stored?.planItems ?? lastPlan ?? null,
           resumeNote,
@@ -376,9 +378,15 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
       }
       if (telemetryRoot) {
         const runFeedback = payload.feedback === "up" ? "positive" : payload.feedback === "down" ? "negative" : "none";
-        const { appliedLessonIds } = await recordUserFeedback(telemetryRoot, payload.sessionId, runFeedback);
+        const { appliedLessonIds, skillsLoaded, factsApplied } = await recordUserFeedback(telemetryRoot, payload.sessionId, runFeedback);
         if (appliedLessonIds.length > 0 && (payload.feedback === "up" || payload.feedback === "down")) {
           await recordLessonOutcome(telemetryRoot, appliedLessonIds, payload.feedback === "up" ? "passed" : "failed");
+        }
+        if (skillsLoaded.length > 0 && (payload.feedback === "up" || payload.feedback === "down")) {
+          await recordSkillOutcome(telemetryRoot, skillsLoaded, payload.feedback === "up" ? "passed" : "failed");
+        }
+        if (factsApplied.length > 0 && (payload.feedback === "up" || payload.feedback === "down")) {
+          await recordMemoryOutcome(telemetryRoot, factsApplied, payload.feedback === "up" ? "passed" : "failed");
         }
       }
     } catch { /* telemetry is best-effort */ }

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { FolderOpen, Puzzle, Trash2, Upload, Plus, FileCode2, File, X, Search, Sparkles, BookOpen, Layers, Check } from "lucide-react";
+import { FolderOpen, Puzzle, Trash2, Upload, Plus, FileCode2, File, X, Search, Sparkles, BookOpen, Layers, Check, Download } from "lucide-react";
 import { ConfirmModal } from "../../modals/ConfirmModal.js";
 import { Toggle } from "../common/Toggle.js";
 import type { SkillInfo } from "../../types.js";
@@ -105,6 +105,12 @@ export function SkillsManager({
   const [newSkillModes, setNewSkillModes] = useState<string[]>([]);
   const [savingModesPath, setSavingModesPath] = useState("");
   const [changingScopePath, setChangingScopePath] = useState("");
+  const [hubOpen, setHubOpen] = useState(false);
+  const [hubEntries, setHubEntries] = useState<Array<{ id: string; name: string; description: string; pluginName: string; version?: string; author?: string; modes: string[]; installed: boolean; installedScope?: string }>>([]);
+  const [hubLoading, setHubLoading] = useState(false);
+  const [hubUrl, setHubUrl] = useState("");
+  const [hubBusyId, setHubBusyId] = useState("");
+  const [hubNote, setHubNote] = useState("");
 
   const api = window.nexus;
 
@@ -126,6 +132,58 @@ export function SkillsManager({
       window.dispatchEvent(new CustomEvent("skills:updated"));
     } catch (loadFail) {
       setLoadError(loadFail instanceof Error ? loadFail.message : "Unable to list skills.");
+    }
+  }
+
+  async function refreshHub() {
+    setHubLoading(true);
+    setHubNote("");
+    try {
+      const list = await api.listHubSkills();
+      setHubEntries(Array.isArray(list) ? list : []);
+    } catch (error) {
+      setHubNote(error instanceof Error ? error.message : "Could not load the Skills Hub.");
+    } finally {
+      setHubLoading(false);
+    }
+  }
+
+  async function toggleHub() {
+    const next = !hubOpen;
+    setHubOpen(next);
+    if (next) await refreshHub();
+  }
+
+  async function handleInstallHub(entry: { id: string; name: string }) {
+    setHubBusyId(entry.id);
+    setHubNote("");
+    try {
+      const installed = await api.installHubSkill({ hubSkillId: entry.id, scope: "global" });
+      setHubNote(`Installed "${installed?.name || entry.name}" into the Global library.`);
+      await reload();
+      await refreshHub();
+    } catch (error) {
+      setHubNote(error instanceof Error ? error.message : "Could not install skill.");
+    } finally {
+      setHubBusyId("");
+    }
+  }
+
+  async function handleInstallHubUrl() {
+    const url = hubUrl.trim();
+    if (!url) return;
+    setHubBusyId("url");
+    setHubNote("");
+    try {
+      const installed = await api.installHubSkillFromUrl({ url, scope: "global" });
+      setHubNote(`Installed "${installed?.name || "skill"}" from URL into the Global library.`);
+      setHubUrl("");
+      await reload();
+      if (hubOpen) await refreshHub();
+    } catch (error) {
+      setHubNote(error instanceof Error ? error.message : "Could not install skill from URL.");
+    } finally {
+      setHubBusyId("");
     }
   }
 
@@ -688,6 +746,90 @@ export function SkillsManager({
             </>
           )}
         </div>
+      </div>
+
+      <div className="skills-hub-panel" style={{ marginTop: 12 }}>
+        <div className="skills-top-banner" style={{ marginBottom: 8 }}>
+          <div className="skills-top-banner-info">
+            <strong>
+              <Layers size={14} style={{ color: "var(--nexus-bright)" }} /> Skills Hub
+            </strong>
+            <small>Install skills bundled in your Marketplace plugin sources, or from an https skill archive (.zip) / SKILL.md URL.</small>
+          </div>
+          <button
+            className="skills-action-btn"
+            style={{ width: "auto", padding: "4px 10px", fontSize: 11, gap: 4, display: "inline-flex" }}
+            onClick={() => void toggleHub()}
+          >
+            {hubOpen ? "Hide" : "Browse hub"}{hubLoading ? "…" : ""}
+          </button>
+        </div>
+        {hubOpen && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {hubEntries.length === 0 ? (
+              <small style={{ color: "var(--muted)", fontSize: 11 }}>
+                {hubLoading
+                  ? "Loading Skills Hub catalog…"
+                  : "No hub skills found. Add a Marketplace plugin source that includes a skills/ folder, then refresh."}
+              </small>
+            ) : (
+              hubEntries.map((entry) => (
+                <div key={entry.id} className="skills-card" style={{ cursor: "default" }}>
+                  <div className="skills-card-main">
+                    <span className="skills-card-icon"><Layers size={14} /></span>
+                    <div className="skills-card-content">
+                      <div className="skills-card-title-row">
+                        <strong className="skills-card-title">{entry.name}</strong>
+                        <span className="skills-badge global">{entry.pluginName}{entry.version ? ` v${entry.version}` : ""}</span>
+                      </div>
+                      <p className="skills-card-desc">{entry.description || "No description provided."}</p>
+                      <div className="skills-card-footer">
+                        <span className="skills-mode-pill">{modesLabel(entry.modes)}</span>
+                        {entry.installed ? (
+                          <small style={{ color: "var(--muted)", fontSize: 10 }}>
+                            Installed{entry.installedScope ? ` · ${entry.installedScope}` : ""}
+                          </small>
+                        ) : (
+                          <button
+                            className="skills-action-btn"
+                            style={{ width: "auto", padding: "2px 8px", fontSize: 10, display: "inline-flex", gap: 4 }}
+                            disabled={hubBusyId === entry.id}
+                            onClick={() => void handleInstallHub(entry)}
+                          >
+                            <Download size={11} /> {hubBusyId === entry.id ? "Installing…" : "Install"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                className="skills-search-input"
+                style={{ flex: 1 }}
+                placeholder="https://…/skill.zip or …/SKILL.md"
+                value={hubUrl}
+                onChange={(e) => setHubUrl(e.target.value)}
+              />
+              <button
+                className="skills-action-btn"
+                style={{ width: "auto", padding: "4px 10px", fontSize: 10, gap: 4, display: "inline-flex" }}
+                disabled={hubBusyId === "url" || !hubUrl.trim()}
+                onClick={() => void handleInstallHubUrl()}
+              >
+                <Download size={11} /> {hubBusyId === "url" ? "Installing…" : "Install from URL"}
+              </button>
+            </div>
+          </div>
+        )}
+        {!!hubNote && (
+          <div className="settings-note" style={{ marginTop: 8 }}>
+            <Sparkles size={12} />
+            <span>{hubNote}</span>
+          </div>
+        )}
       </div>
 
       {deleteTarget && (

@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { uid } from "./uid.js";
 import type { ScheduledJobRecord } from "./scheduled-jobs-types.js";
 import type { ChannelConfig, GatewayBindings } from "./channel-types.js";
+import type { ExecutionBackendConfig } from "./execution-backends.js";
 
 // Lazy Electron access (plain-node safe for unit tests): under node,
 // require("electron") resolves to the binary path string, so all property
@@ -67,6 +68,8 @@ export type AppSettings = {
   searchBackend?: SearchBackend;
   /** OS-level command sandbox for agent shell runs. "auto" = macOS sandbox-exec / Linux bwrap when available; Windows degrades to env scoping. */
   commandSandbox?: "off" | "auto" | "strict";
+  /** Where agent shell commands execute: local shell (default), a per-run Docker container, or SSH. */
+  executionBackend?: ExecutionBackendConfig;
   searchSearxngBaseUrl?: string;
   /** safeStorage-sealed API keys (ENCRYPTED_PREFIX values). */
   searchApiKeys?: Partial<Record<"tavily" | "brave" | "exa", string>>;
@@ -127,8 +130,25 @@ export type SessionBranchGroup = { allVariants: SessionBranchVariant[]; activeId
  *  pre-existing records. Scheduled/CLI/gateway runs are tagged so the UI and
  *  analytics can tell unattended work apart. */
 export type SessionOrigin = "desktop" | "cli" | "gateway" | "scheduler";
-export type SessionRecord = { id: string; title: string; createdAt: string; updatedAt: string; memory: string; checkpointId?: string; checkpointIds?: string[]; usage?: AgentUsage; branches?: Record<string, SessionBranchGroup>; origin?: SessionOrigin; messages: Array<{ role: "user" | "assistant" | "event"; text: string; images?: string[]; attachments?: ChatAttachment[]; kind?: "status" | "tool" | "token" | "assistant" | "plan" | "error" | "usage" | "context" | "subagent" | "artifact" | "thinking" | "stream-reset"; createdAt: string; plan?: Array<{ content: string; status: "pending" | "in_progress" | "completed" }>; usage?: AgentUsage; context?: { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean }; subagent?: SubagentItem; artifact?: unknown; detail?: string; userFeedback?: "up" | "down" }>; model?: { providerId: string; model: string; effort?: string } };
-type PersistedState = { stateVersion?: number; projects: ProjectRecord[]; providers: ProviderConfig[]; embeddingProviders?: EmbeddingProviderConfig[]; mcpServers?: McpServerConfig[]; skills?: SkillsConfig; hooks?: HooksConfig; trustedHookHashes?: Record<string, string>; rules?: RulesConfig; appSettings?: AppSettings; pluginRegistry?: PluginRegistryConfig; pluginStates?: Record<string, PersistedPluginState>; notebookParser?: NotebookParserConfig; homeSessions?: SessionRecord[]; homeMemory?: string; scheduledJobs?: ScheduledJobRecord[]; channels?: ChannelConfig[]; gatewayBindings?: GatewayBindings };
+export type SessionRecord = { id: string; title: string; createdAt: string; updatedAt: string; memory: string; checkpointId?: string; checkpointIds?: string[]; usage?: AgentUsage; branches?: Record<string, SessionBranchGroup>; origin?: SessionOrigin; messages: Array<{ role: "user" | "assistant" | "event"; text: string; images?: string[]; attachments?: ChatAttachment[]; kind?: "status" | "tool" | "token" | "assistant" | "plan" | "error" | "usage" | "context" | "subagent" | "artifact" | "thinking" | "stream-reset"; createdAt: string; plan?: Array<{ content: string; status: "pending" | "in_progress" | "completed" }>; usage?: AgentUsage; context?: { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean; providerId?: string; model?: string }; subagent?: SubagentItem; artifact?: unknown; detail?: string; userFeedback?: "up" | "down" }>; model?: { providerId: string; model: string; effort?: string } };
+export type ConnectedAppRecord = { connected: boolean; connectedAt?: string };
+/** A file/resource opened inside an app plugin's right-sidebar workspace, scoped to a session. */
+export type AppResourceRecord = {
+  id: string;
+  appId: string;
+  sessionId: string;
+  name: string;
+  originalPath: string;
+  storedPath: string;
+  imported: boolean;
+  /** Mode the resource was opened from (home/code/notebook). */
+  mode?: string;
+  active?: boolean;
+  size?: number;
+  openedAt: string;
+  updatedAt: string;
+};
+type PersistedState = { stateVersion?: number; projects: ProjectRecord[]; providers: ProviderConfig[]; embeddingProviders?: EmbeddingProviderConfig[]; mcpServers?: McpServerConfig[]; skills?: SkillsConfig; hooks?: HooksConfig; trustedHookHashes?: Record<string, string>; rules?: RulesConfig; appSettings?: AppSettings; pluginRegistry?: PluginRegistryConfig; pluginStates?: Record<string, PersistedPluginState>; connectedApps?: Record<string, ConnectedAppRecord>; appPluginModes?: Record<string, string[]>; sessionResources?: Record<string, AppResourceRecord[]>; notebookParser?: NotebookParserConfig; homeSessions?: SessionRecord[]; homeMemory?: string; scheduledJobs?: ScheduledJobRecord[]; channels?: ChannelConfig[]; gatewayBindings?: GatewayBindings };
 
 let cache: PersistedState | null = null;
 
@@ -458,6 +478,9 @@ async function doEnsureLoaded(): Promise<PersistedState> {
     cache.scheduledJobs = cache.scheduledJobs || [];
     cache.channels = cache.channels || [];
     cache.gatewayBindings = cache.gatewayBindings && typeof cache.gatewayBindings === "object" ? cache.gatewayBindings : {};
+    cache.connectedApps = cache.connectedApps && typeof cache.connectedApps === "object" ? cache.connectedApps : {};
+    cache.appPluginModes = cache.appPluginModes && typeof cache.appPluginModes === "object" ? cache.appPluginModes : {};
+    cache.sessionResources = cache.sessionResources && typeof cache.sessionResources === "object" ? cache.sessionResources : {};
     cache.channels.forEach((channel) => {
       channel.allowedChatIds = Array.isArray(channel.allowedChatIds) ? channel.allowedChatIds.map(String) : [];
       if (channel.token) channel.token = decryptSecret(channel.token, `channel:${channel.id}:token`);
@@ -1560,6 +1583,93 @@ export async function saveGatewayBindings(bindings: GatewayBindings): Promise<vo
   state.gatewayBindings = bindings && typeof bindings === "object" ? structuredClone(bindings) : {};
   await persist();
 }
+// ── Session-scoped app plugin resources (open documents in the sidebar) ─────
+export async function listSessionResources(sessionId: string): Promise<AppResourceRecord[]> {
+  const state = await ensureLoaded();
+  return structuredClone((state.sessionResources || {})[sessionId] || []);
+}
+export async function getSessionResource(sessionId: string, resourceId: string): Promise<AppResourceRecord | undefined> {
+  const list = await listSessionResources(sessionId);
+  return list.find((record) => record.id === resourceId);
+}
+export async function saveSessionResource(sessionId: string, record: AppResourceRecord): Promise<AppResourceRecord[]> {
+  const state = await ensureLoaded();
+  const buckets = { ...(state.sessionResources || {}) };
+  const list = [...(buckets[sessionId] || [])];
+  const next = list.map((entry) =>
+    entry.appId === record.appId && entry.id !== record.id ? { ...entry, active: false } : entry
+  );
+  const stored: AppResourceRecord = { ...record, sessionId, active: true };
+  const idx = next.findIndex((entry) => entry.id === record.id);
+  if (idx >= 0) next[idx] = stored;
+  else next.push(stored);
+  buckets[sessionId] = next;
+  state.sessionResources = buckets;
+  await persist();
+  return structuredClone(next);
+}
+export async function setActiveSessionResource(sessionId: string, appId: string, resourceId: string): Promise<AppResourceRecord[]> {
+  const state = await ensureLoaded();
+  const buckets = { ...(state.sessionResources || {}) };
+  const list = (buckets[sessionId] || []).map((entry) =>
+    entry.appId === appId ? { ...entry, active: entry.id === resourceId } : entry
+  );
+  buckets[sessionId] = list;
+  state.sessionResources = buckets;
+  await persist();
+  return structuredClone(list);
+}
+export async function removeSessionResource(sessionId: string, resourceId: string): Promise<AppResourceRecord[]> {
+  const state = await ensureLoaded();
+  const buckets = { ...(state.sessionResources || {}) };
+  const list = (buckets[sessionId] || []).filter((entry) => entry.id !== resourceId);
+  buckets[sessionId] = list;
+  state.sessionResources = buckets;
+  await persist();
+  return structuredClone(list);
+}
+export async function touchSessionResource(sessionId: string, resourceId: string): Promise<void> {
+  const state = await ensureLoaded();
+  const buckets = state.sessionResources || {};
+  const list = buckets[sessionId];
+  if (!list) return;
+  buckets[sessionId] = list.map((entry) =>
+    entry.id === resourceId ? { ...entry, updatedAt: new Date().toISOString() } : entry
+  );
+  await persist();
+}
+
+// ── Desktop app connectors (Marketplace → Apps) ─────────────────────────────
+export async function getConnectedApps(): Promise<Record<string, ConnectedAppRecord>> {
+  const state = await ensureLoaded();
+  return structuredClone(state.connectedApps || {});
+}
+export async function setConnectedApp(id: string, connected: boolean): Promise<Record<string, ConnectedAppRecord>> {
+  const state = await ensureLoaded();
+  const next: Record<string, ConnectedAppRecord> = { ...(state.connectedApps || {}) };
+  if (connected) next[id] = { connected: true, connectedAt: new Date().toISOString() };
+  else delete next[id];
+  state.connectedApps = next;
+  await persist();
+  return structuredClone(next);
+}
+export async function getAppPluginModes(): Promise<Record<string, string[]>> {
+  const state = await ensureLoaded();
+  const out: Record<string, string[]> = {};
+  for (const [id, modes] of Object.entries(state.appPluginModes || {})) {
+    if (Array.isArray(modes)) out[id] = modes.map((mode) => String(mode));
+  }
+  return out;
+}
+export async function setAppPluginModes(id: string, modes: string[]): Promise<Record<string, string[]>> {
+  const state = await ensureLoaded();
+  const next = { ...(state.appPluginModes || {}) };
+  next[id] = Array.isArray(modes) ? modes.map((mode) => String(mode)) : [];
+  state.appPluginModes = next;
+  await persist();
+  return getAppPluginModes();
+}
+
 export async function getPluginRegistryConfig(): Promise<PluginRegistryConfig> {
   const value = (await ensureLoaded()).pluginRegistry;
   return {

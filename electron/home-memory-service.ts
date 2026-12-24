@@ -25,6 +25,8 @@ export type SemanticCategory = "profile" | "preference" | "context" | "fact" | "
 export interface MemoryCandidate {
   category: SemanticCategory;
   fact: string;
+  /** Exact (or near-exact) existing memory wording this candidate supersedes/corrects. */
+  replaces?: string;
 }
 
 export interface PendingMemoryCandidate extends MemoryCandidate {
@@ -46,6 +48,90 @@ export interface HomeMemoryStructure {
 }
 
 const MAX_RECENT_DELIVERABLES = 5;
+/** Soft capacity budget for Home's shared long-term memory. */
+export const MAX_HOME_MEMORY_ITEMS = 80;
+
+function normalizeFactText(text: string): string {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Low-signal words dropped before similarity scoring so "user prefers X" and
+// "X" compare on content tokens instead of shared boilerplate.
+const FACT_STOPWORDS = new Set([
+  "a", "an", "the", "is", "are", "was", "were", "be", "been", "being", "to", "of", "and", "or",
+  "in", "on", "for", "with", "my", "i", "user", "users", "it", "its", "this", "that", "as", "at",
+  "by", "from", "has", "have", "had", "do", "does", "did", "will", "would", "should", "can", "could",
+  "please", "always", "never", "prefer", "prefers", "preferred", "use", "uses", "using", "about",
+]);
+
+function factTokens(text: string): Set<string> {
+  // Keep single-character numeric tokens ("item 1" vs "item 2" are distinct
+  // facts) while dropping single-letter noise and boilerplate stopwords.
+  const tokens = normalizeFactText(text)
+    .split(" ")
+    .filter((token) => (token.length >= 2 || /\d/.test(token)) && !FACT_STOPWORDS.has(token));
+  return new Set(tokens);
+}
+
+/**
+ * Token Jaccard similarity between two memory bullets (0..1). Used to merge
+ * near-duplicate facts and to resolve paraphrased "replaces" references.
+ */
+export function memoryFactSimilarity(a: string, b: string): number {
+  const na = normalizeFactText(a);
+  const nb = normalizeFactText(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  const ta = factTokens(na);
+  const tb = factTokens(nb);
+  if (!ta.size || !tb.size) return 0;
+  let inter = 0;
+  for (const token of ta) if (tb.has(token)) inter++;
+  if (inter === 0) return 0;
+  const jaccard = inter / (ta.size + tb.size - inter);
+  return Math.round(jaccard * 1000) / 1000;
+}
+
+/**
+ * True when two bullets state the same fact, or one refines the other (a
+ * high-coverage subset with comparable length — e.g. adding a concrete detail).
+ */
+export function isNearDuplicateFact(a: string, b: string): boolean {
+  const na = normalizeFactText(a);
+  const nb = normalizeFactText(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const ta = factTokens(na);
+  const tb = factTokens(nb);
+  if (ta.size && tb.size) {
+    let inter = 0;
+    for (const token of ta) if (tb.has(token)) inter++;
+    if (inter > 0) {
+      const jaccard = inter / (ta.size + tb.size - inter);
+      if (jaccard >= 0.8) return true;
+      const coverage = inter / Math.min(ta.size, tb.size);
+      const lengthRatio = Math.min(na.length, nb.length) / Math.max(na.length, nb.length);
+      if (coverage >= 0.85 && lengthRatio >= 0.5) return true;
+    }
+  }
+  return false;
+}
+
+/** Number of tracked memory items across all memory sections (deliverables excluded). */
+export function countMemoryItems(raw: string): number {
+  const struct = parseHomeMemory(raw);
+  return (
+    struct.profile.length +
+    struct.preferences.length +
+    struct.facts.length +
+    (struct.lessons?.length ?? 0) +
+    struct.context.length
+  );
+}
 
 /**
  * Normalizes a bullet line (stripping leading `- `, `* `, `• `, and whitespace).
@@ -252,6 +338,9 @@ export function formatHomeMemory(struct: HomeMemoryStructure): string {
 
 /**
  * Adds an enduring fact, preference, or context item to the Home memory.
+ * Consolidates instead of appending: an exact duplicate in any section is a
+ * no-op, and a near-duplicate in the target section is replaced by the newer
+ * wording (the newer bullet supersedes the older one).
  */
 export function addMemoryFact(
   raw: string,
@@ -262,21 +351,198 @@ export function addMemoryFact(
   const cleaned = fact.replace(/^[\s\-*•]+/, "").trim().slice(0, 300);
   if (!cleaned) return raw;
 
-  const existsIn = (list: string[]) => list.some((p) => p.toLowerCase() === cleaned.toLowerCase());
-  if (category === "profile") {
-    if (!existsIn(struct.profile)) struct.profile.push(cleaned);
-  } else if (category === "preference") {
-    if (!existsIn(struct.preferences)) struct.preferences.push(cleaned);
-  } else if (category === "fact") {
-    if (!existsIn(struct.facts)) struct.facts.push(cleaned);
-  } else if (category === "lesson") {
-    struct.lessons = struct.lessons || [];
-    if (!existsIn(struct.lessons)) struct.lessons.push(cleaned);
-  } else {
-    if (!existsIn(struct.context)) struct.context.push(cleaned);
+  const sections: string[][] = [
+    struct.profile,
+    struct.preferences,
+    struct.facts,
+    (struct.lessons = struct.lessons || []),
+    struct.context,
+  ];
+  const lower = cleaned.toLowerCase();
+  if (sections.some((list) => list.some((item) => item.toLowerCase().trim() === lower))) {
+    return raw;
   }
 
+  const target =
+    category === "profile"
+      ? struct.profile
+      : category === "preference"
+        ? struct.preferences
+        : category === "lesson"
+          ? (struct.lessons = struct.lessons || [])
+          : category === "context"
+            ? struct.context
+            : struct.facts;
+
+  const nearIndex = target.findIndex((item) => isNearDuplicateFact(item, cleaned));
+  if (nearIndex >= 0) target[nearIndex] = cleaned;
+  else target.push(cleaned);
+
   return formatHomeMemory(struct);
+}
+
+/**
+ * Replaces an existing memory item (exact match first, then high-similarity
+ * near-duplicate) with new wording, optionally moving it to another category.
+ * Returns how many entries were replaced so callers never claim a no-op won.
+ */
+export function replaceMemoryFactWithCount(
+  raw: string,
+  query: string,
+  replacement: string,
+  category?: SemanticCategory
+): { memory: string; replaced: number } {
+  const struct = parseHomeMemory(raw);
+  const target = String(query || "").toLowerCase().trim();
+  const cleaned = String(replacement || "").replace(/^[\s\-*•]+/, "").trim().slice(0, 300);
+  if (!target || !cleaned) return { memory: raw, replaced: 0 };
+
+  const entries: Array<{ cat: SemanticCategory; list: string[] }> = [
+    { cat: "profile", list: struct.profile },
+    { cat: "preference", list: struct.preferences },
+    { cat: "fact", list: struct.facts },
+    { cat: "lesson", list: (struct.lessons = struct.lessons || []) },
+    { cat: "context", list: struct.context },
+  ];
+  let matched: { cat: SemanticCategory; list: string[]; index: number } | null = null;
+  for (const entry of entries) {
+    const index = entry.list.findIndex((item) => item.toLowerCase().trim() === target);
+    if (index >= 0) {
+      matched = { cat: entry.cat, list: entry.list, index };
+      break;
+    }
+  }
+  if (!matched) {
+    // Paraphrased query: accept the closest near-duplicate item instead.
+    let bestScore = -1;
+    for (const entry of entries) {
+      for (let i = 0; i < entry.list.length; i++) {
+        const item = entry.list[i];
+        if (!isNearDuplicateFact(item, query)) continue;
+        const score = memoryFactSimilarity(item, query);
+        if (score > bestScore) {
+          bestScore = score;
+          matched = { cat: entry.cat, list: entry.list, index: i };
+        }
+      }
+    }
+  }
+  if (!matched) return { memory: raw, replaced: 0 };
+  matched.list.splice(matched.index, 1);
+  return {
+    memory: addMemoryFact(formatHomeMemory(struct), category || matched.cat, cleaned),
+    replaced: 1,
+  };
+}
+
+/**
+ * Consolidation pass: collapses near-duplicate bullets (newest wording wins,
+ * as in addMemoryFact), drops items that duplicate a higher-priority section,
+ * and optionally enforces a capacity cap. Deterministic, zero LLM calls.
+ */
+export function consolidateMemory(
+  raw: string,
+  opts: { maxItems?: number } = {}
+): { memory: string; merged: number; removed: number; changed: boolean } {
+  const struct = parseHomeMemory(raw);
+  const sections: Array<{ key: "profile" | "preferences" | "facts" | "lessons" | "context"; list: string[] }> = [
+    { key: "profile", list: struct.profile },
+    { key: "preferences", list: struct.preferences },
+    { key: "facts", list: struct.facts },
+    { key: "lessons", list: (struct.lessons = struct.lessons || []) },
+    { key: "context", list: struct.context },
+  ];
+  let merged = 0;
+  let removed = 0;
+  const seenKeys = new Set<string>();
+  const keptBySection: string[][] = [];
+  for (const section of sections) {
+    const kept: string[] = [];
+    // Walk newest → oldest so newer wording is the representative.
+    for (let i = section.list.length - 1; i >= 0; i--) {
+      const item = String(section.list[i] || "").trim();
+      if (!item) {
+        removed++;
+        continue;
+      }
+      const key = normalizeFactText(item);
+      if (seenKeys.has(key)) {
+        removed++;
+        continue;
+      }
+      const nearIndex = kept.findIndex((existing) => isNearDuplicateFact(existing, item));
+      if (nearIndex >= 0) {
+        // Kept entry is newer (walked first) — drop the older near-duplicate.
+        merged++;
+        continue;
+      }
+      seenKeys.add(key);
+      kept.push(item);
+    }
+    kept.reverse(); // restore oldest → newest order
+    keptBySection.push(kept);
+  }
+  sections.forEach((section, index) => {
+    section.list.length = 0;
+    section.list.push(...keptBySection[index]);
+  });
+  let next = formatHomeMemory(struct);
+  if (opts.maxItems && opts.maxItems > 0) {
+    const before = countMemoryItems(next);
+    next = capMemoryItems(next, opts.maxItems);
+    const after = countMemoryItems(next);
+    removed += Math.max(0, before - after);
+  }
+  return { memory: next, merged, removed, changed: merged + removed > 0 };
+}
+
+/**
+ * Applies a batch of extracted memory candidates with contradiction support:
+ * candidates carrying `replaces` retire the referenced old bullet before the
+ * new fact is added; near-duplicates merge in place. Returns the new memory
+ * plus the facts that actually changed it.
+ */
+export function applyMemoryCandidates(
+  raw: string,
+  candidates: MemoryCandidate[],
+  opts: { maxItems?: number; limit?: number } = {}
+): { memory: string; applied: string[] } {
+  const list = Array.isArray(candidates) ? candidates : [];
+  const limit = Math.max(0, Math.floor(opts.limit ?? 4));
+  const validCategories: SemanticCategory[] = ["profile", "preference", "context", "fact", "lesson"];
+  let next = raw;
+  const applied: string[] = [];
+  for (const candidate of list.slice(0, limit)) {
+    const fact = String(candidate?.fact || "").replace(/\s+/g, " ").trim().slice(0, 200);
+    if (!fact) continue;
+    const cat = validCategories.includes(candidate?.category as SemanticCategory)
+      ? (candidate.category as SemanticCategory)
+      : "fact";
+    const replaces = String(candidate?.replaces || "").trim();
+    let changed = false;
+    if (replaces && replaces.toLowerCase() !== fact.toLowerCase()) {
+      const res = replaceMemoryFactWithCount(next, replaces, fact, cat);
+      if (res.replaced > 0) {
+        next = res.memory;
+        changed = true;
+      }
+    }
+    if (!changed) {
+      const before = next;
+      next = addMemoryFact(next, cat, fact);
+      changed = next !== before;
+    }
+    if (changed) applied.push(fact);
+  }
+  if (opts.maxItems && opts.maxItems > 0) {
+    // Consolidate near-duplicates before evicting anything once memory nears
+    // its capacity budget (periodic consolidation, zero LLM cost).
+    if (countMemoryItems(next) >= Math.ceil(opts.maxItems * 0.8)) {
+      next = consolidateMemory(next, { maxItems: opts.maxItems }).memory;
+    }
+    next = capMemoryItems(next, opts.maxItems);
+  }
+  return { memory: next, applied };
 }
 
 /**
@@ -497,7 +763,8 @@ export function searchMemoryFacts(raw: string, query?: string): string {
 
 /**
  * Parses LLM-produced memory candidates. Accepts raw JSON or fenced JSON of
- * the form { "candidates": [{ "category": "profile|preference|fact|context|lesson", "fact": "..." }] }.
+ * the form { "candidates": [{ "category": "profile|preference|fact|context|lesson", "fact": "...", "replaces": "..." }] }.
+ * `replaces` (optional) names an existing memory bullet the candidate supersedes.
  * Invalid entries are dropped; at most 4 candidates returned.
  */
 export function parseCandidateFacts(text: string): MemoryCandidate[] {
@@ -508,7 +775,9 @@ export function parseCandidateFacts(text: string): MemoryCandidate[] {
     const start = raw.indexOf("{");
     const end = raw.lastIndexOf("}");
     if (start < 0 || end <= start) return [];
-    const parsed = JSON.parse(raw.slice(start, end + 1)) as { candidates?: Array<{ category?: string; fact?: string }> };
+    const parsed = JSON.parse(raw.slice(start, end + 1)) as {
+      candidates?: Array<{ category?: string; fact?: string; replaces?: string }>;
+    };
     const list = Array.isArray(parsed.candidates) ? parsed.candidates : [];
     const validCategories: SemanticCategory[] = ["profile", "preference", "fact", "context", "lesson"];
     const out: MemoryCandidate[] = [];
@@ -520,7 +789,12 @@ export function parseCandidateFacts(text: string): MemoryCandidate[] {
       if (/\|.*\|/.test(fact) || /https?:\/\//.test(fact)) continue;
       const category = (validCategories.includes(cat as SemanticCategory) ? cat : "fact") as SemanticCategory;
       if (out.some((c) => c.fact.toLowerCase() === fact.toLowerCase())) continue;
-      out.push({ category, fact });
+      const replaces = String(item?.replaces || "").replace(/\s+/g, " ").trim().slice(0, 200);
+      out.push({
+        category,
+        fact,
+        ...(replaces && replaces.toLowerCase() !== fact.toLowerCase() ? { replaces } : {}),
+      });
       if (out.length >= 4) break;
     }
     return out;
@@ -600,29 +874,68 @@ export function createHomeMemoryTool(options: {
   onRemember: (category: SemanticCategory, fact: string) => Promise<void> | void;
   /** Returns how many entries were removed, so "forget" can't claim success for a no-op. */
   onForget: (query: string) => Promise<number | void> | number | void;
+  /** Replaces an existing item's wording; returns how many entries changed. */
+  onReplace?: (query: string, replacement: string, category?: SemanticCategory) => Promise<number | void> | number | void;
   /** Optional live memory reader enabling active `search` and `list` recall. */
   onRead?: () => Promise<string> | string;
+  /** Capacity budget. When set, responses report usage and nudge consolidation. */
+  maxItems?: number;
   name?: string;
   description?: string;
 }) {
+  const usageNote = async (): Promise<string> => {
+    try {
+      const raw = options.onRead ? await options.onRead() : "";
+      const used = countMemoryItems(raw);
+      if (options.maxItems && options.maxItems > 0) {
+        const full = used >= options.maxItems;
+        const nearlyFull = used >= Math.floor(options.maxItems * 0.8);
+        return ` Memory usage: ${used}/${options.maxItems} items.${full ? " Memory is FULL — consolidate or replace older items before adding more." : nearlyFull ? " Memory is nearly full — prefer action='replace' over appending." : ""}`;
+      }
+      return used > 0 ? ` Memory currently holds ${used} item(s).` : "";
+    } catch {
+      return "";
+    }
+  };
   return tool(
-    async ({ action, category, fact }: { action: "remember" | "forget" | "search" | "list"; category?: SemanticCategory; fact?: string }) => {
+    async ({
+      action,
+      category,
+      fact,
+      replacement,
+    }: {
+      action: "remember" | "replace" | "forget" | "search" | "list";
+      category?: SemanticCategory;
+      fact?: string;
+      replacement?: string;
+    }) => {
       try {
         const text = String(fact || "").trim();
         if (action === "list" || action === "search") {
           const raw = options.onRead ? await options.onRead() : "";
-          return searchMemoryFacts(raw, action === "search" ? text : undefined);
+          return `${searchMemoryFacts(raw, action === "search" ? text : undefined)}${await usageNote()}`;
         }
         if (action === "remember") {
           if (!text) return "A non-empty fact is required when action='remember'.";
           const cat = category || "preference";
           await options.onRemember(cat, text);
-          return `Successfully saved to long-term memory under [${cat}]: "${text}".`;
+          return `Successfully saved to long-term memory under [${cat}]: "${text}".${await usageNote()}`;
+        }
+        if (action === "replace") {
+          if (!text) return "The exact current wording of the item is required when action='replace'.";
+          const next = String(replacement || "").trim();
+          if (!next) return "A non-empty 'replacement' is required when action='replace'.";
+          if (!options.onReplace) return "Replace is not available for this memory store; use action='forget' then action='remember'.";
+          const replaced = await options.onReplace(text, next, category);
+          if (typeof replaced === "number" && replaced > 0) {
+            return `Replaced ${replaced} memory item(s): "${text}" → "${next}".${await usageNote()}`;
+          }
+          return `No exact match found in memory for "${text}" — nothing was replaced. Use action='search' or 'list' to find exact wording.`;
         }
         if (!text) return "The exact wording of the fact is required when action='forget'.";
         const removed = await options.onForget(text);
         if (typeof removed === "number" && removed > 0) {
-          return `Removed ${removed} item(s) from long-term memory.`;
+          return `Removed ${removed} item(s) from long-term memory.${await usageNote()}`;
         }
         return `No exact match found in memory for "${text}" — nothing was removed. Retry with the exact wording shown in the Memory tab.`;
       } catch (err) {
@@ -633,11 +946,12 @@ export function createHomeMemoryTool(options: {
       name: options.name || "manage_memory",
       description:
         options.description ||
-        "Manage long-term memory shared across all Home chats. Call this tool to remember enduring user details, preferences, or reusable self-improvement lessons, search or list past memory, or forget outdated items. Do NOT call this tool for temporary conversational details. For action='forget', pass the item's EXACT current wording — paraphrases do not match (use action='search' or 'list' first to find exact wording).",
+        "Manage long-term memory shared across all Home chats. Call this tool to remember enduring user details, preferences, or reusable self-improvement lessons, search or list past memory, replace an outdated item's wording, or forget outdated items. Do NOT call this tool for temporary conversational details. Prefer action='replace' over remember+forget when updating existing wording, and watch the reported memory usage when the store is near full. For action='forget'/'replace', pass the item's EXACT current wording — paraphrases do not match (use action='search' or 'list' first to find exact wording).",
       schema: z.object({
-        action: z.enum(["remember", "forget", "search", "list"]).describe("Whether to remember a new fact/lesson, forget an existing one, search memory by keyword, or list all stored memory."),
+        action: z.enum(["remember", "replace", "forget", "search", "list"]).describe("Whether to remember a new fact/lesson, replace an existing item's wording, forget an existing one, search memory by keyword, or list all stored memory."),
         category: z.enum(["profile", "preference", "fact", "context", "lesson"]).optional().describe("Category: 'profile' (role, background, identity), 'preference' (output formats, style, language), 'fact' (durable personal facts), 'lesson' (reusable workflow/self-improvement lessons and pitfalls), or 'context' (ongoing project goals). Defaults to 'preference'."),
-        fact: z.string().optional().default("").describe("The concise fact, preference, lesson, or search/forget query (optional for action='list')."),
+        fact: z.string().optional().default("").describe("The concise fact, preference, lesson, or search/forget/replace query (for action='replace', the EXACT current wording of the item to replace; optional for action='list')."),
+        replacement: z.string().optional().default("").describe("For action='replace': the new wording for the matched item."),
       }),
     }
   );

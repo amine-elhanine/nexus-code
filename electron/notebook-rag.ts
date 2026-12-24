@@ -13,7 +13,10 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { createNotebookAgentBackend } from "./notebook-agent-backend.js";
-import { getAppSettings, getSkillsConfig, listProviders } from "./store.js";
+import { getAppPluginModes, getAppSettings, getConnectedApps, getSkillsConfig, listProviders } from "./store.js";
+import { appAllowsMode, buildConnectedAppsPrompt, listDesktopAppsStatus } from "./desktop-apps-service.js";
+import { buildOpenResourcesPrompt, listAppResources } from "./app-resources-service.js";
+import { createAppPluginMcpTools } from "./app-plugins-mcp.js";
 import { cosine, embedQuery } from "./notebook-embeddings.js";
 import { notebookFlags } from "./notebook-flags.js";
 import type { AgentPromptAsset } from "./prompt-assets.js";
@@ -28,7 +31,7 @@ import {
   type VectorPartition,
 } from "./notebook-library.js";
 import { ensureNotebookAlive, getNotebookMemory, notebookSessionDir, saveNotebookMemory, saveNotebookNote, type NotebookSourceCitation, type NotebookAgentStep } from "./notebook-store.js";
-import { addMemoryFact, createHomeMemoryTool, removeMemoryFactWithCount, selectRelevantHomeMemory } from "./home-memory-service.js";
+import { addMemoryFact, capMemoryItems, createHomeMemoryTool, removeMemoryFactWithCount, replaceMemoryFactWithCount, selectRelevantHomeMemory, MAX_HOME_MEMORY_ITEMS } from "./home-memory-service.js";
 import {
   composeContextBlock,
   composeContextBlockIndexed,
@@ -899,7 +902,53 @@ async function runNotebookAgent(
     const notebookMemoryForPrompt = notebookMemoryRaw
       ? selectRelevantHomeMemory(notebookMemoryRaw, question, 1500)
       : "";
-    const agentTools: AgentTool[] = [searchTool, outlineTool, passageTool, evaluateEvidenceTool, saveNoteTool, ...(skillFilesTool ? [skillFilesTool] : []), ...createFilesystemTools(backend)];
+    // App plugin MCP servers enabled for Notebook mode (Presentations, Documents,
+    // Spreadsheets, Notes when configured for notebook). Opened documents from
+    // the Notebook sidebar dock are session-scoped by the run/chat id.
+    let appPluginTools: AgentTool[] = [];
+    let appPluginContext = "";
+    try {
+      const [connectedAppsMap, appPluginModesMap] = await Promise.all([
+        getConnectedApps().catch(() => ({})),
+        getAppPluginModes().catch(() => ({})),
+      ]);
+      const appStatuses = await listDesktopAppsStatus({ connected: connectedAppsMap, appPluginModes: appPluginModesMap }).catch(() => []);
+      const notebookApps = appStatuses.filter((app) => app.connected && app.mcpServer && appAllowsMode(app.modes, "notebook"));
+      if (notebookApps.length) {
+        let beforeEdit: ((info: { tool: string; files: string[] }) => Promise<string | null>) | undefined;
+        if (notebookEditPolicy === "ask") {
+          const { requestCommandApproval } = await import("./approval-service.js");
+          beforeEdit = async (info) => {
+            const decision = await requestCommandApproval({
+              runId,
+              approvalKey: "file-edit",
+              command: `${info.tool} ${info.files.slice(0, 5).join(", ")}${info.files.length > 5 ? ` (+${info.files.length - 5} more)` : ""}`,
+              cwd: workspace,
+              reason: "Edit approval is on: file changes wait for your confirmation.",
+            });
+            return decision === "deny"
+              ? `Edit denied by the user: ${info.tool} on ${info.files.join(", ")} was not approved. Do not retry the same change; explain what you intended instead.`
+              : null;
+          };
+        }
+        appPluginTools = createAppPluginMcpTools({
+          projectRoot: workspace,
+          sessionId: runId,
+          mode: "notebook",
+          readOnly: false,
+          beforeEdit,
+          connectedAppIds: notebookApps.map((app) => app.id),
+        });
+        const nbAllowedAppIds = new Set(notebookApps.map((app) => app.id));
+        const openResources = (await listAppResources(runId).catch(() => []))
+          .filter((record) => nbAllowedAppIds.has(record.appId));
+        appPluginContext = [
+          buildConnectedAppsPrompt(notebookApps),
+          buildOpenResourcesPrompt(openResources, notebookApps),
+        ].filter(Boolean).join("\n\n");
+      }
+    } catch { /* app plugins are optional */ }
+    const agentTools: AgentTool[] = [searchTool, outlineTool, passageTool, evaluateEvidenceTool, saveNoteTool, ...(skillFilesTool ? [skillFilesTool] : []), ...createFilesystemTools(backend), ...appPluginTools];
     // Notebook-scoped long-term memory (Phase 3 unification): the SAME shared
     // primitive Home uses (createHomeMemoryTool), with notebook-scoped
     // storage — what the assistant learns INSIDE this notebook's research
@@ -907,18 +956,25 @@ async function runNotebookAgent(
     try {
       const memoryTool = createHomeMemoryTool({
         name: "manage_notebook_memory",
+        maxItems: MAX_HOME_MEMORY_ITEMS,
         description:
-          "Manage this notebook's long-term memory (scoped to this notebook, separate from Home's global memory). Call when the user asks you to remember something, states an enduring preference about how to study/summarize/answer for THIS notebook (tone, language, depth, focus areas), or asks to forget a past preference. For action='forget', pass the item's EXACT current wording.",
+          "Manage this notebook's long-term memory (scoped to this notebook, separate from Home's global memory). Call when the user asks you to remember something, states an enduring preference about how to study/summarize/answer for THIS notebook (tone, language, depth, focus areas), replace outdated wording, or asks to forget a past preference. Prefer action='replace' over remember+forget when updating an existing item. For action='forget'/'replace', pass the item's EXACT current wording.",
         onRead: async () => await getNotebookMemory(notebookId).catch(() => ""),
         onRemember: async (category, fact) => {
           const latest = await getNotebookMemory(notebookId).catch(() => "");
-          await saveNotebookMemory(notebookId, addMemoryFact(latest, category, fact));
+          await saveNotebookMemory(notebookId, capMemoryItems(addMemoryFact(latest, category, fact), MAX_HOME_MEMORY_ITEMS));
         },
         onForget: async (query) => {
           const latest = await getNotebookMemory(notebookId).catch(() => "");
           const { memory: next, removed } = removeMemoryFactWithCount(latest, query);
           if (removed > 0) await saveNotebookMemory(notebookId, next);
           return removed;
+        },
+        onReplace: async (query, replacement, category) => {
+          const latest = await getNotebookMemory(notebookId).catch(() => "");
+          const res = replaceMemoryFactWithCount(latest, query, replacement, category);
+          if (res.replaced > 0) await saveNotebookMemory(notebookId, capMemoryItems(res.memory, MAX_HOME_MEMORY_ITEMS));
+          return res.replaced;
         },
       });
       agentTools.push(memoryTool);
@@ -944,7 +1000,7 @@ ${skillNote ? `\n${skillNote}` : ""}
 Notebook files: ${summary.files.join(", ") || "(none)"}
 Headings: ${summary.headings.slice(0, 30).join(" | ") || "(none)"}
 Terms: ${summary.terms.slice(0, 40).join(", ") || "(none)"}${options.instructions ? `\nNotebook instructions:\n${options.instructions}` : ""}${notebookMemoryForPrompt ? `\nNotebook memory (manage with \`manage_notebook_memory\`):\n${notebookMemoryForPrompt}` : ""}`;
-    const systemPrompt = systemPromptText + buildSkillsSection(skillListings, skillDirs);
+    const systemPrompt = systemPromptText + (appPluginContext ? `\n\n${appPluginContext}` : "") + buildSkillsSection(skillListings, skillDirs);
     let lastToolSig: string | null = null;
     let toolRepeatCount = 0;
     const prior = historyToChatMessages(history);

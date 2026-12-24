@@ -10,14 +10,22 @@ import { ipcMain, dialog } from "electron";
 import path from "node:path";
 import {
   getHooksConfig, getRulesConfig, getSkillsConfig, saveHooksConfig, saveRulesConfig, saveSkillsConfig,
+  getHomeMemory, mutateHomeMemory,
 } from "../store.js";
 import {
   changeSkillScope, createSkill, deleteSkill, ensureSkillSourceDirs, importSkill, listAllSkills, openSkillsFolder,
   readSkillContent, setSkillModes,
 } from "../skills-service.js";
 import type { MainIpcContext } from "./context.js";
-import { assertPayload, ConfigToggleSchema, SkillsImportSchema, SkillCreateSchema, SkillSetModesSchema, SkillChangeScopeSchema, SelfImproveLessonDeleteSchema, SelfImproveSkillPromoteSchema } from "./schemas.js";
-import { deleteLesson, loadLessons, promoteDraftSkill } from "../agent/self-improvement.js";
+import { assertPayload, ConfigToggleSchema, SkillsImportSchema, SkillCreateSchema, SkillSetModesSchema, SkillChangeScopeSchema, SelfImproveLessonDeleteSchema, SelfImproveSkillPromoteSchema, SelfImproveSkillCandidateSchema, SkillsHubInstallSchema, SkillsHubInstallUrlSchema } from "./schemas.js";
+import { listHubSkills, installHubSkill, installHubSkillFromUrl } from "../skills-hub-service.js";
+import {
+  applySkillPatchCandidate, deleteLesson, dismissSkillPatchCandidate, loadLessons, loadMemoryStats, loadSkillCandidates, loadSkillStats,
+  promoteDraftSkill,
+} from "../agent/self-improvement.js";
+import { ensureHomeDir } from "../home-service.js";
+import { consolidateMemory, countMemoryItems, MAX_HOME_MEMORY_ITEMS } from "../home-memory-service.js";
+import { buildUserModel, formatUserModel } from "../user-model.js";
 import { summarizeTelemetry } from "../agent/run-telemetry.js";
 
 export function registerSkillsRoutes(ctx: MainIpcContext): void {
@@ -100,6 +108,24 @@ export function registerSkillsRoutes(ctx: MainIpcContext): void {
     const root = scope === "project" ? ctx.requireRoot() : (ctx.active().projectRoot || "");
     return openSkillsFolder(scope, root);
   });
+  ipcMain.handle("skills:hub:list", async () => {
+    const root = ctx.active().projectRoot || "";
+    return listHubSkills(root || null);
+  });
+  ipcMain.handle("skills:hub:install", async (_event, input: { hubSkillId: string; scope?: "global" | "project" }) => {
+    assertPayload(SkillsHubInstallSchema, input, "skills:hub:install");
+    const root = input.scope === "project" ? ctx.requireRoot() : (ctx.active().projectRoot || "");
+    const res = await installHubSkill(root, input);
+    ctx.window()?.webContents.send("skills:changed");
+    return res;
+  });
+  ipcMain.handle("skills:hub:install-url", async (_event, input: { url: string; scope?: "global" | "project" }) => {
+    assertPayload(SkillsHubInstallUrlSchema, input, "skills:hub:install-url");
+    const root = input.scope === "project" ? ctx.requireRoot() : (ctx.active().projectRoot || "");
+    const res = await installHubSkillFromUrl(root, input);
+    ctx.window()?.webContents.send("skills:changed");
+    return res;
+  });
   ipcMain.handle("self-improve:lessons:list", () => {
     const root = ctx.active().projectRoot;
     return root ? loadLessons(root) : [];
@@ -132,5 +158,55 @@ export function registerSkillsRoutes(ctx: MainIpcContext): void {
     const res = await promoteDraftSkill(input.skillPath, ctx.active().projectRoot);
     ctx.window()?.webContents.send("skills:changed");
     return res;
+  });
+  // Insights root: the active Code project, or the Home data root when no
+  // project is open (Home runs write skill telemetry under the Home root).
+  const insightsRoot = async (): Promise<string> =>
+    ctx.active().projectRoot || (await ensureHomeDir().catch(() => ""));
+  ipcMain.handle("self-improve:skills:stats", async () => {
+    const root = await insightsRoot();
+    return root ? loadSkillStats(root) : [];
+  });
+  ipcMain.handle("self-improve:memory:stats", async () => {
+    const root = await insightsRoot();
+    return root ? loadMemoryStats(root) : [];
+  });
+  ipcMain.handle("self-improve:user-model:get", async () => {
+    const memory = await getHomeMemory().catch(() => "");
+    const homeRoot = await ensureHomeDir().catch(() => "");
+    const stats = homeRoot ? await loadMemoryStats(homeRoot).catch(() => []) : [];
+    const model = buildUserModel(memory, { stats });
+    return { model, text: formatUserModel(model), memoryItems: countMemoryItems(memory), maxItems: MAX_HOME_MEMORY_ITEMS };
+  });
+  ipcMain.handle("self-improve:memory:consolidate", async () => {
+    const beforeMemory = await getHomeMemory().catch(() => "");
+    const before = countMemoryItems(beforeMemory);
+    let merged = 0;
+    let removed = 0;
+    const memory = await mutateHomeMemory((current) => {
+      const res = consolidateMemory(current, { maxItems: MAX_HOME_MEMORY_ITEMS });
+      merged = res.merged;
+      removed = res.removed;
+      return res.memory;
+    });
+    return { memory, merged, removed, before, after: countMemoryItems(memory) };
+  });
+  ipcMain.handle("self-improve:skill-candidates:list", async () => {
+    const root = await insightsRoot();
+    return root ? loadSkillCandidates(root) : [];
+  });
+  ipcMain.handle("self-improve:skill-candidates:apply", async (_event, input: { id: string }) => {
+    assertPayload(SelfImproveSkillCandidateSchema, input, "self-improve:skill-candidates:apply");
+    const root = await insightsRoot();
+    if (!root) throw new Error("No active workspace for skill insights.");
+    const res = await applySkillPatchCandidate(root, input.id);
+    ctx.window()?.webContents.send("skills:changed");
+    return res;
+  });
+  ipcMain.handle("self-improve:skill-candidates:dismiss", async (_event, input: { id: string }) => {
+    assertPayload(SelfImproveSkillCandidateSchema, input, "self-improve:skill-candidates:dismiss");
+    const root = await insightsRoot();
+    if (!root) throw new Error("No active workspace for skill insights.");
+    return dismissSkillPatchCandidate(root, input.id);
   });
 }

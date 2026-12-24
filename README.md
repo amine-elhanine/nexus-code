@@ -63,6 +63,9 @@ Nexus features three dedicated operational surfaces accessible from the persiste
 - **Developer Tooling**: Monaco code editor, embedded xterm.js terminal powered by an out-of-process PTY host (`pty-host.cjs`), background daemon manager (dev servers with port detection and log streaming), `@`-file autocomplete mentions, and image attachment previews.
 - **Atomic Multi-File Patching**: High-speed, atomic file patching (`apply_patch`) supporting search-and-replace blocks, unified diff hunks, file creation, deletion, and relocation.
 - **Rules & Memory Layering**: Automatic ingestion of `.cursorrules`, `AGENTS.md`, `CLAUDE.md`, `.windsurfrules`, and `.nexus/rules`, with persistent project and session memory appended after each completed run.
+- **Closed-Loop Self-Improvement**: Complex verified runs propose draft `SKILL.md` skills for one-click promotion; loaded skills are scored by pass/fail/undo outcomes; failed runs that used a skill produce reviewable patch candidates; plus Proof-of-Fix lessons, memory-fact outcome stats, and an FTS5 `session_search` tool over past conversations. Drafts and patches are never auto-activated.
+- **Execution Backends (Local · Docker · SSH)**: approved shell commands run locally (default), in a per-run Docker container with the workspace mounted, or over SSH — configured in Settings → Nexus Folder. Permission policy, approvals, and path guards still apply before dispatch; workspace file tools remain local (Docker mounts the workspace; SSH expects it at the remote root).
+- **Skills Hub**: browse skills bundled in Marketplace plugin sources from Settings → Skills and install them globally or into the project; install packs from an https:// `.zip` archive or raw `SKILL.md` URL.
 
 ---
 
@@ -80,7 +83,10 @@ Nexus features three dedicated operational surfaces accessible from the persiste
 - **Structured Long-Term Memory**:
   - Four distinct memory tiers: **User Profile**, **Preferences**, **Factual Knowledge**, and **Project Context**.
   - Dynamically injected into context based on conversational relevance.
-  - Granular control: tell the agent *"remember that..."* or selectively remove items via per-fact **Forget** buttons.
+  - Granular control: tell the agent *"remember that..."*, *"replace ... with ..."*, or selectively remove items via per-fact **Forget** buttons.
+  - Consolidates near-duplicate bullets, retires superseded facts (`replaces`), scores injected facts by run outcome, and flushes durable facts before context compaction.
+  - **User Model**: a structured, usage-ranked summary of identity, preferences, communication style, goals, and working agreements derived from Home memory and injected into prompts; refresh/consolidate from Settings → Insights.
+  - Retrieval blends keyword hits with embeddings (with keyword fallback), and Settings → Import & Migration can bring rules, skills, commands, MCP servers, and memory over from Claude Code, Cursor, Codex CLI, and OpenClaw.
 - **Web Research & Visual Automation**: Integrated headless and visual browser tools with snapshot inspection, element grounding, and SSRF-safe request capabilities.
 
 ---
@@ -170,6 +176,15 @@ The in-app Marketplace provides an experience tailored for discovering and manag
   - ⚡ **Hooks**: Event triggers for lifecycle automation.
 - **Plugin Details Inspector**: Slide-over modal inspects long descriptions, capability explanations, supported workspace modes, local source paths, technical IDs, and direct action triggers.
 - **Custom Feeds & Dev Roots Modal**: Manage custom JSON registry URLs and configure local auto-discovery directories (`pickDevRoot`) to automatically hot-load unpacked plugins during development.
+
+### Agent-First Desktop Apps (Marketplace → Apps)
+
+Connected desktop apps are tools for the agent, not manual launchers — connect an app and ask for the work in chat.
+
+- **Document plugins** — Word, Excel, PowerPoint, Obsidian, and PDF expose MCP tools (`mcp__documents__*`, `mcp__presentations__*`, `mcp__spreadsheets__*`, `mcp__notes__*`, `mcp__pdf__*`). The agent opens/reads/edits documents itself — no manual sidebar step is needed.
+- **`automate_app`** — runs CLI-automatable apps headlessly for a task and returns the result: Claude Code / Codex / Gemini / OpenCode / Aider / Copilot / Pi (`action: "prompt"`), LibreOffice (`convert`), Inkscape (`export` / `actions`), Blender / FreeCAD (`script`), VS Code (`open` / `diff`). Asks for approval unless Full Access; disabled in Plan mode.
+- **Web apps** — Figma and LinkedIn open inside Nexus's built-in Browser (`automate_app({ app, action: "browse" })`) so the agent can drive them with `browser_inspect` / `browser_act`.
+- **Use with agent** — the primary action on a connected app row switches to the app's configured mode and pre-fills a starter prompt; **Workspace** opens the in-app document preview; the external-launch icon remains for manual use.
 
 ### Bundled Flagship Suites
 
@@ -404,6 +419,13 @@ npm run eval:agent -- --case code-subtotal-cents --compare-assets skills,rules -
 
 # Offline deterministic notebook RAG evaluation
 npm run eval:notebook
+
+# Run a manifest of agent tasks in fresh workspaces with objective checks
+npm run eval:batch -- --manifest cases.json --out results.json
+
+# Direct tool RPC (filesystem, execute, memory, session_search) without an LLM turn
+node scripts/agent-cli.mjs --list-tools --project . --json
+node scripts/agent-cli.mjs tool read_file --project . --args '{"file_path":"/package.json"}' --json
 ```
 
 ---

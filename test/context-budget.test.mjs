@@ -89,5 +89,33 @@ await test('skills lines keep the same formatting the old inline block produced'
   assert.equal(s2.skillsTokens, 0);
 });
 
+await test('onBeforeCompaction fires only when compaction will run, with the pre-compaction history', async () => {
+  const seen = [];
+  // Below threshold: no compaction → flush hook must not fire
+  await prepareContextBudget(mkInput({ onBeforeCompaction: (h) => { seen.push(h); } }));
+  assert.equal(seen.length, 0);
+
+  // Huge history triggers compaction → hook receives the raw history first
+  const history = [1, 2, 3, 4, 5, 6].map((i) => ({ role: i % 2 ? 'user' : 'assistant', text: `${i}`.repeat(400) }));
+  const fakeLlm = { invoke: async () => ({ content: '[SUMMARY]' }) };
+  await prepareContextBudget(mkInput({
+    modelContextWindow: 4_000,
+    llm: fakeLlm,
+    history,
+    onBeforeCompaction: async (h) => { seen.push(h.length); },
+  }));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0], history.length);
+
+  // A throwing flush hook never breaks compaction
+  const s = await prepareContextBudget(mkInput({
+    modelContextWindow: 4_000,
+    llm: fakeLlm,
+    history,
+    onBeforeCompaction: () => { throw new Error('flush failed'); },
+  }));
+  assert.ok(s.compactedHistory.length > 0);
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
 if (failed) process.exit(1);
