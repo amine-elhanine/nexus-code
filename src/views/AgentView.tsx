@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
-  Sparkles, GitBranch, RotateCcw, Check, FileCode2,
-  Paperclip, FileText, Plus, Square, ArrowUp, FolderOpen, ChevronDown, ChevronRight, X,
+  Sparkles, GitBranch, Check, FileCode2,
+  Paperclip, FileText, Plus, Square, ArrowUp, FolderOpen, ChevronRight, X,
   Bug, Code2, CheckCircle2, Compass, MessageSquare, Zap, Flame, Terminal, Cpu, Brain,
   Search, Settings
 } from "lucide-react";
@@ -16,9 +16,9 @@ import { insertAtCursor } from "../utils/textarea.js";
 import { useAutosizeTextarea } from "../state/useComposer.js";
 import { ChatShell } from "../components/chat/ChatShell.js";
 import { formatCost } from "../types.js";
-import type { ChatItem, FileEntry, ProviderConfig, ProviderDefinition, AgentUsage, AgentContextUsageSnapshot, ArtifactItem, ChatAttachment, SkillInfo, WorkspaceDiffFile, SupervisorConfig } from "../types.js";
+import type { ChatItem, FileEntry, ProviderConfig, ProviderDefinition, AgentUsage, AgentContextUsageSnapshot, ArtifactItem, ChatAttachment, SkillInfo, SupervisorConfig } from "../types.js";
 import { SlidingPlanDrawer, extractLatestPlan } from "../components/chat/SlidingPlanDrawer.js";
-import { resolveModelEfforts, formatEffortLabel, resolveModelContextWindow, resolveModelMaxOutput, formatContextWindow, formatTokenCount, computeCompactionThreshold } from "../utils/modelEfforts.js";
+import { resolveModelEfforts, formatEffortLabel, resolveModelMaxOutput, resolveMeterContextWindow, formatContextWindow, formatTokenCount, computeCompactionThreshold } from "../utils/modelEfforts.js";
 
 const AGENT_STARTERS = [
   { tone: "blue", icon: <Sparkles size={15} />, label: "Review changes & test", desc: "Inspect git diff, run test suites, and fix any failures", prompt: "Review all recent Git changes, run the test suites, and fix any failing tests or type errors." },
@@ -28,10 +28,10 @@ const AGENT_STARTERS = [
 ] as const;
 
 const CODE_ACTION_PILLS = [
-  { id: "diff", label: "Review Diff", icon: <GitBranch size={13} />, prefix: "Review current git diff and changes: ", placeholder: "Ask to review git diff, inspect modified files, or explain changes..." },
-  { id: "test", label: "Run Tests", icon: <CheckCircle2 size={13} />, prefix: "Run workspace tests and fix any failures: ", placeholder: "Ask to run unit or integration tests, fix broken suites, or check coverage..." },
-  { id: "inspect", label: "Inspect Code", icon: <Search size={13} />, prefix: "Inspect and trace codebase architecture for: ", placeholder: "Ask to trace functions, inspect dependencies, or map symbols in the workspace..." },
-  { id: "terminal", label: "Terminal Run", icon: <Terminal size={13} />, prefix: "Run build or terminal command: ", placeholder: "Describe a terminal command, dev server check, or build task to execute..." },
+  { id: "diff", label: "Review Diff", icon: <GitBranch size={13} />, prefix: "Review current git diff and changes: ", placeholder: "Ask to review git diff, inspect modified files, or explain changes...", compactPlaceholder: "Ask to review the git diff…" },
+  { id: "test", label: "Run Tests", icon: <CheckCircle2 size={13} />, prefix: "Run workspace tests and fix any failures: ", placeholder: "Ask to run unit or integration tests, fix broken suites, or check coverage...", compactPlaceholder: "Ask to run tests…" },
+  { id: "inspect", label: "Inspect Code", icon: <Search size={13} />, prefix: "Inspect and trace codebase architecture for: ", placeholder: "Ask to trace functions, inspect dependencies, or map symbols in the workspace...", compactPlaceholder: "Ask to inspect the codebase…" },
+  { id: "terminal", label: "Terminal Run", icon: <Terminal size={13} />, prefix: "Run build or terminal command: ", placeholder: "Describe a terminal command, dev server check, or build task to execute...", compactPlaceholder: "Describe a command to run…" },
 ];
 
 export function ModelContextLine({
@@ -164,11 +164,12 @@ export function ModelContextLine({
     };
   }, [isHovered, updateTooltipPos]);
 
+  const modelBasename = model.includes("/") ? model.split("/").pop()! : model;
   useEffect(() => {
     setDetectedContext(null);
     if (!providerId || !model) return;
 
-    const savedCtx = provider?.modelContextWindows?.[model];
+    const savedCtx = provider?.modelContextWindows?.[model] ?? provider?.modelContextWindows?.[modelBasename];
     if (savedCtx === undefined) {
       const api = typeof window !== "undefined" ? (window.nexus) : undefined;
       if (api?.detectProviderModelContext) {
@@ -181,18 +182,24 @@ export function ModelContextLine({
     }
   }, [providerId, model, provider?.id]);
 
-  const contextWindow =
-    contextUsage?.contextWindow ??
-    provider?.modelContextWindows?.[model] ??
-    detectedContext?.contextWindow ??
-    resolveModelContextWindow(providerId, model, provider, definition);
+  const contextWindow = resolveMeterContextWindow({
+    providerId,
+    model,
+    providerConfig: provider,
+    providerDef: definition,
+    detectedContextWindow: detectedContext?.contextWindow,
+    contextUsage,
+  });
 
   const maxOutput =
     provider?.modelMaxOutputs?.[model] ??
+    provider?.modelMaxOutputs?.[modelBasename] ??
     detectedContext?.maxOutput ??
     resolveModelMaxOutput(providerId, model, provider, definition);
 
-  const compactionThreshold = contextUsage?.compactionThreshold ?? computeCompactionThreshold(contextWindow, maxOutput);
+  // Always derived from the displayed window: a stale/failover snapshot's
+  // threshold belongs to its own model window, not the selected model's.
+  const compactionThreshold = computeCompactionThreshold(contextWindow, maxOutput);
   const thresholdPct = Math.min(95, Math.max(5, (compactionThreshold / contextWindow) * 100));
 
   const ctxLabel = formatContextWindow(contextWindow);
@@ -1150,12 +1157,6 @@ export function AgentView({
   providers,
   definitions,
   files,
-  checkpointId,
-  diffCount,
-  diffFiles,
-  undoLevels,
-  onUndoRun,
-  onKeepChanges,
   switchModel,
   switchEffort,
   onOpenProviders,
@@ -1224,12 +1225,6 @@ export function AgentView({
   providers: ProviderConfig[];
   definitions: ProviderDefinition[];
   files: FileEntry[];
-  checkpointId?: string;
-  diffCount: number;
-  diffFiles?: WorkspaceDiffFile[];
-  undoLevels?: number;
-  onUndoRun: (id: string) => void;
-  onKeepChanges: () => void;
   switchModel: (providerId: string, model: string, effort?: string) => void;
   switchEffort?: (effort: string) => void;
   onOpenProviders: () => void;
@@ -1295,18 +1290,32 @@ export function AgentView({
   // Auto-resize textarea (shared composer hook, Code-tuned 28-180px)
   useAutosizeTextarea(textareaRef, draft, { min: 28, max: 180 });
 
-  // ZCode-style change summary: collapsed "N files changed +a −d" row whose
-  // file list expands underneath.
-  const [showDiffList, setShowDiffList] = useState(false);
-  const diffTotals = useMemo(
-    () =>
-      (diffFiles || []).reduce(
-        (acc, file) => ({ add: acc.add + (file.additions || 0), del: acc.del + (file.deletions || 0) }),
-        { add: 0, del: 0 }
-      ),
-    [diffFiles]
-  );
-
+  // The composer adapts to its own column width (the inspector sidebar resizes
+  // the center column without changing the viewport). CSS container queries
+  // handle layout; JS only swaps to a shorter placeholder once the column is
+  // too narrow for the full hint.
+  const composerWrapperRef = useRef<HTMLDivElement | null>(null);
+  const [composerNarrow, setComposerNarrow] = useState(false);
+  useEffect(() => {
+    const el = composerWrapperRef.current;
+    if (!el) return;
+    const apply = (width: number) => setComposerNarrow(width <= 520);
+    if (typeof ResizeObserver === "undefined") {
+      const measure = () => {
+        const cs = getComputedStyle(el);
+        apply(el.clientWidth - parseFloat(cs.paddingLeft || "0") - parseFloat(cs.paddingRight || "0"));
+      };
+      measure();
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) apply(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -1801,68 +1810,7 @@ export function AgentView({
         )}
         <div ref={bottomAnchorRef} className="transcript-bottom-anchor" style={{ height: 1, minHeight: 1, flexShrink: 0 }} />
       </ChatShell>
-      {checkpointId && !running && (diffCount > 0 || (undoLevels || 0) > 0) && (
-        <div className="rollback-anchor">
-          <div className="rollback-card">
-            <button
-              className="rollback-summary"
-              onClick={() => setShowDiffList((v) => !v)}
-              disabled={!diffFiles?.length}
-              title={diffFiles?.length ? "Show the changed files" : undefined}
-            >
-              <ChevronDown size={14} className={`rollback-chev${showDiffList ? " open" : ""}`} />
-              <GitBranch size={14} />
-              <span>
-                <strong>{diffCount} file{diffCount === 1 ? "" : "s"} changed</strong>
-                {diffTotals.add > 0 && <b className="diff-stat add"> +{diffTotals.add.toLocaleString()}</b>}
-                {diffTotals.del > 0 && <b className="diff-stat del"> −{diffTotals.del.toLocaleString()}</b>}
-                {(undoLevels || 0) > 1 && <span> · {undoLevels} levels</span>}
-              </span>
-            </button>
-            <div className="rollback-actions">
-              {onOpenDiff && (
-                <button
-                  type="button"
-                  className="btn-review"
-                  onClick={onOpenDiff}
-                  title="Open the full Git diff inspection panel"
-                >
-                  <GitBranch size={12} /> Review
-                </button>
-              )}
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => onUndoRun(checkpointId)}
-                title="Restore pre-run files and roll back Nexus-only session commits"
-              >
-                <RotateCcw size={12} /> {(undoLevels || 0) > 1 ? `Undo (${undoLevels})` : "Undo"}
-              </button>
-              <button type="button" className="primary" onClick={onKeepChanges} title="Accept and clear all undo history for this session">
-                <Check size={12} /> Keep changes
-              </button>
-            </div>
-          </div>
-          {showDiffList && diffFiles?.length ? (
-            <div className="rollback-files">
-              {diffFiles.map((file) => (
-                <button
-                  key={file.path}
-                  className="rollback-file-row"
-                  onClick={() => onOpenDiff?.()}
-                  title={`${file.path} — open the diff panel`}
-                >
-                  {fileIcon(file.name)}
-                  <span className="rollback-file-path">{file.directory ? `${file.directory}/${file.name}` : file.name}</span>
-                  <b className="diff-stat add">+{file.additions || 0}</b>
-                  <b className="diff-stat del">−{file.deletions || 0}</b>
-                </button>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      )}
-      <div className="code-composer-wrapper">
+      <div className="code-composer-wrapper" ref={composerWrapperRef}>
         <input
           type="file"
           ref={imageInputRef}
@@ -1877,7 +1825,7 @@ export function AgentView({
           isInterrupted={latestPlan?.isInterrupted}
           onContinue={() => submit("continue")}
         />
-        <div className="code-composer-box" style={{ position: "relative" }}>
+        <div className={`code-composer-box${running ? " is-running" : ""}`} style={{ position: "relative" }}>
           {mentionQuery !== null && mentionItems.length > 0 && (
             <div className="mention-dropdown">
               {mentionItems.map((item, idx) => (
@@ -1985,11 +1933,21 @@ export function AgentView({
             onPaste={handlePaste}
             placeholder={
               running
-                ? "Steer the running agent… (Enter to inject guidance)"
-                : CODE_ACTION_PILLS.find((p) => p.id === activeCodePill)?.placeholder ||
-                  (messages.length
-                    ? "Ask for follow-up changes… (@ files, / commands)"
-                    : "Describe a task, bug, or feature… (@ files, / commands, Ctrl+V images)")
+                ? composerNarrow
+                  ? "Steer the running agent…"
+                  : "Steer the running agent… (Enter to inject guidance)"
+                : (() => {
+                    const pillObj = CODE_ACTION_PILLS.find((p) => p.id === activeCodePill);
+                    if (pillObj) return composerNarrow ? pillObj.compactPlaceholder : pillObj.placeholder;
+                    if (messages.length) {
+                      return composerNarrow
+                        ? "Ask for follow-up changes…"
+                        : "Ask for follow-up changes… (@ files, / commands)";
+                    }
+                    return composerNarrow
+                      ? "Describe a task, bug, or feature…"
+                      : "Describe a task, bug, or feature… (@ files, / commands, Ctrl+V images)";
+                  })()
             }
           />
           <div className="code-composer-toolbar">
@@ -2035,6 +1993,7 @@ export function AgentView({
                     type="button"
                     role="radio"
                     aria-checked={mode === item.id}
+                    aria-label={item.id}
                     className={`mode-pill-btn ${mode === item.id ? "active" : ""} mode-${item.id.toLowerCase()}`}
                     onClick={() => setMode(item.id)}
                     title={item.hint}

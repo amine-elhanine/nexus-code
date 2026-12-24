@@ -96,7 +96,7 @@ export type SupervisorRunConfig = {
   trigger: SupervisorTrigger;
 };
 export type AgentContextBreakdownEntry = { label: string; tokens: number };
-export type AgentContextSnapshot = { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean; breakdown?: AgentContextBreakdownEntry[]; /** Run-cumulative exact input + cache-hit tokens for the hover-card cache rate. */ cacheInputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number };
+export type AgentContextSnapshot = { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean; /** Provider/model the snapshot was computed for. A failover can swap the active model mid-run, so the persisted snapshot's window may not be the session model's window; the UI only trusts this window when the stamp matches the selected model. */ providerId?: string; model?: string; breakdown?: AgentContextBreakdownEntry[]; /** Run-cumulative exact input + cache-hit tokens for the hover-card cache rate. */ cacheInputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number };
 export type AgentEvent = {
   type: "status" | "tool" | "token" | "assistant" | "plan" | "error" | "usage" | "context" | "subagent" | "artifact" | "thinking" | "stream-reset";
   sessionId: string;
@@ -112,7 +112,7 @@ export type AgentEvent = {
   // already read — without it every run starts cold and re-reads everything.
   detail?: string;
 };
-export type AgentMemoryContext = { projectMemory: string; sessionMemory: string; /** Agent-recorded durable facts (project_memory tool, Code mode only). */ facts?: string };
+export type AgentMemoryContext = { projectMemory: string; sessionMemory: string; /** Agent-recorded durable facts (project_memory tool, Code mode only). */ facts?: string; /** Structured, usage-ranked user model derived from Home memory (Home runs). */ userModel?: string };
 // "code" = repository work (typecheck/test verification). "general" = the
 // Home assistant (documents, spreadsheets, slides, research, everyday
 // questions): same tool loop, but no code-project verification and a

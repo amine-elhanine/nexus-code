@@ -2,7 +2,7 @@
 
 type PlanItem = { content: string; status: "pending" | "in_progress" | "completed" };
 type AgentUsage = { inputTokens: number; outputTokens: number; totalTokens: number; estimatedCost: number | null };
-type AgentContextSnapshot = { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean; breakdown?: AgentContextBreakdownEntry[] };
+type AgentContextSnapshot = { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean; providerId?: string; model?: string; breakdown?: AgentContextBreakdownEntry[] };
 type AgentContextBreakdownEntry = { label: string; tokens: number };
 type SubagentRole = string;
 type SubagentStep = { toolName: string; summary?: string; timestamp: string };
@@ -40,6 +40,11 @@ type UpdaterState =
   | { status: "downloaded"; version: string }
   | { status: "error"; message: string };
 
+type DesktopAppMcpPluginView = { id: string; title: string; description: string; tools: string[] };
+type DesktopAppStatusView = { id: string; name: string; vendor: string; description: string; category: string; extensions: string[]; installed: boolean; installedPath?: string; connected: boolean; connectedAt?: string; downloadUrl: string; installCommand?: string; opensFiles: boolean; vaults?: string[]; mcpServer?: DesktopAppMcpPluginView; modes?: string[] };
+type AppResourceView = { id: string; appId: string; sessionId: string; name: string; originalPath: string; storedPath: string; imported: boolean; mode?: string; active?: boolean; size?: number; openedAt: string; updatedAt: string };
+type AppResourceFileView = AppResourceView & { base64: string; mime: string; exists: boolean };
+type ObsidianVaultNoteView = { vault: string; path: string; relativePath: string; title: string };
 export interface NexusApi {
   listProjects: () => Promise<ProjectRecord[]>;
   selectProject: () => Promise<{ project: ProjectRecord; session: SessionRecord } | null>;
@@ -93,6 +98,11 @@ export interface NexusApi {
   importSkill: (sourcePath: string, scope: "global" | "project") => Promise<SkillInfo | null>;
   saveSkillsConfig: (config: { enabled: boolean }) => Promise<{ enabled: boolean }>;
   listSkills: () => Promise<SkillInfo[]>;
+  listHubSkills: () => Promise<Array<{ id: string; name: string; description: string; pluginId: string; pluginName: string; version?: string; author?: string; modes: string[]; installed: boolean; installedScope?: "global" | "project" }>>;
+  installHubSkill: (input: { hubSkillId: string; scope?: "global" | "project" }) => Promise<SkillInfo>;
+  installHubSkillFromUrl: (input: { url: string; scope?: "global" | "project" }) => Promise<SkillInfo>;
+  scanMigration: () => Promise<{ homeDir: string; projectRoot: string; sources: Array<{ source: "claude" | "cursor" | "codex" | "openclaw"; label: string; detected: boolean; items: Array<{ id: string; source: string; kind: string; label: string; detail?: string; selectedByDefault: boolean; requiresProject?: boolean }> }> }>;
+  applyMigration: (input: { source: "claude" | "cursor" | "codex" | "openclaw"; itemIds?: string[]; importKeys?: boolean }) => Promise<{ source: string; imported: Array<{ id: string; label: string; destination: string }>; skipped: Array<{ id: string; label: string; reason: string }>; memoryAdded: number; mcpAdded: number; keysAdded: number }>;
   readSkillContent: (skillPath: string) => Promise<string>;
   createSkill: (input: { name: string; description?: string; scope: "global" | "project"; content?: string; modes?: string[] }) => Promise<SkillInfo>;
   deleteSkill: (skillPath: string) => Promise<void>;
@@ -121,6 +131,8 @@ export interface NexusApi {
   getSettings: () => Promise<Record<string, unknown>>;
   saveSettings: (settings: unknown) => Promise<unknown>;
   getAppSettings: () => Promise<{ browserHeadless?: boolean; editPolicy?: "auto" | "ask"; homeLayoutVisuals?: "auto" | "rich" | "simple"; supervisorEnabled?: boolean; supervisorProviderId?: string; supervisorModel?: string; supervisorEffort?: string; supervisorTrigger?: "adaptive" | "always"; notebookRerankEnabled?: boolean; notebookRerankProviderId?: string; notebookRerankModel?: string; notebookVisionEnabled?: boolean; notebookVisionProviderId?: string; notebookVisionModel?: string; theme?: string; commandSandbox?: string; runInBackground?: boolean }>;
+  getExecutionBackend: () => Promise<{ executionBackend: { kind: "local" | "docker" | "ssh"; dockerImage?: string; sshTarget?: string; sshPort?: number; sshRoot?: string }; platform?: string }>;
+  saveExecutionBackend: (input: { kind: "local" | "docker" | "ssh"; dockerImage?: string; sshTarget?: string; sshPort?: number; sshRoot?: string }) => Promise<{ executionBackend: { kind: "local" | "docker" | "ssh"; dockerImage?: string; sshTarget?: string; sshPort?: number; sshRoot?: string } }>;
   getSearchConfig?: () => Promise<{ backend?: string; searxngBaseUrl?: string; hasTavilyKey?: boolean; hasBraveKey?: boolean; hasExaKey?: boolean }>;
   saveSearchConfig?: (input: { backend?: string; tavilyKey?: string | null; braveKey?: string | null; exaKey?: string | null; searxngBaseUrl?: string | null }) => Promise<unknown>;
   saveAppSettings: (settings: unknown) => Promise<unknown>;
@@ -187,6 +199,25 @@ export interface NexusApi {
 
   // Browser External Navigation
   openExternal: (url: string) => Promise<boolean>;
+
+  // Desktop App Connectors (Marketplace → Apps)
+  listDesktopApps: (force?: boolean) => Promise<DesktopAppStatusView[]>;
+  connectDesktopApp: (id: string) => Promise<DesktopAppStatusView[]>;
+  disconnectDesktopApp: (id: string) => Promise<DesktopAppStatusView[]>;
+  openDesktopAppInstall: (id: string) => Promise<boolean>;
+  launchDesktopApp: (id: string) => Promise<boolean>;
+  setDesktopAppModes: (id: string, modes: string[]) => Promise<DesktopAppStatusView[]>;
+
+  // App plugin sidebar workspaces (session-scoped opened documents)
+  listAppResources: (sessionId: string) => Promise<AppResourceView[]>;
+  pickAppResource: (appId: string, sessionId: string, mode?: string) => Promise<AppResourceView | null>;
+  openAppResource: (input: { appId: string; sessionId: string; path: string; mode?: string }) => Promise<AppResourceView>;
+  setActiveAppResource: (sessionId: string, appId: string, resourceId: string) => Promise<AppResourceView[]>;
+  readAppResource: (sessionId: string, resourceId: string) => Promise<AppResourceFileView>;
+  deleteAppResource: (sessionId: string, resourceId: string) => Promise<{ removed: AppResourceView; resources: AppResourceView[] }>;
+  openAppResourceExternal: (sessionId: string, resourceId: string) => Promise<boolean>;
+  listObsidianVaultNotes: () => Promise<ObsidianVaultNoteView[]>;
+  onAppResourcesChanged: (listener: (payload: { sessionId?: string; appId?: string; resourceId?: string; mode?: string; openPanel?: boolean; reason?: string }) => void) => () => void;
 
   // Agent browser (headless toggle + activity from the agent's window)
   getBrowserHeadless: () => Promise<boolean>;
@@ -302,6 +333,14 @@ export interface NexusApi {
   deleteLearnedLesson: (lessonId: string) => Promise<Array<any>>;
   getTelemetrySummary: () => Promise<{ totalRuns: number; passedRuns: number; failedRuns: number; interruptedRuns: number; undoneRuns: number; totalRepairs: number; totalCost: number; totalTokens: number; avgDurationMs: number; avgToolCalls: number; passRate: number | null; recent: Array<any> }>;
   promoteDraftSkill: (skillPath: string) => Promise<{ name: string; description: string; path: string; source: "global" | "project" | "system"; modes: Array<"home" | "code" | "notebook">; status?: "draft" | "active" }>;
+  getSkillStats: () => Promise<Array<{ name: string; appliedCount: number; successCount: number; failureCount: number; lastOutcome: "passed" | "failed" | "undone"; lastUsedAt: string; createdAt: string; updatedAt: string }>>;
+  getMemoryStats: () => Promise<Array<{ id: string; preview: string; appliedCount: number; successCount: number; failureCount: number; lastOutcome: "passed" | "failed" | "undone"; lastUsedAt: string; createdAt: string; updatedAt: string }>>;
+  getUserModel: () => Promise<{ model: { identity: string[]; preferences: string[]; communication: string[]; goals: string[]; workingAgreements: string[]; facts: string[] }; text: string; memoryItems: number; maxItems: number }>;
+  exportTrajectory: (sessionId: string, format?: "jsonl.gz" | "json" | "json.gz" | "summary") => Promise<{ sessionId: string; filename: string; mimeType: string; buffer: Uint8Array; steps: number; summary: Record<string, unknown> }>;
+  consolidateMemory: () => Promise<{ memory: string; merged: number; removed: number; before: number; after: number }>;
+  listSkillPatchCandidates: () => Promise<Array<{ id: string; skillName: string; skillPath: string; description?: string; instructions: string; reason: string; evidence: { sessionId: string; request: string; failureSummary: string; timestamp: string }; status: "pending" | "applied" | "dismissed"; createdAt: string; updatedAt: string }>>;
+  applySkillPatchCandidate: (id: string) => Promise<{ candidate: { id: string; skillName: string; status: string }; skill: { name: string; description: string; path: string } }>;
+  dismissSkillPatchCandidate: (id: string) => Promise<Array<{ id: string; skillName: string; status: string }>>;
   registerVisualDocument?: (html: string) => Promise<{ id: string; url: string }>;
   unregisterVisualDocument?: (id: string) => Promise<boolean>;
 

@@ -252,8 +252,11 @@ Workspace: ${projectRoot} | Model: ${providerLabel} / ${modelName}`,
 
     const longCap = compact ? 1200 : 4000;
     const sessCap = compact ? 800 : 3000;
+    const userModelBlock = memory.userModel
+      ? `User model (usage-ranked summary of who the user is and how they like to work):\n${String(memory.userModel).slice(0, compact ? 800 : 1600)}\n\n`
+      : "";
     sections.push(
-      `Long-term memory:\n${tailEntries(memory.projectMemory, longCap) || "(empty)"}\n\nSession memory:\n${tailEntries(memory.sessionMemory, sessCap) || "(empty)"}`
+      `${userModelBlock}Long-term memory:\n${tailEntries(memory.projectMemory, longCap) || "(empty)"}\n\nSession memory:\n${tailEntries(memory.sessionMemory, sessCap) || "(empty)"}`
     );
 
     if (projectInstructionsSection) sections.push(compact ? tail(projectInstructionsSection, 1500) : projectInstructionsSection);

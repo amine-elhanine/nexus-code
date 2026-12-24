@@ -43,6 +43,9 @@ import { registerProjectRoutes, registerProjectExtraRoutes } from "./ipc/project
 import { registerProviderRoutes } from "./ipc/provider-routes.js";
 import { registerSkillsRoutes } from "./ipc/skills-routes.js";
 import { registerPluginRoutes } from "./ipc/plugin-routes.js";
+import { registerMigrationRoutes } from "./ipc/migration-routes.js";
+import { registerDesktopAppsRoutes } from "./ipc/desktop-apps-routes.js";
+import { registerAppPluginsRoutes } from "./ipc/app-plugins-routes.js";
 import { registerSettingsRoutes } from "./ipc/settings-routes.js";
 import { registerWorkspaceRoutes } from "./ipc/workspace-routes.js";
 import { registerTerminalRoutes } from "./ipc/terminal-routes.js";
@@ -56,6 +59,14 @@ protocol.registerSchemesAsPrivileged([
 
 // Prevent ERR_HTTP2_PROTOCOL_ERROR across webviews for sites with broken HTTP/2 framing/LiteSpeed/Cloudflare
 app.commandLine.appendSwitch("disable-http2");
+
+// Windows taskbar/alt-tab identity: without an explicit AppUserModelID an
+// unpackaged Electron window is grouped under electron.exe and Windows shows
+// the Electron atom icon instead of the app icon. The id matches the Windows
+// installer shortcut (build.win) so installed and dev runs share the identity.
+if (process.platform === "win32") {
+  app.setAppUserModelId("com.nexus.app");
+}
 
 // Single instance: two app instances would concurrently rewrite
 // nexus-state.json and double-bind daemons/terminals/pty hosts.
@@ -133,6 +144,16 @@ const CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 
 
 function getAppIcon(): string | undefined {
   const candidates = [
+    // Windows renders multi-size .ico assets best on the taskbar / alt-tab /
+    // tray; prefer it when present, then fall back to the PNG icon.
+    ...(process.platform === "win32"
+      ? [
+          path.join(__dirname, "../public/icon.ico"),
+          path.join(__dirname, "../build/icon.ico"),
+          path.join(process.cwd(), "public/icon.ico"),
+          path.join(process.cwd(), "build/icon.ico"),
+        ]
+      : []),
     path.join(__dirname, "../public/icon.png"),
     path.join(__dirname, "../build/icon.png"),
     path.join(process.cwd(), "public/icon.png"),
@@ -377,6 +398,9 @@ app.whenReady().then(async () => {
   registerProviderRoutes(ipcContext);
   registerSkillsRoutes(ipcContext);
   registerPluginRoutes(ipcContext);
+  registerMigrationRoutes(ipcContext);
+  registerDesktopAppsRoutes(ipcContext);
+  registerAppPluginsRoutes(ipcContext);
   setActiveWorkspaceRootProvider(() => ipcContext.active().projectRoot || undefined);
   void hydratePersistedPlugins(app.getVersion()).catch(() => undefined);
   registerSettingsRoutes(ipcContext);

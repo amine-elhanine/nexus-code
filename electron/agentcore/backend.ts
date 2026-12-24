@@ -21,6 +21,7 @@ import path from "node:path";
 import { normalizeVirtualPath } from "../path-utils.js";
 import { getBlockedStatePathReason } from "../state-guard.js";
 import { executeCommand, readCommandPolicyWithTrust } from "../command-service.js";
+import type { ExecutionBackendConfig } from "../execution-backends.js";
 import { collectPostEditDiagnostics } from "../lsp-service.js";
 import { requestCommandApproval } from "../approval-service.js";
 import type { ProjectRecord } from "../store.js";
@@ -404,6 +405,8 @@ export type BackendRunPolicy = {
   editPolicy?: "auto" | "ask";
   fullAccess?: boolean;
   onCommandOutput?: (command: string, chunk: string) => void;
+  /** Explicit execution backend override (defaults to AppSettings.executionBackend). */
+  executionBackend?: ExecutionBackendConfig;
 };
 
 /**
@@ -437,6 +440,7 @@ export async function getAgentBackend(project: ProjectRecord, options: BackendRu
     fullAccess: options.fullAccess,
     policy: commandPolicy,
     policyTrusted: commandPolicyTrusted,
+    executionBackend: options.executionBackend,
     onOutput: options.onCommandOutput ? (chunk) => options.onCommandOutput!(command, chunk) : undefined,
   });
 

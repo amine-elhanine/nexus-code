@@ -38,6 +38,8 @@ const UNIT_TESTS = [
   "test/permissions.test.mjs",
   "test/full-access-mode.test.mjs",
   "test/plugins.test.mjs",
+  "test/desktop-apps.test.mjs",
+  "test/app-plugins.test.mjs",
   "test/plugin-manifest.test.mjs",
   "test/plugin-security.test.mjs",
   "test/plugin-lifecycle.test.mjs",
@@ -76,6 +78,7 @@ const UNIT_TESTS = [
   "test/skill-selection.test.mjs",
   "test/marketplace-global-and-skill-scope.test.mjs",
   "test/model-efforts.test.mjs",
+  "test/context-meter-window.test.mjs",
   "test/secret-storage-policy.test.mjs",
   "test/subprocess-bounds.test.mjs",
   "test/network-policy.test.mjs",
@@ -133,6 +136,15 @@ const UNIT_TESTS = [
   "test/gateway-service.test.mjs",
   "test/gateway-runner.test.mjs",
   "test/channel-store.test.mjs",
+  "test/skill-learning.test.mjs",
+  "test/memory-curation.test.mjs",
+  "test/session-search.test.mjs",
+  "test/execution-backends.test.mjs",
+  "test/skills-hub.test.mjs",
+  "test/user-model-and-recall.test.mjs",
+  "test/migration.test.mjs",
+  "test/phase5-delivery.test.mjs",
+  "test/app-automation.test.mjs",
 ];
 
 console.log(`Running ${UNIT_TESTS.length} unit tests...\n`);

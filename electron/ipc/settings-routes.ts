@@ -5,7 +5,8 @@ import {
   getAppSettings, getSearchConfig, saveSearchConfig, getNotebookParserConfig, isMaskedSecret, saveAppSettings, saveNotebookParserConfig,
 } from "../store.js";
 import type { AgentSettings } from "../agent-types.js";
-import { assertPayload, AgentSettingsSaveSchema, AppSettingsSaveSchema, NotebookParserSaveSchema, SandboxConfigSaveSchema } from "./schemas.js";
+import { assertPayload, AgentSettingsSaveSchema, AppSettingsSaveSchema, NotebookParserSaveSchema, SandboxConfigSaveSchema, ExecutionBackendSaveSchema } from "./schemas.js";
+import { normalizeExecutionBackendConfig, validateExecutionBackendConfig } from "../execution-backends.js";
 import type { MainIpcContext } from "./context.js";
 
 export function registerSettingsRoutes(ctx: MainIpcContext): void {
@@ -64,6 +65,18 @@ export function registerSettingsRoutes(ctx: MainIpcContext): void {
   ipcMain.handle("sandbox-config:save", (_event, input: { commandSandbox: "off" | "auto" | "strict" }) => {
     assertPayload(SandboxConfigSaveSchema, input, "sandbox-config:save");
     return saveAppSettings({ commandSandbox: input.commandSandbox });
+  });
+  ipcMain.handle("execution-backend:get", async () => {
+    const appSettings = await getAppSettings();
+    return { executionBackend: normalizeExecutionBackendConfig(appSettings.executionBackend), platform: process.platform };
+  });
+  ipcMain.handle("execution-backend:save", async (_event, input: Parameters<typeof normalizeExecutionBackendConfig>[0]) => {
+    assertPayload(ExecutionBackendSaveSchema, input, "execution-backend:save");
+    const config = normalizeExecutionBackendConfig(input);
+    const validation = validateExecutionBackendConfig(config);
+    if (!validation.ok) throw new Error(validation.error || "Invalid execution backend configuration.");
+    await saveAppSettings({ executionBackend: config });
+    return { executionBackend: config };
   });
   ipcMain.handle("notebook:parser:get", async () => {
     const config = await getNotebookParserConfig();

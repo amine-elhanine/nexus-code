@@ -23,6 +23,9 @@ const HomeCanvasDrawer = lazy(() => import("../components/home/HomeCanvasDrawer.
 import { SidebarBrowser } from "../components/browser/SidebarBrowser.js";
 import { CodeInspectorSidebar } from "../components/code/CodeInspectorSidebar.js";
 import { MemoryView } from "./MemoryView.js";
+import { AppPluginPanel } from "../components/apps/AppPluginPanel.js";
+import { AppPluginIcon } from "../components/apps/AppPluginIcon.js";
+import { getAppPluginMeta } from "../utils/appPlugins.js";
 import { buildInspectorGoals, buildInspectorTasks } from "../utils/inspector.js";
 import { ModelSelect } from "./AgentView.js";
 import { VoiceModeOverlay } from "../components/voice/VoiceModeOverlay.js";
@@ -90,6 +93,11 @@ export interface HomeViewProps {
   supervisorConfig?: SupervisorConfig;
   onUpdateSupervisorConfig?: (patch: Partial<SupervisorConfig>) => void;
   onOpenSupervisorSettings?: () => void;
+  /** App plugin sidebar workspaces routed to Home mode. */
+  appPanels?: string[];
+  appPanelRequest?: { appId: string; token: number } | null;
+  appPanelSessionId?: string;
+  onCloseAppPanel?: (appId: string) => void;
 }
 
 const HOME_TOOL_MODES: Array<{ id: Exclude<HomeToolMode, "auto">; label: string; icon: ReactNode; placeholder: string }> = [
@@ -180,6 +188,10 @@ export function HomeView({
   supervisorConfig,
   onUpdateSupervisorConfig,
   onOpenSupervisorSettings,
+  appPanels = [],
+  appPanelRequest = null,
+  appPanelSessionId,
+  onCloseAppPanel,
 }: HomeViewProps) {
   const api = window.nexus;
   const messagesViewportRef = useRef<HTMLDivElement>(null);
@@ -197,6 +209,8 @@ export function HomeView({
   const [artifactsTabOpen, setArtifactsTabOpen] = useState(true);
   const [terminalTabOpen, setTerminalTabOpen] = useState(false);
   const [memoryTabOpen, setMemoryTabOpen] = useState(false);
+  const appPanelRequestToken = appPanelRequest?.token ?? null;
+  const appPanelRequestAppId = appPanelRequest?.appId ?? null;
   const sessionArtifacts = useMemo(
     () => collectSessionArtifacts({ sessionFiles: homeSessionFiles, messages, liveEvents }),
     [homeSessionFiles, messages, liveEvents]
@@ -327,6 +341,50 @@ export function HomeView({
     setRightSidebarTab((curr) => (curr === "artifact" ? "artifacts" : curr));
   }, [activeSessionId]);
 
+  // Open an app plugin workspace in the Home right sidebar when routed here.
+  useEffect(() => {
+    if (!appPanelRequestAppId) return;
+    setRightSidebarOpen(true);
+    setRightSidebarTab(`app:${appPanelRequestAppId}`);
+  }, [appPanelRequestToken, appPanelRequestAppId]);
+
+  // Keep the sidebar consistent if an app panel tab disappears from Home mode
+  // (e.g. it was removed while another tab was active).
+  useEffect(() => {
+    if (!rightSidebarTab.startsWith("app:")) return;
+    const appId = rightSidebarTab.slice(4);
+    if (appPanels.includes(appId)) return;
+    if (appPanels.length > 0) {
+      setRightSidebarTab(`app:${appPanels[appPanels.length - 1]}`);
+    } else if (inspectorTabOpen) {
+      setRightSidebarTab("inspector");
+    } else if (artifactsTabOpen) {
+      setRightSidebarTab("artifacts");
+    } else if (terminalTabOpen) {
+      setRightSidebarTab("terminal");
+    } else if (browserTabs.length > 0) {
+      setRightSidebarTab(browserTabs[browserTabs.length - 1].id);
+    } else if (agentBrowserTab.active) {
+      setRightSidebarTab("agent-browser");
+    } else if (memoryTabOpen) {
+      setRightSidebarTab("memory");
+    } else if (selectedCanvasFile) {
+      setRightSidebarTab("artifact");
+    } else {
+      setRightSidebarOpen(false);
+    }
+  }, [
+    appPanels,
+    rightSidebarTab,
+    inspectorTabOpen,
+    artifactsTabOpen,
+    terminalTabOpen,
+    browserTabs,
+    agentBrowserTab.active,
+    memoryTabOpen,
+    selectedCanvasFile,
+  ]);
+
   const handleToggleAddMenu = (e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (showAddTabMenu) {
@@ -430,6 +488,7 @@ export function HomeView({
       let nextAgentBrowser = agentBrowserTab.active;
       let nextArtifact = Boolean(selectedCanvasFile);
       let nextMemory = memoryTabOpen;
+      let nextAppPanels = appPanels;
 
       if (tab === "inspector") {
         nextInspector = false;
@@ -452,6 +511,10 @@ export function HomeView({
       } else if (tab === "memory") {
         nextMemory = false;
         setMemoryTabOpen(false);
+      } else if (tab.startsWith("app:")) {
+        const appId = tab.slice(4);
+        nextAppPanels = appPanels.filter((id) => id !== appId);
+        onCloseAppPanel?.(appId);
       }
 
       if (rightSidebarTab === tab) {
@@ -465,6 +528,8 @@ export function HomeView({
           setRightSidebarTab(nextUserTabs[nextUserTabs.length - 1].id);
         } else if (nextAgentBrowser) {
           setRightSidebarTab("agent-browser");
+        } else if (nextAppPanels.length > 0) {
+          setRightSidebarTab(`app:${nextAppPanels[nextAppPanels.length - 1]}`);
         } else if (nextMemory) {
           setRightSidebarTab("memory");
         } else if (nextArtifact) {
@@ -474,7 +539,7 @@ export function HomeView({
         }
       }
     },
-    [inspectorTabOpen, artifactsTabOpen, terminalTabOpen, browserTabs, agentBrowserTab.active, selectedCanvasFile, memoryTabOpen, rightSidebarTab]
+    [inspectorTabOpen, artifactsTabOpen, terminalTabOpen, browserTabs, agentBrowserTab.active, selectedCanvasFile, memoryTabOpen, appPanels, onCloseAppPanel, rightSidebarTab]
   );
 
   // Automatically follow browser agent activity in Watching mode
@@ -898,7 +963,7 @@ export function HomeView({
               setRightSidebarOpen((prev) => {
                 const next = !prev;
                 if (next) {
-                  if (!inspectorTabOpen && !artifactsTabOpen && !terminalTabOpen && browserTabs.length === 0 && !agentBrowserTab.active && !selectedCanvasFile && !memoryTabOpen) {
+                  if (!inspectorTabOpen && !artifactsTabOpen && !terminalTabOpen && browserTabs.length === 0 && !agentBrowserTab.active && !selectedCanvasFile && !memoryTabOpen && appPanels.length === 0) {
                     setInspectorTabOpen(true);
                     setArtifactsTabOpen(true);
                     setRightSidebarTab("artifacts");
@@ -1613,6 +1678,39 @@ export function HomeView({
                 </div>
               )}
 
+              {appPanels.map((panelAppId) => {
+                const meta = getAppPluginMeta(panelAppId);
+                if (!meta) return null;
+                const tabId = `app:${panelAppId}`;
+                return (
+                  <div
+                    key={tabId}
+                    role="button"
+                    tabIndex={0}
+                    className={`sidebar-tab app-plugin-tab ${rightSidebarTab === tabId ? "active" : ""}`}
+                    onClick={() => setRightSidebarTab(tabId)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") setRightSidebarTab(tabId);
+                    }}
+                    title={`${meta.title} · Home mode`}
+                  >
+                    <AppPluginIcon appId={panelAppId} size={12} />
+                    <span className="sidebar-tab-text">{meta.title}</span>
+                    <button
+                      type="button"
+                      className="sidebar-tab-close-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeSidebarTab(tabId);
+                      }}
+                      title={`Close ${meta.title}`}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                );
+              })}
+
               {/* + Add Tab Button with Dropdown */}
               <div className="sidebar-tab-add-wrapper" ref={addTabWrapperRef}>
                 <button
@@ -1932,6 +2030,36 @@ export function HomeView({
                 />
               </div>
             )}
+
+            {/* Sidebar Tabs: App plugin workspaces (Home mode) */}
+            {appPanels.map((panelAppId) => {
+              const meta = getAppPluginMeta(panelAppId);
+              if (!meta) return null;
+              const tabId = `app:${panelAppId}`;
+              return (
+                <div
+                  key={tabId}
+                  className="app-panel-tab-host"
+                  style={{
+                    display: rightSidebarTab === tabId ? "flex" : "none",
+                    flexDirection: "column",
+                    flex: 1,
+                    minHeight: 0,
+                    width: "100%",
+                    height: "100%",
+                    overflow: "hidden",
+                  }}
+                >
+                  <AppPluginPanel
+                    appId={panelAppId}
+                    mode="home"
+                    sessionId={appPanelSessionId || activeSessionId || "default"}
+                    workspaceFiles={homeFiles}
+                    onCloseTab={() => closeSidebarTab(tabId)}
+                  />
+                </div>
+              );
+            })}
           </div>
         </aside>
       )}

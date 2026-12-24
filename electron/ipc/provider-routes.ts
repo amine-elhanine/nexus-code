@@ -167,9 +167,10 @@ export function registerProviderRoutes(_ctx: MainIpcContext): void {
     try {
       const detected = await autoDiscoverModelContextWindow(stored, model);
       const confident = detected.source !== "fallback" || detected.contextWindow !== 128_000;
-      const existingCtx = stored.modelContextWindows?.[model];
-      // Don't let an unknown-model fallback wipe metadata that was already known.
-      if (confident || existingCtx === undefined || existingCtx === 128_000) {
+      // Only persist a real detection — never bake the generic 128k fallback
+      // into the stored model (it would out-rank every later catalog/endpoint
+      // refresh, and the UI resolver already falls back to 128k on its own).
+      if (confident) {
         await updateProviderModel(providerId, model, {
           contextWindow: detected.contextWindow,
           maxOutput: detected.maxOutput,

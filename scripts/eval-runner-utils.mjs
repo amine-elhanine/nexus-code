@@ -208,3 +208,93 @@ export async function restoreEvalChecker({ runRoot, workspace, expectedContents 
   await fs.writeFile(checkerPath, expectedContents, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
   return intact;
 }
+
+/**
+ * Phase 5 batch-eval checks: evaluates a case's objective checks against a
+ * workspace (and optionally the agent's final response). Every file path must
+ * stay inside the workspace; failures become { passed: false, detail } — the
+ * evaluator never throws.
+ *
+ * Supported check types:
+ *   path-exists        { path }
+ *   file-contains      { path, text, caseInsensitive? }
+ *   file-matches       { path, pattern, flags? }
+ *   command            { command, expectExit?, outputIncludes? }
+ *   response-contains  { text, caseInsensitive? }
+ *   response-matches   { pattern, flags? }
+ */
+export async function evaluateBatchChecks(workspace, checks = [], options = {}) {
+  const root = path.resolve(String(workspace || '.'));
+  const response = String(options.response ?? '');
+  const results = [];
+  const resolveInside = (relPath) => {
+    const target = path.resolve(root, String(relPath || ''));
+    if (target !== root && !target.startsWith(root + path.sep)) {
+      throw new Error('check path escapes the evaluation workspace');
+    }
+    return target;
+  };
+  for (const check of Array.isArray(checks) ? checks : []) {
+    const type = String(check?.type || '');
+    try {
+      if (type === 'path-exists') {
+        const target = resolveInside(check.path);
+        let exists = false;
+        try {
+          await fs.access(target);
+          exists = true;
+        } catch { /* missing */ }
+        results.push({ type, path: check.path, passed: exists, ...(exists ? {} : { detail: 'path not found' }) });
+      } else if (type === 'file-contains') {
+        const target = resolveInside(check.path);
+        const content = await fs.readFile(target, 'utf8');
+        const needle = String(check.text ?? '');
+        const passed = check.caseInsensitive
+          ? content.toLowerCase().includes(needle.toLowerCase())
+          : content.includes(needle);
+        results.push({ type, path: check.path, passed, ...(passed ? {} : { detail: `expected text ${JSON.stringify(needle)} not found` }) });
+      } else if (type === 'file-matches') {
+        const target = resolveInside(check.path);
+        const content = await fs.readFile(target, 'utf8');
+        const passed = new RegExp(String(check.pattern || ''), check.flags || 'm').test(content);
+        results.push({ type, path: check.path, passed, ...(passed ? {} : { detail: `expected pattern /${check.pattern}/ not matched` }) });
+      } else if (type === 'command') {
+        const command = String(check.command || '');
+        const shell = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';
+        const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command];
+        const res = await runLimitedProcess(
+          shell,
+          args,
+          { cwd: root, env: options.env || process.env, windowsVerbatimArguments: process.platform === 'win32' },
+          { timeoutMs: Number(check.timeoutMs) || 60_000 }
+        );
+        const expectedExit = Number.isInteger(check.expectExit) ? check.expectExit : 0;
+        const exitOk = !res.timedOut && res.code === expectedExit;
+        const output = `${res.stdout || ''}\n${res.stderr || ''}`;
+        const outputOk = check.outputIncludes ? output.includes(String(check.outputIncludes)) : true;
+        const passed = exitOk && outputOk;
+        results.push({
+          type,
+          command,
+          passed,
+          ...(passed ? {} : { detail: res.timedOut ? 'command timed out' : `exit ${res.code}; ${output.replace(/\s+/g, ' ').trim().slice(0, 220)}` }),
+        });
+      } else if (type === 'response-contains') {
+        const needle = String(check.text ?? '');
+        const passed = check.caseInsensitive
+          ? response.toLowerCase().includes(needle.toLowerCase())
+          : response.includes(needle);
+        results.push({ type, passed, ...(passed ? {} : { detail: `expected response to contain ${JSON.stringify(needle)}` }) });
+      } else if (type === 'response-matches') {
+        const passed = new RegExp(String(check.pattern || ''), check.flags || 'm').test(response);
+        results.push({ type, passed, ...(passed ? {} : { detail: `expected response to match /${check.pattern}/` }) });
+      } else {
+        results.push({ type, passed: false, detail: `unknown check type "${type}"` });
+      }
+    } catch (error) {
+      results.push({ type, passed: false, detail: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return results;
+}
+

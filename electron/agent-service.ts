@@ -16,6 +16,10 @@ import { compactToolsForSmallModel, isCompactModelProfile, resolveOllamaContextW
 import { createCodeIntelligenceTools, pickRuntimeCodeTools } from "./code-tools.js";
 import { createEditTools, createQuestionTool, createViewImageTool } from "./edit-tools.js";
 import { createBrowserTools } from "./browser-tool.js";
+import { createDesktopAppsTools } from "./desktop-apps-tool.js";
+import { createAppPluginMcpTools } from "./app-plugins-mcp.js";
+import { buildOpenResourcesPrompt, listAppResources } from "./app-resources-service.js";
+import { appAllowsMode, buildConnectedAppsPrompt, listDesktopAppsStatus } from "./desktop-apps-service.js";
 import { createWebFetchTool } from "./web-fetch-tool.js";
 import { agentBrowserService } from "./browser-service.js";
 import { getRepoMapSection } from "./repo-map-service.js";
@@ -28,7 +32,7 @@ import { expandSlashCommand } from "./custom-commands-service.js";
 import { createSubagentDelegationTool, executeSubagentTask, buildSubagentCatalog, type SubagentItem } from "./subagent-service.js";
 import { getWorkspaceDiffFiles } from "./diff-service.js";
 import { getMcpTools } from "./mcp-service.js";
-import { getHooksConfig, getHomeMemory, getRulesConfig, getSkillsConfig, listProviders } from "./store.js";
+import { getAppPluginModes, getConnectedApps, getHooksConfig, getHomeMemory, getRulesConfig, getSkillsConfig, listProviders } from "./store.js";
 import { createHooksMiddleware, dispatchHooks, discoverTrustedHooks } from "./hooks-service.js";
 import { GLOBAL_SKILLS_ROUTE, PROJECT_SKILLS_DIR, SKILL_SOURCE_PRIORITY, SYSTEM_SKILLS_ROUTE, buildSkillMounts, createSkillFilesTool, filterSkillsByMcp, formatSkillNote, globalSkillsDir, listSkills, listSystemSkills, recommendSkills, selectSkills, skillAppliesToMode, skillDirVirtualPath, systemSkillsDir, type SkillInfo, type SkillMode, type SkillSelection } from "./skills-service.js";
 import { createPluginAgentTools } from "./tool-executor.js";
@@ -44,20 +48,36 @@ import { TrajectoryLogger } from "./trajectory-service.js";
 import { withRateLimitRetry, createProgressTracker, sanitizeResumeCheckpoint, errorSummary, isRateLimitError } from "./rate-limit.js";
 import { RunCancelledError, getRunAbortSignal } from "./command-service.js";
 import { requestCommandApproval } from "./approval-service.js";
-import { createHomeMemoryTool, addMemoryFact, removeMemoryFactWithCount, selectRelevantHomeMemory, parseCandidateFacts, parseHomeMemory, capMemoryItems, shouldExtractMemory, type MemoryCandidate } from "./home-memory-service.js";
+import { createHomeMemoryTool, addMemoryFact, removeMemoryFactWithCount, replaceMemoryFactWithCount, applyMemoryCandidates, selectRelevantHomeMemory, parseCandidateFacts, capMemoryItems, shouldExtractMemory, MAX_HOME_MEMORY_ITEMS, type MemoryCandidate } from "./home-memory-service.js";
 import { detectIncompleteAgentTurn } from "./agent/completion-guard.js";
 import {
+  buildCompactionMemoryFlushPrompt,
   buildSelfImprovementExtractionPrompt,
+  buildSkillCandidatePrompt,
+  buildSkillPatchPrompt,
   createLearnSkillTool,
   deriveDeterministicLessons,
+  extractMemoryFacts,
   extractProofOfFixLesson,
+  findLoadedSkillInfo,
   loadLessons,
+  loadMemoryStats,
+  parseSkillCandidate,
+  parseSkillPatch,
   recordLessonOutcome,
-  selectApplicableLessons,
+  recordMemoryOutcome,
+  recordSkillOutcome,
+  saveAutoSkillCandidate,
+  selectApplicableLessonsSemantic,
+  selectRelevantHomeMemorySemantic,
   shouldExtractCodeMemory,
+  shouldProposeSkillCandidate,
   upsertProofOfFixLesson,
+  upsertSkillPatchCandidate,
 } from "./agent/self-improvement.js";
+import { buildUserModel, formatUserModel } from "./user-model.js";
 import { recordRunOutcome } from "./agent/run-telemetry.js";
+import { createSessionSearchTool } from "./session-search.js";
 import { buildHomeTaskContextSummary, createHomeTaskJournal, finishHomeTaskJournal, isHomeTaskContinuation, loadHomeTaskJournal, recordHomeTaskAction, saveHomeTaskJournal, updateHomeTaskContextSummary, type HomeTaskJournal, type HomeTaskPhase } from "./home-task-service.js";
 import { validateHomeArtifactContract, selectHomeArtifactCandidates, createArtifactValidationCache } from "./home-artifact-service.js";
 import { createInspectArtifactTool, inspectDeliverables, planItemEvidence, type DeliverableInspection } from "./deliverable-inspect.js";
@@ -168,6 +188,12 @@ export async function runProjectAgent(options: {
    * result payload (headless/eval behavior).
    */
   onMemoryCandidates?: (candidates: MemoryCandidate[]) => Promise<void>;
+  /**
+   * Host-provided full-text search over past conversations. When supplied, the
+   * `session_search` tool is bound so the model can recall earlier chats that
+   * are not in the current context.
+   */
+  searchSessionHistory?: (query: string, limit?: number) => Promise<string>;
   /** Controlled evaluation only: omit selected prompt assets from this run. */
   disabledPromptAssets?: AgentPromptAsset[];
 }) {
@@ -872,17 +898,18 @@ export async function runProjectAgent(options: {
   const homeMemoryTool = profile.sharedMemoryTool
     ? [
         createHomeMemoryTool({
+          maxItems: MAX_HOME_MEMORY_ITEMS,
           // The mutate callback re-reads the shared memory inside the store's
           // serialized mutation queue — a run-start snapshot wholesale-
           // replaced by a parallel chat would erase this chat's facts.
           onRemember: async (category, fact) => {
             if (onHomeMemoryUpdate) {
               await onHomeMemoryUpdate((current) => {
-                latestHomeMemory = addMemoryFact(current, category, fact);
+                latestHomeMemory = capMemoryItems(addMemoryFact(current, category, fact), MAX_HOME_MEMORY_ITEMS);
                 return latestHomeMemory;
               });
             } else {
-              latestHomeMemory = addMemoryFact(latestHomeMemory, category, fact);
+              latestHomeMemory = capMemoryItems(addMemoryFact(latestHomeMemory, category, fact), MAX_HOME_MEMORY_ITEMS);
             }
             emit("status", `Saved to long-term memory: ${fact}`);
           },
@@ -902,6 +929,23 @@ export async function runProjectAgent(options: {
             }
             emit("status", removed ? `Removed from long-term memory: ${query}` : `No long-term memory item matched "${query}".`);
             return removed;
+          },
+          onReplace: async (query, replacement, category) => {
+            let replaced = 0;
+            if (onHomeMemoryUpdate) {
+              await onHomeMemoryUpdate((current) => {
+                const res = replaceMemoryFactWithCount(current, query, replacement, category);
+                replaced = res.replaced;
+                latestHomeMemory = res.memory;
+                return res.memory;
+              });
+            } else {
+              const res = replaceMemoryFactWithCount(latestHomeMemory, query, replacement, category);
+              replaced = res.replaced;
+              latestHomeMemory = res.memory;
+            }
+            emit("status", replaced ? `Updated long-term memory: ${replacement}` : `No long-term memory item matched "${query}".`);
+            return replaced;
           },
           onRead: async () => {
             try {
@@ -928,8 +972,9 @@ export async function runProjectAgent(options: {
       ? [
           createHomeMemoryTool({
             name: "project_memory",
+            maxItems: MAX_PROJECT_MEMORY_ITEMS,
             description:
-              "Manage durable project memory for THIS repository (survives across sessions and tasks). Call this tool to search/list past memory or record something future tasks should know: build/test/lint commands that actually work, the user's stated conventions or preferences, architectural decisions and their reasons, environment gotchas (e.g. 'integration tests need DATABASE_URL set'), or self-improved lessons learned from debugging ('lesson'). Category: 'fact' for project truths, 'lesson' for pitfalls/fixes/patterns, 'context' for ongoing goals/decisions, 'preference' for the user's coding preferences, 'profile' for the user's role in the project. Do NOT record transient task details, file listings, tool output, or anything already evident from the code. For action='forget', pass the item's EXACT current wording — paraphrases do not match.",
+              "Manage durable project memory for THIS repository (survives across sessions and tasks). Call this tool to search/list past memory or record something future tasks should know: build/test/lint commands that actually work, the user's stated conventions or preferences, architectural decisions and their reasons, environment gotchas (e.g. 'integration tests need DATABASE_URL set'), or self-improved lessons learned from debugging ('lesson'). Category: 'fact' for project truths, 'lesson' for pitfalls/fixes/patterns, 'context' for ongoing goals/decisions, 'preference' for the user's coding preferences, 'profile' for the user's role in the project. Do NOT record transient task details, file listings, tool output, or anything already evident from the code. Prefer action='replace' over remember+forget when updating existing wording, and watch the reported memory usage when the store is near full. For action='forget'/'replace', pass the item's EXACT current wording — paraphrases do not match.",
             onRemember: async (category, fact) => {
               await onProjectMemoryUpdate((current) => {
                 latestProjectFacts = capMemoryItems(addMemoryFact(current, category, fact), MAX_PROJECT_MEMORY_ITEMS);
@@ -947,6 +992,17 @@ export async function runProjectAgent(options: {
               });
               emit("status", removed ? `Removed from project memory: ${query}` : `No project memory item matched "${query}".`);
               return removed;
+            },
+            onReplace: async (query, replacement, category) => {
+              let replaced = 0;
+              await onProjectMemoryUpdate((current) => {
+                const res = replaceMemoryFactWithCount(current, query, replacement, category);
+                replaced = res.replaced;
+                latestProjectFacts = res.replaced ? capMemoryItems(res.memory, MAX_PROJECT_MEMORY_ITEMS) : res.memory;
+                return latestProjectFacts;
+              });
+              emit("status", replaced ? `Updated project memory: ${replacement}` : `No project memory item matched "${query}".`);
+              return replaced;
             },
             onRead: async () => latestProjectFacts,
           }),
@@ -983,6 +1039,29 @@ export async function runProjectAgent(options: {
     mode: activePluginMode,
     projectRoot,
   }).catch(() => "");
+  // Connected desktop apps (Marketplace → Apps): inject their capabilities
+  // into the prompt and expose the app tools/MCP servers when any is connected.
+  const connectedAppStatuses = await listDesktopAppsStatus({
+    connected: await getConnectedApps().catch(() => ({})),
+    appPluginModes: await getAppPluginModes().catch(() => ({})),
+  }).catch(() => []);
+  const appAllowedInCurrentMode = (app: (typeof connectedAppStatuses)[number]) =>
+    !app.mcpServer || appAllowsMode(app.modes, activePluginMode);
+  const connectedAppIds = connectedAppStatuses
+    .filter((app) => app.connected && appAllowedInCurrentMode(app))
+    .map((app) => app.id);
+  const modeVisibleAppStatuses = connectedAppStatuses.map((app) => ({
+    ...app,
+    connected: app.connected && appAllowedInCurrentMode(app),
+  }));
+  const appResourceSessionId = sessionId || "default";
+  const openAppResources = (await listAppResources(appResourceSessionId).catch(() => []))
+    .filter((record) => connectedAppIds.includes(record.appId));
+  const connectedAppsContext = [
+    buildConnectedAppsPrompt(modeVisibleAppStatuses),
+    buildOpenResourcesPrompt(openAppResources, modeVisibleAppStatuses),
+  ].filter(Boolean).join("\n\n");
+  const dynamicContextForPrompt = [dynamicPluginContext, connectedAppsContext].filter(Boolean).join("\n\n");
 
   // Resolve model window + compact-model profile BEFORE prompt & tool assembly
   // so small/local models get compact schemas, concise prompts, and tighter caps
@@ -1020,7 +1099,7 @@ export async function runProjectAgent(options: {
   if (profile.memory === "project" && mode !== "plan" && targetTelemetryRoot) {
     try {
       const storedLessons = await loadLessons(targetTelemetryRoot);
-      const applicable = selectApplicableLessons(storedLessons, request, 5);
+      const applicable = await selectApplicableLessonsSemantic(storedLessons, request, 5);
       if (applicable.length > 0) {
         appliedLessonIds = applicable.map((l) => l.id);
         lessonsPromptSection =
@@ -1034,17 +1113,42 @@ export async function runProjectAgent(options: {
       ? selectRelevantHomeMemory(memory.facts, request, codeFactsBudget) || memory.facts
       : memory.facts;
   const enrichedFacts = lessonsPromptSection ? `${baseFacts ? `${baseFacts}${lessonsPromptSection}` : lessonsPromptSection.trim()}` : baseFacts;
+  const selectedHomeMemory =
+    profile.memory === "home" && memory.projectMemory
+      ? await selectRelevantHomeMemorySemantic(memory.projectMemory, request, compactModel ? 1500 : 4000)
+      : "";
+  // Structured local user model (usage-ranked view of Home memory) injected
+  // into Home prompts under a fixed budget.
+  let userModelText = "";
+  if (profile.memory === "home" && memory.projectMemory) {
+    try {
+      const memoryStats = targetTelemetryRoot ? await loadMemoryStats(targetTelemetryRoot) : [];
+      userModelText = formatUserModel(
+        buildUserModel(memory.projectMemory, { stats: memoryStats }),
+        compactModel ? 700 : 1400
+      );
+    } catch {
+      userModelText = "";
+    }
+  }
   const promptMemory: AgentMemoryContext =
     profile.memory === "home" && memory.projectMemory
       ? {
-          projectMemory: selectRelevantHomeMemory(memory.projectMemory, request, compactModel ? 1500 : 4000),
+          projectMemory: selectedHomeMemory,
           sessionMemory: memory.sessionMemory,
           facts: enrichedFacts,
+          ...(userModelText ? { userModel: userModelText } : {}),
         }
       : {
           ...memory,
           facts: enrichedFacts,
         };
+  // Memory bullets actually injected into this run's prompt → stable ids for
+  // outcome tracking (closed loop: run result updates each fact's pass/fail).
+  const appliedMemoryFacts = extractMemoryFacts(
+    profile.memory === "home" ? selectedHomeMemory : baseFacts || ""
+  ).slice(0, 60);
+  const appliedMemoryIds = appliedMemoryFacts.map((fact) => fact.id);
   // Full role catalog only where delegate_task is actually bound — simple
   // runs drop the tool.
   const subagentCatalogText = !compactModel && assetsEnabled("agents") && profile.subagents && effectiveComplexity !== "simple" ? buildSubagentCatalog(projectRoot, 90, activePluginMode) : "";
@@ -1063,7 +1167,7 @@ export async function runProjectAgent(options: {
     homeTaskContract,
     subagentCatalogText,
     projectInstructions.section,
-    dynamicPluginContext,
+    dynamicContextForPrompt,
     fullAccess,
     {
       request,
@@ -1128,6 +1232,10 @@ export async function runProjectAgent(options: {
             },
           }),
         ];
+  const sessionSearchTool =
+    compactModel || !options.searchSessionHistory
+      ? []
+      : [createSessionSearchTool({ search: options.searchSessionHistory })];
   const writeMemoryTools = mode === "plan" ? [] : [...homeMemoryTool, ...projectMemoryTool];
   const pendingViewImages: Array<{ path: string; dataUrl: string }> = [];
   const viewImageTool = compactModel
@@ -1143,7 +1251,27 @@ export async function runProjectAgent(options: {
             emit("artifact", `Generated analysis output ${art.filename}`, undefined, undefined, undefined, art);
           },
         })];
-  const builtinTools = [...codeTools, ...editTools, ...skillFilesTools, questionTool, ...safeBrowserTools, ...webFetchTools, ...webSearchTools, ...webImageSearchTools, ...webVideoSearchTools, ...homeResearchTool, ...writeMemoryTools, ...learnSkillTool, ...backgroundTools, ...homeDeliverableTool, ...inspectArtifactTool, ...imageGenTool, ...viewImageTool, ...dataSandboxTool];
+  const desktopAppTools = connectedAppStatuses.some((app) => app.connected)
+    ? [
+        ...createDesktopAppsTools({
+          projectRoot,
+          readOnly: mode === "plan",
+          mode: activePluginMode,
+          runId: sessionId,
+          fullAccess,
+          beforeEdit: editGate ? (info) => editGate(info) : undefined,
+        }),
+        ...createAppPluginMcpTools({
+          projectRoot,
+          sessionId: appResourceSessionId,
+          mode: activePluginMode,
+          readOnly: mode === "plan",
+          beforeEdit: editGate ? (info) => editGate(info) : undefined,
+          connectedAppIds,
+        }),
+      ]
+    : [];
+  const builtinTools = [...codeTools, ...editTools, ...skillFilesTools, questionTool, ...safeBrowserTools, ...webFetchTools, ...webSearchTools, ...webImageSearchTools, ...webVideoSearchTools, ...homeResearchTool, ...writeMemoryTools, ...learnSkillTool, ...sessionSearchTool, ...backgroundTools, ...homeDeliverableTool, ...inspectArtifactTool, ...imageGenTool, ...viewImageTool, ...dataSandboxTool, ...desktopAppTools];
   if (homeDeliverableTool.length) {
     emit("status", "Loaded create_deliverable · deterministic docx/pptx/xlsx/pdf/tex rendering from Markdown content");
   }
@@ -1245,6 +1373,7 @@ export async function runProjectAgent(options: {
       projectInstructions.section,
       subagentCatalogText,
       dynamicPluginContext,
+      connectedAppsContext,
     ],
     history,
     isSimple,
@@ -1259,6 +1388,59 @@ export async function runProjectAgent(options: {
       timestamp: new Date().toISOString(),
       usage: { inputTokens: e.usage.inputTokens, outputTokens: e.usage.outputTokens, totalTokens: e.usage.totalTokens, estimatedCost: null },
     }),
+    onBeforeCompaction: (flushedHistory) => {
+      // History is about to be compacted: flush durable facts from the older
+      // turns into long-term memory in the background so they survive the
+      // summary. Best-effort — never blocks or fails the run.
+      if (mode === "plan" || !flushedHistory?.length) return;
+      void (async () => {
+        try {
+          const transcript = flushedHistory
+            .filter((t) => t.role === "user" || t.role === "assistant")
+            .slice(-24)
+            .map((t) => `${t.role === "user" ? "User" : "Assistant"}: ${String(t.text || "").slice(0, 1200)}`)
+            .join("\n")
+            .slice(0, 8000);
+          if (transcript.length < 120) return;
+          const flushPrompt = buildCompactionMemoryFlushPrompt({
+            taskKind: profile.contract === "home" ? "general" : "code",
+            transcript,
+            existingMemory: profile.memory === "home" ? latestHomeMemory : latestProjectFacts,
+          });
+          const raw: string = await Promise.race([
+            llm.complete({ messages: [userMsg(flushPrompt)], temperature: 0.1 }).then((r) => r.text),
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error("memory flush timeout")), 20000)),
+          ]);
+          const candidates = parseCandidateFacts(raw);
+          if (!candidates.length) return;
+          if (profile.memory === "home") {
+            let applied: string[] = [];
+            if (onHomeMemoryUpdate) {
+              await onHomeMemoryUpdate((current) => {
+                const res = applyMemoryCandidates(current, candidates, { maxItems: MAX_HOME_MEMORY_ITEMS, limit: 4 });
+                applied = res.applied;
+                latestHomeMemory = res.memory;
+                return res.memory;
+              });
+            } else {
+              const res = applyMemoryCandidates(latestHomeMemory, candidates, { maxItems: MAX_HOME_MEMORY_ITEMS, limit: 4 });
+              applied = res.applied;
+              latestHomeMemory = res.memory;
+            }
+            if (applied.length) emit("status", `Memory flushed before compaction: ${applied.join("; ").slice(0, 200)}`);
+          } else if (profile.memory === "project" && onProjectMemoryUpdate) {
+            let applied: string[] = [];
+            await onProjectMemoryUpdate((current) => {
+              const res = applyMemoryCandidates(current, candidates, { maxItems: MAX_PROJECT_MEMORY_ITEMS, limit: 4 });
+              applied = res.applied;
+              latestProjectFacts = res.memory;
+              return latestProjectFacts;
+            });
+            if (applied.length) emit("status", `Memory flushed before compaction: ${applied.join("; ").slice(0, 200)}`);
+          }
+        } catch { /* pre-compaction memory flush is best-effort */ }
+      })();
+    },
     sessionId,
   });
   const { compactedHistory, promptOverheadTokens, outputReserve } = contextBudget;
@@ -1439,6 +1621,11 @@ export async function runProjectAgent(options: {
       contextWindow: modelContextWindow,
       compactionThreshold,
       estimated: exactInputTokens <= 0,
+      // Stamp the active model: after a mid-run failover these are the failover
+      // target's provider/model, so the renderer can tell the snapshot's window
+      // apart from the session's selected model when hydrating after relaunch.
+      providerId: provider.id,
+      model: modelName,
       breakdown: contextBreakdown(messages),
       ...(withCache ? {
         cacheInputTokens: runInputTokens,
@@ -2727,19 +2914,20 @@ function formatCallArgsDetail(name: string, args: unknown): string {
     } catch { /* deterministic lesson persistence is best-effort */ }
   }
 
+  const changedFilesList = (lastDiffFiles || [])
+    .map((entry: any) => String(entry?.path || entry?.file || ""))
+    .filter(Boolean);
+  const verificationOutcome: "passed" | "failed" | "interrupted" | "none" =
+    result?.verification === "passed" || result?.verification === "failed" || result?.verification === "interrupted"
+      ? result.verification
+      : "none";
+  const codeJournalTyped = codeJournal as CodeTaskJournal | null;
+  const changedFilesCount =
+    changedFilesList.length || codeJournalTyped?.changedFiles?.length || homeFreshFiles?.length || 0;
+  const loadedSkills = loadedSkillNamesFromMessages(runMessages).slice(0, 12);
+
   // Closed-loop run telemetry & Proof-of-Fix lesson feedback:
   try {
-    const changedFilesList = (lastDiffFiles || [])
-      .map((entry: any) => String(entry?.path || entry?.file || ""))
-      .filter(Boolean);
-    const verificationOutcome: "passed" | "failed" | "interrupted" | "none" =
-      result?.verification === "passed" || result?.verification === "failed" || result?.verification === "interrupted"
-        ? result.verification
-        : "none";
-    const codeJournalTyped = codeJournal as CodeTaskJournal | null;
-    const changedFilesCount =
-      changedFilesList.length || codeJournalTyped?.changedFiles?.length || homeFreshFiles?.length || 0;
-
     let totalLearned = deterministicLessons.length;
     const proofLesson =
       mode !== "plan" && targetTelemetryRoot
@@ -2761,6 +2949,12 @@ function formatCallArgsDetail(name: string, args: unknown): string {
     if (appliedLessonIds.length > 0 && targetTelemetryRoot && (verificationOutcome === "passed" || verificationOutcome === "failed")) {
       await recordLessonOutcome(targetTelemetryRoot, appliedLessonIds, verificationOutcome);
     }
+    if (loadedSkills.length > 0 && targetTelemetryRoot && (verificationOutcome === "passed" || verificationOutcome === "failed")) {
+      await recordSkillOutcome(targetTelemetryRoot, loadedSkills, verificationOutcome);
+    }
+    if (appliedMemoryFacts.length > 0 && targetTelemetryRoot && (verificationOutcome === "passed" || verificationOutcome === "failed")) {
+      await recordMemoryOutcome(targetTelemetryRoot, appliedMemoryFacts, verificationOutcome);
+    }
     if (targetTelemetryRoot) {
       await recordRunOutcome(targetTelemetryRoot, {
         sessionId: sessionId || "",
@@ -2779,6 +2973,8 @@ function formatCallArgsDetail(name: string, args: unknown): string {
         changedFilesCount,
         lessonsExtracted: totalLearned,
         lessonsApplied: appliedLessonIds,
+        skillsLoaded: loadedSkills,
+        factsApplied: appliedMemoryIds,
         requestSummary: request,
       });
     }
@@ -2800,6 +2996,7 @@ function formatCallArgsDetail(name: string, args: unknown): string {
       request: requestText,
       response: responseText,
       repairs: supervisorRepairs,
+      existingMemory: profile.memory === "home" ? latestHomeMemory : latestProjectFacts,
     });
     const raw: string = await Promise.race([
       llm.complete({ messages: [userMsg(extractPrompt)], temperature: 0.1 }).then((r) => r.text),
@@ -2831,20 +3028,9 @@ function formatCallArgsDetail(name: string, args: unknown): string {
         if (!candidates.length) return;
         let applied: string[] = [];
         await onProjectMemoryUpdate((current) => {
-          const parsed = parseHomeMemory(current);
-          const known = new Set(
-            [...parsed.profile, ...parsed.preferences, ...parsed.facts, ...(parsed.lessons ?? []), ...parsed.context].map((f) => f.toLowerCase())
-          );
-          let next = current;
-          applied = [];
-          for (const cand of candidates.slice(0, 4)) {
-            const fact = String(cand.fact || "").trim().slice(0, 200);
-            if (!fact || known.has(fact.toLowerCase())) continue;
-            next = addMemoryFact(next, cand.category, fact);
-            known.add(fact.toLowerCase());
-            applied.push(fact);
-          }
-          latestProjectFacts = capMemoryItems(next, MAX_PROJECT_MEMORY_ITEMS);
+          const res = applyMemoryCandidates(current, candidates, { maxItems: MAX_PROJECT_MEMORY_ITEMS, limit: 4 });
+          applied = res.applied;
+          latestProjectFacts = res.memory;
           return latestProjectFacts;
         });
         if (applied.length) {
@@ -2854,6 +3040,113 @@ function formatCallArgsDetail(name: string, args: unknown): string {
       .catch((error) => {
         if (runIdForLog) trajectory?.log({ source: "SYSTEM", type: "STATUS", content: `Background Code memory extraction skipped: ${error instanceof Error ? error.message : String(error)}` }).catch(() => {});
       });
+  }
+
+  // Closed-loop skill learning: complex successful runs propose a draft
+  // SKILL.md for explicit human promotion; failed runs that loaded a skill
+  // propose a reviewable patch. Detached — never blocks the run — and neither
+  // path can activate a skill or overwrite an existing one.
+  if (mode !== "plan" && !compactModel && skillsConfig.enabled && targetTelemetryRoot) {
+    const requestText = String(request || "").trim();
+    const responseText = String(result.response || "");
+    const skillTaskKind: "code" | "general" = profile.contract === "home" ? "general" : "code";
+    const reflectWithLlm = async (prompt: string): Promise<string> =>
+      Promise.race([
+        llm.complete({ messages: [userMsg(prompt)], temperature: 0.1 }).then((r) => r.text),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("skill reflection timeout")), 25000)),
+      ]);
+    const runSkillMode: SkillMode =
+      skillsMode === "home" || skillsMode === "notebook" ? skillsMode : profile.skillsMode;
+    const skillModesForRun: SkillMode[] = [runSkillMode];
+    const scopeForRun: "global" | "project" = skillTaskKind === "general" || !projectRoot ? "global" : "project";
+
+    if (
+      shouldProposeSkillCandidate({
+        taskKind: skillTaskKind,
+        verification: verificationOutcome,
+        repairs: supervisorRepairs,
+        toolCalls: toolCallCount,
+        changedFilesCount,
+        request: requestText,
+        response: responseText,
+      })
+    ) {
+      const runIdForLog = sessionId;
+      void (async () => {
+        try {
+          const raw = await reflectWithLlm(
+            buildSkillCandidatePrompt({
+              taskKind: skillTaskKind,
+              request: requestText,
+              response: responseText,
+              repairs: supervisorRepairs,
+              toolCalls: toolCallCount,
+              changedFiles: changedFilesList,
+            })
+          );
+          const candidate = parseSkillCandidate(raw);
+          if (!candidate) return;
+          const saved = await saveAutoSkillCandidate({
+            projectRoot,
+            scope: scopeForRun,
+            modes: skillModesForRun,
+            candidate,
+          });
+          if (saved) {
+            emit("status", `Draft skill candidate saved: ${saved.skill.name} — review and promote in Settings → Insights`);
+          }
+        } catch (error) {
+          if (runIdForLog) trajectory?.log({ source: "SYSTEM", type: "STATUS", content: `Background skill proposal skipped: ${error instanceof Error ? error.message : String(error)}` }).catch(() => {});
+        }
+      })();
+    }
+
+    if (verificationOutcome === "failed" && loadedSkills.length > 0) {
+      const runIdForLog = sessionId;
+      void (async () => {
+        try {
+          const failCheck = codeJournalTyped?.verification?.find((v) => !v.passed);
+          const failureSummary = [failCheck?.output, failCheck?.command, responseText]
+            .filter(Boolean)
+            .join(" · ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 600);
+          for (const skillName of loadedSkills.slice(0, 2)) {
+            const info = await findLoadedSkillInfo(projectRoot, skillName);
+            if (!info) continue;
+            const skillContent = await fsPromises.readFile(info.path, "utf8").catch(() => "");
+            if (!skillContent) continue;
+            const raw = await reflectWithLlm(
+              buildSkillPatchPrompt({
+                skillName: info.name,
+                skillContent,
+                request: requestText,
+                response: responseText,
+                failureSummary,
+              })
+            );
+            const patch = parseSkillPatch(raw);
+            if (!patch) continue;
+            const candidate = await upsertSkillPatchCandidate(targetTelemetryRoot, {
+              skillName: info.name,
+              skillPath: info.path,
+              description: patch.description,
+              instructions: patch.instructions,
+              reason: failureSummary.slice(0, 300),
+              sessionId: sessionId || "",
+              request: requestText,
+              failureSummary,
+            });
+            if (candidate) {
+              emit("status", `Draft skill patch pending: ${candidate.skillName} — review in Settings → Insights`);
+            }
+          }
+        } catch (error) {
+          if (runIdForLog) trajectory?.log({ source: "SYSTEM", type: "STATUS", content: `Background skill patch proposal skipped: ${error instanceof Error ? error.message : String(error)}` }).catch(() => {});
+        }
+      })();
+    }
   }
 
   return {

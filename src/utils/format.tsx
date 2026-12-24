@@ -129,6 +129,8 @@ export function getSessionContextUsage(session?: SessionRecord | null): AgentCon
       estimatedCost: null,
       contextWindow: message.context.contextWindow,
       compactionThreshold: message.context.compactionThreshold,
+      providerId: message.context.providerId,
+      model: message.context.model,
       usedTokens: message.context.usedTokens,
       breakdown: message.context.breakdown,
       cacheInputTokens: message.context.cacheInputTokens,

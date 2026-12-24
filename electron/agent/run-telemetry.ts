@@ -25,6 +25,8 @@ export interface RunOutcomeRecord {
   changedFilesCount: number;
   lessonsExtracted: number;
   lessonsApplied?: string[];
+  skillsLoaded?: string[];
+  factsApplied?: string[];
   requestSummary: string;
   userFeedback?: RunFeedback;
 }
@@ -125,6 +127,28 @@ function normalizeOutcomeRecord(
     ...(Array.isArray(input.lessonsApplied) && input.lessonsApplied.length > 0
       ? { lessonsApplied: input.lessonsApplied.map((id) => String(id).slice(0, 80)).slice(0, 20) }
       : {}),
+    ...(Array.isArray(input.skillsLoaded) && input.skillsLoaded.length > 0
+      ? {
+          skillsLoaded: [
+            ...new Set(
+              input.skillsLoaded
+                .map((name) => String(name).trim().slice(0, 80))
+                .filter(Boolean)
+            ),
+          ].slice(0, 20),
+        }
+      : {}),
+    ...(Array.isArray(input.factsApplied) && input.factsApplied.length > 0
+      ? {
+          factsApplied: [
+            ...new Set(
+              input.factsApplied
+                .map((id) => String(id).trim().slice(0, 80))
+                .filter(Boolean)
+            ),
+          ].slice(0, 60),
+        }
+      : {}),
     requestSummary: redactSecrets(String(input.requestSummary || "")).replace(/\s+/g, " ").trim().slice(0, 280),
     ...(input.userFeedback ? { userFeedback: input.userFeedback } : {}),
   };
@@ -192,15 +216,15 @@ export async function recordUserFeedback(
   projectRoot: string,
   sessionId: string,
   feedback: RunFeedback
-): Promise<{ updated: boolean; appliedLessonIds: string[] }> {
-  if (!projectRoot || !sessionId) return { updated: false, appliedLessonIds: [] };
+): Promise<{ updated: boolean; appliedLessonIds: string[]; skillsLoaded: string[]; factsApplied: string[] }> {
+  if (!projectRoot || !sessionId) return { updated: false, appliedLessonIds: [], skillsLoaded: [], factsApplied: [] };
   const filePath = telemetryOutcomesPath(projectRoot);
   return withPathLock(filePath, async () => {
     let raw = "";
     try {
       raw = await fs.readFile(filePath, "utf8");
     } catch {
-      return { updated: false, appliedLessonIds: [] };
+      return { updated: false, appliedLessonIds: [], skillsLoaded: [], factsApplied: [] };
     }
     const records = parseOutcomeLines(raw);
     let idx = -1;
@@ -210,13 +234,15 @@ export async function recordUserFeedback(
         break;
       }
     }
-    if (idx < 0) return { updated: false, appliedLessonIds: [] };
+    if (idx < 0) return { updated: false, appliedLessonIds: [], skillsLoaded: [], factsApplied: [] };
     records[idx] = { ...records[idx], userFeedback: feedback };
     const nextContent = `${records.map((r) => JSON.stringify(r)).join("\n")}\n`;
     await writeFileAtomic(filePath, nextContent);
     return {
       updated: true,
       appliedLessonIds: Array.isArray(records[idx].lessonsApplied) ? [...records[idx].lessonsApplied!] : [],
+      skillsLoaded: Array.isArray(records[idx].skillsLoaded) ? [...records[idx].skillsLoaded!] : [],
+      factsApplied: Array.isArray(records[idx].factsApplied) ? [...records[idx].factsApplied!] : [],
     };
   });
 }

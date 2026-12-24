@@ -313,6 +313,30 @@ export function parseEventText(text: string, kind?: string): ParsedStepMeta {
     const tool = toolDotMatch[1];
     const arg = toolDotMatch[2].trim();
 
+    // App plugin MCP servers (e.g. "mcp__presentations__get_view · slide 2")
+    // render like ZCode's "MCP Presentations · Get view" step rows.
+    const mcpToolMatch = tool.match(/^mcp__([a-z0-9]+)__(.+)$/i);
+    if (mcpToolMatch) {
+      const serverLabels: Record<string, string> = {
+        presentations: "Presentations",
+        documents: "Documents",
+        spreadsheets: "Spreadsheets",
+        notes: "Notes",
+      };
+      const serverId = mcpToolMatch[1].toLowerCase();
+      const server = serverLabels[serverId] || mcpToolMatch[1];
+      const action = mcpToolMatch[2]
+        .replace(/_/g, " ")
+        .replace(/\b\w/g, (char) => char.toUpperCase());
+      return {
+        category: "run",
+        badgeLabel: "MCP",
+        title: `MCP ${server}`,
+        toolName: tool,
+        target: arg ? `${action} · ${arg}` : action,
+      };
+    }
+
     switch (tool) {
       case "read_file":
       case "read_file_range": {

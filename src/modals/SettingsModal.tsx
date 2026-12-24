@@ -1,17 +1,16 @@
 import React, { useEffect, useState } from "react";
-import { Eye, EyeOff, KeyRound, FolderOpen, ChevronLeft, ChevronRight, Globe, Puzzle, Server, Terminal, Download, RefreshCw, Loader2, Check, BookOpen, Plus, Settings2, Trash2, X, Palette, FileText, Shield, ShieldCheck, Search, Sparkles, SlidersHorizontal, Store, Keyboard, HardDrive, Activity } from "lucide-react";
+import { Eye, EyeOff, KeyRound, FolderOpen, ChevronLeft, ChevronRight, Globe, Puzzle, Server, Terminal, Download, Upload, RefreshCw, Loader2, Check, BookOpen, Plus, Settings2, Trash2, X, Palette, FileText, Shield, ShieldCheck, Search, Sparkles, SlidersHorizontal, Store, Keyboard, HardDrive, Activity } from "lucide-react";
 import { Toggle } from "../components/common/Toggle.js";
 import { ProviderManager } from "../components/settings/ProviderManager.js";
 import { McpManager } from "../components/settings/McpManager.js";
 import { SkillsManager } from "../components/settings/SkillsManager.js";
-import { PluginMarketplace } from "../components/settings/PluginMarketplace.js";
 import { ProviderModelSelect } from "../components/settings/ProviderModelSelect.js";
 import { MemoryRow } from "../views/MemoryView.js";
 import { APP_THEMES, applyTheme, getStoredThemeId } from "../state/theme.js";
 import { resolveModelEfforts, formatEffortLabel } from "../utils/modelEfforts.js";
 import type { EmbeddingEndpointKind, EmbeddingProviderConfig, ProviderConfig, ProviderDefinition, SupervisorConfig, UpdaterState } from "../types.js";
 
-export type SettingsSection = "appearance" | "browser" | "providers" | "notebook" | "mcp" | "skills" | "plugins" | "rules" | "insights" | "services" | "updates" | "workspace" | "shortcuts" | "storage";
+export type SettingsSection = "appearance" | "browser" | "providers" | "notebook" | "mcp" | "skills" | "rules" | "insights" | "services" | "updates" | "workspace" | "shortcuts" | "storage" | "migration";
 
 export function SettingsModal({
   area,
@@ -54,7 +53,7 @@ export function SettingsModal({
 }) {
 const VALID_SECTIONS = new Set<SettingsSection>([
   "appearance", "browser", "providers", "notebook", "mcp", "skills",
-  "plugins", "rules", "insights", "services", "updates", "workspace",
+  "rules", "insights", "services", "updates", "workspace",
   "shortcuts", "storage",
 ]);
 
@@ -96,6 +95,12 @@ function normalizeSection(sec?: string): SettingsSection {
   const [commandSandbox, setCommandSandbox] = useState<"off" | "auto" | "strict">("off");
   const [sandboxPlatform, setSandboxPlatform] = useState<string>("");
   const [sandboxNote, setSandboxNote] = useState("");
+  const [executionBackendKind, setExecutionBackendKind] = useState<"local" | "docker" | "ssh">("local");
+  const [dockerImage, setDockerImage] = useState("");
+  const [sshTarget, setSshTarget] = useState("");
+  const [sshPort, setSshPort] = useState("");
+  const [sshRoot, setSshRoot] = useState("");
+  const [executionNote, setExecutionNote] = useState("");
   const [searchBackend, setSearchBackend] = useState<string>("auto");
   const [searchKeys, setSearchKeys] = useState<{ tavily: string; brave: string; exa: string }>({ tavily: "", brave: "", exa: "" });
   const [searxngBaseUrl, setSearxngBaseUrl] = useState("");
@@ -143,6 +148,74 @@ function normalizeSection(sec?: string): SettingsSection {
     updatedAt: string;
   }>>([]);
   const [draftSkills, setDraftSkills] = useState<Array<{ name: string; description: string; path: string; source: string; modes: string[]; status?: string }>>([]);
+  const [skillStats, setSkillStats] = useState<Array<{ name: string; appliedCount: number; successCount: number; failureCount: number; lastOutcome: string; lastUsedAt: string }>>([]);
+  const [memoryStats, setMemoryStats] = useState<Array<{ id: string; preview: string; appliedCount: number; successCount: number; failureCount: number; lastOutcome: string; lastUsedAt: string }>>([]);
+  const [userModelText, setUserModelText] = useState("");
+  const [userModelItems, setUserModelItems] = useState(0);
+  const [migrationScan, setMigrationScan] = useState<{
+    homeDir: string;
+    projectRoot: string;
+    sources: Array<{
+      source: "claude" | "cursor" | "codex" | "openclaw";
+      label: string;
+      detected: boolean;
+      items: Array<{ id: string; source: string; kind: string; label: string; detail?: string; selectedByDefault: boolean; requiresProject?: boolean }>;
+    }>;
+  } | null>(null);
+  const [migrationLoading, setMigrationLoading] = useState(false);
+  const [migrationSelected, setMigrationSelected] = useState<Record<string, boolean>>({});
+  const [migrationKeys, setMigrationKeys] = useState(false);
+  const [migrationNote, setMigrationNote] = useState("");
+  const [migrationBusy, setMigrationBusy] = useState("");
+
+  async function loadMigration() {
+    setMigrationLoading(true);
+    setMigrationNote("");
+    try {
+      const scan = await api.scanMigration();
+      setMigrationScan(scan);
+      const nextSel: Record<string, boolean> = {};
+      for (const source of scan?.sources || []) {
+        for (const item of source.items || []) nextSel[item.id] = Boolean(item.selectedByDefault);
+      }
+      setMigrationSelected(nextSel);
+    } catch (error) {
+      setMigrationNote(error instanceof Error ? error.message : "Could not scan for importable configurations.");
+    } finally {
+      setMigrationLoading(false);
+    }
+  }
+
+  async function runMigration(source: "claude" | "cursor" | "codex" | "openclaw") {
+    if (!migrationScan) return;
+    const sourceScan = migrationScan.sources.find((entry) => entry.source === source);
+    if (!sourceScan) return;
+    const ids = sourceScan.items
+      .filter((item) => (item.kind === "provider-keys" ? migrationKeys : Boolean(migrationSelected[item.id])))
+      .map((item) => item.id);
+    if (!ids.length) {
+      setMigrationNote(`Select at least one ${sourceScan.label} item to import.`);
+      return;
+    }
+    setMigrationBusy(source);
+    setMigrationNote("");
+    try {
+      const res = await api.applyMigration({ source, itemIds: ids, importKeys: migrationKeys });
+      const parts = [`imported ${res.imported.length} item${res.imported.length === 1 ? "" : "s"}`];
+      if (res.skipped.length) parts.push(`skipped ${res.skipped.length}`);
+      if (res.mcpAdded) parts.push(`${res.mcpAdded} MCP server${res.mcpAdded === 1 ? "" : "s"}`);
+      if (res.memoryAdded) parts.push(`${res.memoryAdded} memory fact${res.memoryAdded === 1 ? "" : "s"}`);
+      if (res.keysAdded) parts.push(`${res.keysAdded} provider key${res.keysAdded === 1 ? "" : "s"}`);
+      const firstSkip = res.skipped[0];
+      setMigrationNote(`${sourceScan.label}: ${parts.join(" · ")}.${firstSkip ? ` First skip: ${firstSkip.label} — ${firstSkip.reason}.` : ""}`);
+      await loadMigration();
+    } catch (error) {
+      setMigrationNote(error instanceof Error ? error.message : "Import failed.");
+    } finally {
+      setMigrationBusy("");
+    }
+  }
+  const [skillPatchCandidates, setSkillPatchCandidates] = useState<Array<{ id: string; skillName: string; skillPath: string; description?: string; instructions: string; reason: string; evidence: { sessionId: string; request: string; failureSummary: string; timestamp: string }; status: string; createdAt: string; updatedAt: string }>>([]);
   const [insightsLoading, setInsightsLoading] = useState(false);
   const [insightsNote, setInsightsNote] = useState("");
 
@@ -150,15 +223,30 @@ function normalizeSection(sec?: string): SettingsSection {
     setInsightsLoading(true);
     setInsightsNote("");
     try {
-      const [summary, lessons, skills] = await Promise.all([
+      const [summary, lessons, skills, stats, patches, memory, userModel] = await Promise.all([
         typeof api.getTelemetrySummary === "function" ? api.getTelemetrySummary() : Promise.resolve(null),
         typeof api.listLearnedLessons === "function" ? api.listLearnedLessons() : Promise.resolve([]),
         typeof (api as any).listSkills === "function" ? (api as any).listSkills() : Promise.resolve([]),
+        typeof api.getSkillStats === "function" ? api.getSkillStats() : Promise.resolve([]),
+        typeof api.listSkillPatchCandidates === "function" ? api.listSkillPatchCandidates() : Promise.resolve([]),
+        typeof api.getMemoryStats === "function" ? api.getMemoryStats() : Promise.resolve([]),
+        typeof api.getUserModel === "function" ? api.getUserModel() : Promise.resolve(null),
       ]);
       if (summary) setInsightsSummary(summary);
       if (Array.isArray(lessons)) setLearnedLessons(lessons);
       if (Array.isArray(skills)) {
         setDraftSkills(skills.filter((s: any) => s?.status === "draft"));
+      }
+      if (Array.isArray(stats)) setSkillStats(stats);
+      if (Array.isArray(patches)) {
+        setSkillPatchCandidates(patches.filter((p: any) => p?.status === "pending"));
+      }
+      if (Array.isArray(memory)) {
+        setMemoryStats([...memory].sort((a: any, b: any) => (b.appliedCount ?? 0) - (a.appliedCount ?? 0)).slice(0, 12));
+      }
+      if (userModel && typeof userModel.text === "string") {
+        setUserModelText(userModel.text);
+        setUserModelItems(Number(userModel.memoryItems || 0));
       }
     } catch (error) {
       setInsightsNote(error instanceof Error ? error.message : "Could not load self-improvement insights.");
@@ -170,6 +258,9 @@ function normalizeSection(sec?: string): SettingsSection {
   useEffect(() => {
     if (section === "insights") {
       void refreshInsights();
+    }
+    if (section === "migration") {
+      void loadMigration();
     }
   }, [section]);
 
@@ -183,6 +274,14 @@ function normalizeSection(sec?: string): SettingsSection {
       const m = cfg?.commandSandbox;
       setCommandSandbox(m === "strict" ? "strict" : m === "auto" ? "auto" : "off");
       if (cfg?.platform) setSandboxPlatform(cfg.platform);
+    }).catch(() => {});
+    api.getExecutionBackend?.().then((cfg) => {
+      const eb = cfg?.executionBackend;
+      if (eb?.kind) setExecutionBackendKind(eb.kind);
+      setDockerImage(eb?.dockerImage || "");
+      setSshTarget(eb?.sshTarget || "");
+      setSshPort(eb?.sshPort ? String(eb.sshPort) : "");
+      setSshRoot(eb?.sshRoot || "");
     }).catch(() => {});
   }, []);
 
@@ -575,7 +674,6 @@ function normalizeSection(sec?: string): SettingsSection {
           badge: skillsEnabled ? "ON" : "OFF",
           badgeType: skillsEnabled ? "active" : "neutral",
         },
-        { id: "plugins", label: "Marketplace", icon: <Puzzle size={13} /> },
         {
           id: "rules",
           label: "Rules",
@@ -606,6 +704,7 @@ function normalizeSection(sec?: string): SettingsSection {
           badgeType: updater.status === "available" || updater.status === "downloaded" ? "alert" : "neutral",
         },
         { id: "workspace", label: "Nexus Folder", icon: <FolderOpen size={13} />, hidden: area !== "home" },
+        { id: "migration", label: "Import & Migration", icon: <Upload size={13} /> },
       ],
     },
   ];
@@ -641,11 +740,6 @@ function normalizeSection(sec?: string): SettingsSection {
       title: "Agent Skills Middleware",
       subtitle: "Enable and inspect specialized SKILL.md instruction sets available to the agent across workspace modes.",
     },
-    plugins: {
-      kicker: "Extensions",
-      title: "Plugin Marketplace",
-      subtitle: "Browse your curated registry, install extensions into the active project, and manage your developer catalog.",
-    },
     rules: {
       kicker: "AI & Agents",
       title: "Engineering Standards (System Rules)",
@@ -680,6 +774,11 @@ function normalizeSection(sec?: string): SettingsSection {
       kicker: "System & Data",
       title: "Data & Local Storage",
       subtitle: "Manage local SQLite conversation history, Nexus workspace deliverables, and cached UI preferences.",
+    },
+    migration: {
+      kicker: "System & Data",
+      title: "Import & Migration",
+      subtitle: "Bring rules, instructions, skills, commands, MCP servers, memory notes, and (opt-in) provider keys over from Claude Code, Cursor, Codex CLI, and OpenClaw.",
     },
   };
 
@@ -979,8 +1078,6 @@ function normalizeSection(sec?: string): SettingsSection {
               })()}
             </div>
           )}
-
-          {section === "plugins" && <PluginMarketplace hasProject={hasProject} activeMode={area} />}
 
           {section === "browser" && (
             <div className="settings-group-label">Browser automation</div>
@@ -1685,6 +1782,14 @@ function normalizeSection(sec?: string): SettingsSection {
                         <div className="setting-text">
                           <strong>{skill.name}</strong>
                           <small>{skill.description || skill.path}</small>
+                          {(() => {
+                            const st = skillStats.find((s) => s.name.toLowerCase() === skill.name.toLowerCase());
+                            return st ? (
+                              <small>
+                                applied {st.appliedCount}× · {st.successCount} pass / {st.failureCount} fail · last {st.lastOutcome}
+                              </small>
+                            ) : null;
+                          })()}
                         </div>
                         <button
                           type="button"
@@ -1701,6 +1806,160 @@ function normalizeSection(sec?: string): SettingsSection {
                         >
                           <Check size={13} /> Promote
                         </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="setting-card">
+                <div className="setting-row">
+                  <span className="setting-icon"><BookOpen size={15} /></span>
+                  <div className="setting-text">
+                    <strong>User Model ({userModelItems} memory item{userModelItems === 1 ? "" : "s"})</strong>
+                    <small>A structured, usage-ranked view of who you are and how you like to work, derived from Home memory and injected into Home prompts under a fixed budget.</small>
+                  </div>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={async () => {
+                      try {
+                        const res = await api.consolidateMemory();
+                        setInsightsNote(
+                          res.merged + res.removed > 0
+                            ? `Consolidated memory: merged ${res.merged}, removed ${res.removed} (${res.before} → ${res.after} items).`
+                            : "Memory is already consolidated — nothing to merge or remove."
+                        );
+                        await refreshInsights();
+                      } catch (error) {
+                        setInsightsNote(error instanceof Error ? error.message : "Could not consolidate memory.");
+                      }
+                    }}
+                  >
+                    <Sparkles size={13} /> Consolidate memory
+                  </button>
+                </div>
+                <div style={{ marginTop: 10 }}>
+                  {userModelText ? (
+                    <pre style={{ margin: 0, fontSize: 11.5, lineHeight: 1.5, whiteSpace: "pre-wrap", color: "var(--text)" }}>{userModelText}</pre>
+                  ) : (
+                    <div style={{ fontSize: "12px", color: "var(--muted)" }}>No user model yet — add durable profile, preference, or context items to Home memory.</div>
+                  )}
+                </div>
+              </div>
+
+              <div className="setting-card">
+                <div className="setting-row">
+                  <span className="setting-icon"><BookOpen size={15} /></span>
+                  <div className="setting-text">
+                    <strong>Memory Fact Performance ({memoryStats.length})</strong>
+                    <small>Memory bullets injected into runs are scored by pass/fail/undo feedback, closing the write → recall → outcome loop.</small>
+                  </div>
+                </div>
+                <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                  {memoryStats.length === 0 ? (
+                    <div style={{ fontSize: "12px", color: "var(--muted)" }}>No memory fact outcomes recorded yet. Facts are scored once injected into a run.</div>
+                  ) : (
+                    memoryStats.map((stat) => {
+                      const total = stat.successCount + stat.failureCount;
+                      const rate = total > 0 ? Math.round((stat.successCount / total) * 100) : 0;
+                      return (
+                        <div key={stat.id} className="setting-row" style={{ alignItems: "flex-start", gap: 8 }}>
+                          <div className="setting-text">
+                            <strong>{stat.preview}</strong>
+                            <small>
+                              applied {stat.appliedCount}× · {stat.successCount} pass / {stat.failureCount} fail ({rate}%) · last: {stat.lastOutcome}
+                            </small>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              <div className="setting-card">
+                <div className="setting-row">
+                  <span className="setting-icon"><Sparkles size={15} /></span>
+                  <div className="setting-text">
+                    <strong>Skill Performance ({skillStats.length})</strong>
+                    <small>Every skill loaded during a run is scored by pass/fail/undo telemetry so stale playbooks surface for review.</small>
+                  </div>
+                </div>
+                <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                  {skillStats.length === 0 ? (
+                    <div style={{ fontSize: "12px", color: "var(--muted)" }}>No skill outcomes recorded yet. Skills are scored once a run loads them.</div>
+                  ) : (
+                    skillStats.map((stat) => {
+                      const total = stat.successCount + stat.failureCount;
+                      const rate = total > 0 ? Math.round((stat.successCount / total) * 100) : 0;
+                      return (
+                        <div key={stat.name} className="setting-row" style={{ alignItems: "flex-start", gap: 8 }}>
+                          <div className="setting-text">
+                            <strong>{stat.name}</strong>
+                            <small>
+                              applied {stat.appliedCount}× · {stat.successCount} pass / {stat.failureCount} fail ({rate}%) · last: {stat.lastOutcome}
+                            </small>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              <div className="setting-card">
+                <div className="setting-row">
+                  <span className="setting-icon"><ShieldCheck size={15} /></span>
+                  <div className="setting-text">
+                    <strong>Pending Skill Patches ({skillPatchCandidates.length})</strong>
+                    <small>When a run that loaded a skill fails verification, a revised SKILL.md is proposed for review — never applied automatically.</small>
+                  </div>
+                </div>
+                <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                  {skillPatchCandidates.length === 0 ? (
+                    <div style={{ fontSize: "12px", color: "var(--muted)" }}>No pending skill patches.</div>
+                  ) : (
+                    skillPatchCandidates.map((patch) => (
+                      <div key={patch.id} className="setting-row" style={{ alignItems: "flex-start", gap: 8 }}>
+                        <div className="setting-text">
+                          <strong>{patch.skillName}</strong>
+                          <small>{patch.reason || patch.evidence?.failureSummary || "Failed verification run"}</small>
+                        </div>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <button
+                            type="button"
+                            className="secondary"
+                            title="Apply patch"
+                            onClick={async () => {
+                              try {
+                                await api.applySkillPatchCandidate(patch.id);
+                                setInsightsNote(`Applied skill patch to "${patch.skillName}".`);
+                                await refreshInsights();
+                              } catch (error) {
+                                setInsightsNote(error instanceof Error ? error.message : "Could not apply skill patch.");
+                              }
+                            }}
+                          >
+                            <Check size={13} /> Apply
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary"
+                            title="Dismiss patch"
+                            onClick={async () => {
+                              try {
+                                await api.dismissSkillPatchCandidate(patch.id);
+                                setInsightsNote(`Dismissed patch for "${patch.skillName}".`);
+                                await refreshInsights();
+                              } catch (error) {
+                                setInsightsNote(error instanceof Error ? error.message : "Could not dismiss skill patch.");
+                              }
+                            }}
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
                       </div>
                     ))
                   )}
@@ -1752,6 +2011,88 @@ function normalizeSection(sec?: string): SettingsSection {
                   )}
                 </div>
               </div>
+            </>
+          )}
+
+          {section === "migration" && (
+            <>
+              <div className="setting-card">
+                <div className="setting-row">
+                  <span className="setting-icon"><Upload size={15} /></span>
+                  <div className="setting-text">
+                    <strong>Import from other agents</strong>
+                    <small>Scan Claude Code, Cursor, Codex CLI, and OpenClaw for rules, instructions, skills, commands, MCP servers, memory notes, and (opt-in) provider keys. Nothing changes until you press Import selected.</small>
+                  </div>
+                  <button type="button" className="secondary" disabled={migrationLoading} onClick={() => void loadMigration()}>
+                    {migrationLoading ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />} Rescan
+                  </button>
+                </div>
+                {!!migrationNote && (
+                  <div className="settings-note" style={{ marginTop: 10 }}>
+                    <Activity size={12} />
+                    <span>{migrationNote}</span>
+                  </div>
+                )}
+              </div>
+              {(migrationScan?.sources || []).map((source) => (
+                <div className="setting-card" key={source.source}>
+                  <div className="setting-row">
+                    <span className="setting-icon"><Download size={15} /></span>
+                    <div className="setting-text">
+                      <strong>
+                        {source.label} {source.detected ? `(${source.items.length} item${source.items.length === 1 ? "" : "s"} found)` : "(nothing found)"}
+                      </strong>
+                      <small>
+                        {source.detected
+                          ? "Select the items to import into Nexus. Existing files are never overwritten."
+                          : "No configuration found on this machine for this agent."}
+                      </small>
+                    </div>
+                    {source.detected && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={migrationBusy === source.source}
+                        onClick={() => void runMigration(source.source)}
+                      >
+                        {migrationBusy === source.source ? <Loader2 size={13} className="spin" /> : <Upload size={13} />} Import selected
+                      </button>
+                    )}
+                  </div>
+                  {source.detected && (
+                    <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+                      {source.items
+                        .filter((item) => item.kind !== "provider-keys")
+                        .map((item) => (
+                          <label key={item.id} style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12, cursor: "pointer" }}>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(migrationSelected[item.id])}
+                              onChange={(e) => setMigrationSelected((prev) => ({ ...prev, [item.id]: e.target.checked }))}
+                            />
+                            <span>
+                              <strong style={{ fontWeight: 500 }}>{item.label}</strong>
+                              {item.detail ? <small style={{ display: "block", color: "var(--muted)" }}>{item.detail}</small> : null}
+                            </span>
+                          </label>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+              {migrationScan && (
+                <div className="setting-card">
+                  <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12, cursor: "pointer" }}>
+                    <input type="checkbox" checked={migrationKeys} onChange={(e) => setMigrationKeys(e.target.checked)} />
+                    <span>
+                      <strong style={{ fontWeight: 500 }}>Also import detected provider API keys (opt-in)</strong>
+                      <small style={{ display: "block", color: "var(--muted)" }}>
+                        Key values are never shown during the scan. When enabled, keys found in the selected source's config are saved into Nexus provider settings (existing providers with a key are left untouched).
+                      </small>
+                    </span>
+                  </label>
+                </div>
+              )}
             </>
           )}
 
@@ -1832,6 +2173,108 @@ function normalizeSection(sec?: string): SettingsSection {
                   <div className="settings-note" style={{ marginTop: 10 }}>
                     <ShieldCheck size={12} />
                     <span>{sandboxNote}</span>
+                  </div>
+                )}
+              </div>
+              <div className="setting-card">
+                <div className="setting-row">
+                  <span className="setting-icon"><Terminal size={15} /></span>
+                  <div className="setting-text">
+                    <strong>Execution Backend ({executionBackendKind === "local" ? "Local" : executionBackendKind === "docker" ? "Docker" : "SSH"})</strong>
+                    <small>
+                      Where approved shell commands run. Docker runs a per-run container with the workspace mounted into it; SSH streams commands to a remote host. Permission policy, approvals, and path guards still apply first.
+                    </small>
+                  </div>
+                  <select
+                    className="input"
+                    aria-label="Execution Backend"
+                    style={{ width: 120, padding: "4px 8px", fontSize: 12 }}
+                    value={executionBackendKind}
+                    onChange={(e) => {
+                      setExecutionBackendKind(e.target.value === "docker" ? "docker" : e.target.value === "ssh" ? "ssh" : "local");
+                      setExecutionNote("");
+                    }}
+                  >
+                    <option value="local">Local</option>
+                    <option value="docker">Docker</option>
+                    <option value="ssh">SSH</option>
+                  </select>
+                </div>
+                {executionBackendKind === "docker" && (
+                  <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+                    <small style={{ color: "var(--muted)" }}>Docker image (default node:22-bookworm). The workspace is mounted into the container; the container is removed when the run ends.</small>
+                    <input
+                      className="input"
+                      placeholder="node:22-bookworm"
+                      value={dockerImage}
+                      onChange={(e) => setDockerImage(e.target.value)}
+                      style={{ fontSize: 12 }}
+                    />
+                  </div>
+                )}
+                {executionBackendKind === "ssh" && (
+                  <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+                    <small style={{ color: "var(--muted)" }}>Remote host reachable via key-based SSH (BatchMode). The workspace is expected at the remote root (defaults to the local project path).</small>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <input
+                        className="input"
+                        placeholder="user@host"
+                        value={sshTarget}
+                        onChange={(e) => setSshTarget(e.target.value)}
+                        style={{ flex: 1, fontSize: 12 }}
+                      />
+                      <input
+                        className="input"
+                        placeholder="port"
+                        value={sshPort}
+                        onChange={(e) => setSshPort(e.target.value)}
+                        style={{ width: 70, fontSize: 12 }}
+                      />
+                    </div>
+                    <input
+                      className="input"
+                      placeholder="Remote workspace path (optional)"
+                      value={sshRoot}
+                      onChange={(e) => setSshRoot(e.target.value)}
+                      style={{ fontSize: 12 }}
+                    />
+                  </div>
+                )}
+                <div style={{ marginTop: 10, display: "flex", justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={async () => {
+                      setExecutionNote("");
+                      try {
+                        const payload: { kind: "local" | "docker" | "ssh"; dockerImage?: string; sshTarget?: string; sshPort?: number; sshRoot?: string } = { kind: executionBackendKind };
+                        if (executionBackendKind === "docker") payload.dockerImage = dockerImage.trim() || undefined;
+                        if (executionBackendKind === "ssh") {
+                          payload.sshTarget = sshTarget.trim();
+                          const port = Number(sshPort);
+                          if (sshPort.trim() && Number.isInteger(port) && port >= 1 && port <= 65535) payload.sshPort = port;
+                          if (sshRoot.trim()) payload.sshRoot = sshRoot.trim();
+                        }
+                        await api.saveExecutionBackend(payload);
+                        setExecutionNote(
+                          executionBackendKind === "local"
+                            ? "Shell commands run locally."
+                            : executionBackendKind === "docker"
+                              ? "Shell commands run in a Docker container (one per run)."
+                              : "Shell commands run over SSH."
+                        );
+                      } catch (error) {
+                        setExecutionNote(error instanceof Error ? error.message : "Could not save execution backend.");
+                      }
+                    }}
+                  >
+                    Save backend
+                  </button>
+                </div>
+                {!!executionNote && (
+                  <div className="settings-note" style={{ marginTop: 10 }}>
+                    <Terminal size={12} />
+                    <span>{executionNote}</span>
                   </div>
                 )}
               </div>

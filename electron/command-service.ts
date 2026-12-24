@@ -12,6 +12,12 @@ import { requestCommandApproval } from "./approval-service.js";
 import { scrubSecretEnv } from "./child-env.js";
 import type { ProjectRecord } from "./store.js";
 import { isTrustedWorkspaceConfig } from "./workspace-trust.js";
+import {
+  disposeExecutionRun,
+  normalizeExecutionBackendConfig,
+  runInExecutionBackend,
+  type ExecutionBackendConfig,
+} from "./execution-backends.js";
 
 const DEFAULT_COMMAND_TIMEOUT_SECONDS = 180;
 
@@ -156,6 +162,9 @@ export function endCommandRun(runId: string = DEFAULT_RUN_ID) {
   }
   runStates.delete(runId);
   sessionShellState.delete(runId);
+  // Docker execution backends keep one container per run; drop it now that
+  // the run is over (no-op for local/ssh).
+  void disposeExecutionRun(runId).catch(() => undefined);
 }
 
 // Session-level shell state tracking (CWD and env persistence across execute tool calls)
@@ -297,7 +306,7 @@ export function encodeMultilineWindowsCommand(command: string): string | null {
   return null;
 }
 
-export async function executeCommand(projectRoot: string, command: string, options: { timeoutSeconds?: number; runId?: string; requireApproval?: boolean; policy?: CommandPolicy; policyTrusted?: boolean; onOutput?: (chunk: string) => void; extraEnv?: Record<string, string>; /** Full Access mode: run every non-denied command without the approval prompt. */ fullAccess?: boolean } = {}): Promise<CommandResult> {
+export async function executeCommand(projectRoot: string, command: string, options: { timeoutSeconds?: number; runId?: string; requireApproval?: boolean; policy?: CommandPolicy; policyTrusted?: boolean; onOutput?: (chunk: string) => void; extraEnv?: Record<string, string>; /** Full Access mode: run every non-denied command without the approval prompt. */ fullAccess?: boolean; /** Explicit execution backend (defaults to AppSettings.executionBackend, else local). */ executionBackend?: ExecutionBackendConfig } = {}): Promise<CommandResult> {
   const state = stateFor(options.runId);
   if (state.cancelled || state.abortController.signal.aborted) {
     throw new RunCancelledError();
@@ -323,9 +332,30 @@ export async function executeCommand(projectRoot: string, command: string, optio
     if (decision === "deny") return { output: "Command denied or approval timed out.", exitCode: 126, truncated: false, approvalDenied: true };
   }
 
+  // Execution backend (Phase 3): local shell (default), a per-run Docker
+  // container, or SSH. Permission policy + approval above always run first;
+  // non-local backends only change WHERE the approved command executes.
+  let executionConfig: ExecutionBackendConfig = { kind: "local" };
+  let executionConfigError = "";
+  try {
+    const rawConfig = options.executionBackend !== undefined
+      ? options.executionBackend
+      : (await getAppSettings()).executionBackend;
+    executionConfig = normalizeExecutionBackendConfig(rawConfig);
+    if (executionConfig.kind === "ssh" && !executionConfig.sshTarget) {
+      executionConfigError = "SSH execution backend is selected but no SSH target is configured (Settings → Execution backend).";
+    }
+  } catch { /* local default */ }
+  const isRemoteBackend = executionConfig.kind !== "local";
+  if (isRemoteBackend && executionConfigError) {
+    return { output: executionConfigError, exitCode: 1, truncated: false };
+  }
+
   let effectiveCommand = normalized;
   let tmpBatchFile: string | null = null;
-  if (process.platform === "win32" && /[\r\n]/.test(normalized)) {
+  // Windows multiline workarounds are cmd.exe-specific; remote backends run a
+  // POSIX shell (Docker container / remote ssh host), so skip them there.
+  if (!isRemoteBackend && process.platform === "win32" && /[\r\n]/.test(normalized)) {
     const encoded = encodeMultilineWindowsCommand(normalized);
     if (encoded) {
       effectiveCommand = encoded;
@@ -338,7 +368,7 @@ export async function executeCommand(projectRoot: string, command: string, optio
 
   // Wrap command with working directory tracker sentinel so sticky cwd works across execute tool calls
   const sentinelTag = `__NEXUS_PWD_${Date.now()}__`;
-  const wrappedCommand = process.platform === "win32"
+  const wrappedCommand = process.platform === "win32" && !isRemoteBackend
     // Exit-code fidelity: the cwd report must not clobber ERRORLEVEL. `cd`
     // resets ERRORLEVEL to 0 on success (it would mask a failing command's
     // real exit code), and `echo` does not. So the cwd is reported by a
@@ -427,10 +457,28 @@ export async function executeCommand(projectRoot: string, command: string, optio
   };
 
   try {
+    const timeoutMs = Math.max(10, options.timeoutSeconds || DEFAULT_COMMAND_TIMEOUT_SECONDS) * 1000;
+    if (isRemoteBackend) {
+      const remote = await runInExecutionBackend(wrappedCommand, {
+        config: executionConfig,
+        projectRoot: path.resolve(projectRoot),
+        cwd: activeCwd,
+        runId: options.runId,
+        timeoutMs,
+        maxBuffer: 8_000_000,
+        onOutput: filteredOnOutput,
+        signal: state.abortController.signal,
+      });
+      if (state.cancelled || state.abortController.signal.aborted) throw new RunCancelledError();
+      const cleanStdout = extractAndApplySentinel(remote.stdout || "");
+      const cleanErr = String(remote.stderr || "").replace(wrappedCommand, normalized);
+      const capped = capModelOutput([cleanStdout, cleanErr].filter(Boolean).join("\n"));
+      return { output: capped.output, exitCode: remote.exitCode, truncated: capped.truncated };
+    }
     const result = await runProcess(sandboxPrefix.length ? sandboxPrefix[0] : shell, sandboxPrefix.length ? [...sandboxPrefix.slice(1), shell, ...args] : args, {
       cwd: activeCwd,
       env: { ...env, ...sandboxEnv },
-      timeout: Math.max(10, options.timeoutSeconds || DEFAULT_COMMAND_TIMEOUT_SECONDS) * 1000,
+      timeout: timeoutMs,
       maxBuffer: 8_000_000,
       onOutput: filteredOnOutput,
     }, state);

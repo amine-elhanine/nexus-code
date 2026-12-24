@@ -38,7 +38,8 @@ import { createWorkspaceCheckpoint } from "../diff-service.js";
 import { pushCheckpoint } from "../checkpoint-stack.js";
 import { findRunProject, selectRunProvider } from "../run-target.js";
 import { ensureHomeDir } from "../home-service.js";
-import { addMemoryFact, parseHomeMemory } from "../home-memory-service.js";
+import { applyMemoryCandidates as mergeMemoryCandidates, MAX_HOME_MEMORY_ITEMS, type MemoryCandidate } from "../home-memory-service.js";
+import { createStoreSessionSearch } from "../session-search-store.js";
 import type { ChannelAgentMode, ChannelMode } from "../channel-types.js";
 
 export type GatewayRunInput = {
@@ -219,22 +220,7 @@ export function createGatewayRunner(overrides: Partial<GatewayRunnerDeps> = {}):
     const list = Array.isArray(candidates) ? candidates : [];
     if (list.length === 0) return;
     await deps.mutateHomeMemory((latest) => {
-      const current = parseHomeMemory(latest);
-      const known = new Set(
-        [...current.profile, ...current.preferences, ...current.facts, ...(current.lessons ?? []), ...current.context]
-          .map((item) => item.toLowerCase()),
-      );
-      const validCats = ["profile", "preference", "fact", "context", "lesson"];
-      let merged = latest;
-      for (const candidate of list.slice(0, 4)) {
-        const fact = String((candidate as { fact?: string }).fact || "").trim().slice(0, 200);
-        if (!fact || known.has(fact.toLowerCase())) continue;
-        const rawCat = (candidate as { category?: string }).category;
-        const category = rawCat && validCats.includes(rawCat) ? rawCat : "fact";
-        merged = addMemoryFact(merged, category as "profile" | "preference" | "fact" | "context" | "lesson", fact);
-        known.add(fact.toLowerCase());
-      }
-      return merged;
+      return mergeMemoryCandidates(latest, list as MemoryCandidate[], { maxItems: MAX_HOME_MEMORY_ITEMS, limit: 4 }).memory;
     }).catch(() => undefined);
   }
 
@@ -296,6 +282,7 @@ export function createGatewayRunner(overrides: Partial<GatewayRunnerDeps> = {}):
         skillsMode: "home",
         sessionId,
         request: input.text,
+        searchSessionHistory: createStoreSessionSearch(homeRoot),
         settings: runSettings,
         memory: { projectMemory: homeMemory, sessionMemory: session!.memory || "" },
         history,
@@ -430,6 +417,7 @@ export function createGatewayRunner(overrides: Partial<GatewayRunnerDeps> = {}):
         telemetryRoot: project.root,
         sessionId,
         request: input.text,
+        searchSessionHistory: createStoreSessionSearch(project.root),
         settings,
         memory: {
           projectMemory: project.memory || "",

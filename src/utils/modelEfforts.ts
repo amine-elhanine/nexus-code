@@ -311,6 +311,70 @@ export function resolveModelMaxOutput(
   return KNOWN_MODEL_MAX_OUTPUTS[normalized] || KNOWN_MODEL_MAX_OUTPUTS[basename];
 }
 
+export type ContextUsageWindowHint = {
+  contextWindow?: number;
+  providerId?: string;
+  model?: string;
+} | null | undefined;
+
+const DEFAULT_CONTEXT_WINDOW = 128_000;
+
+/**
+ * Context limit to display for the composer's model/context meter.
+ *
+ * Explicit stored provider config wins (the agent runtime uses the same
+ * precedence at run start). A persisted run snapshot is only trusted when it
+ * was stamped with the currently selected provider + model: a mid-run failover
+ * swaps in a different model whose window (e.g. 128k) must not stick to the
+ * session's selected model after a relaunch, and legacy un-stamped snapshots
+ * may carry an old fallback window. Otherwise fall back to freshly detected
+ * and then static model knowledge.
+ */
+export function resolveMeterContextWindow(options: {
+  providerId: string;
+  model: string;
+  providerConfig?: ProviderConfig;
+  providerDef?: ProviderDefinition;
+  detectedContextWindow?: number;
+  contextUsage?: ContextUsageWindowHint;
+}): number {
+  const { providerId, model, providerConfig, providerDef, detectedContextWindow, contextUsage } = options;
+  const normalized = (model || "").trim();
+  if (!normalized) return DEFAULT_CONTEXT_WINDOW;
+  const lower = normalized.toLowerCase();
+  const basename = lower.includes("/") ? lower.split("/").pop()! : lower;
+
+  // 1. Explicit stored config (model name, then basename — same lookup as the runtime).
+  const configured =
+    providerConfig?.modelContextWindows?.[normalized] ??
+    providerConfig?.modelContextWindows?.[basename];
+  if (configured) return configured;
+
+  // 2. Persisted snapshot, only when it was produced for the selected model.
+  const snapshotWindow = contextUsage?.contextWindow;
+  const stampedModel = (contextUsage?.model || "").trim();
+  if (
+    snapshotWindow &&
+    stampedModel &&
+    stampedModel === normalized &&
+    (!contextUsage?.providerId || contextUsage.providerId === providerId)
+  ) {
+    return snapshotWindow;
+  }
+
+  // 3. Freshly detected (remote/catalog) window.
+  if (detectedContextWindow) return detectedContextWindow;
+
+  // 4. Static model knowledge, then the generic fallback.
+  const resolved = resolveModelContextWindow(providerId, normalized, providerConfig, providerDef);
+  if (resolved !== DEFAULT_CONTEXT_WINDOW) return resolved;
+
+  // 5. Legacy un-stamped snapshot only when static knowledge has nothing
+  // better than the generic fallback (it may hold a runtime-probed window).
+  if (snapshotWindow && !stampedModel) return snapshotWindow;
+  return resolved;
+}
+
 export function formatContextWindow(tokens: number): string {
   if (!tokens || tokens <= 0) return "";
   if (tokens >= 1_048_576 && Math.abs(tokens - Math.round(tokens / 1_048_576) * 1_048_576) < 1000) {

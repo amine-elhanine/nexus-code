@@ -59,6 +59,11 @@ const nexusApi = {
   importSkill: (sourcePath: string, scope: "global" | "project") => invoke("skills:import", { sourcePath, scope }),
   saveSkillsConfig: (config: unknown) => invoke("skills:config:save", config),
   listSkills: () => invoke("skills:list"),
+  listHubSkills: () => invoke("skills:hub:list"),
+  installHubSkill: (input: { hubSkillId: string; scope?: "global" | "project" }) => invoke("skills:hub:install", input),
+  installHubSkillFromUrl: (input: { url: string; scope?: "global" | "project" }) => invoke("skills:hub:install-url", input),
+  scanMigration: () => invoke("migration:scan"),
+  applyMigration: (input: { source: "claude" | "cursor" | "codex" | "openclaw"; itemIds?: string[]; importKeys?: boolean }) => invoke("migration:apply", input),
   readSkillContent: (skillPath: string) => invoke("skills:read", skillPath),
   createSkill: (input: unknown) => invoke("skills:create", input),
   deleteSkill: (skillPath: string) => invoke("skills:delete", skillPath),
@@ -69,6 +74,27 @@ const nexusApi = {
     const handler = () => listener();
     ipcRenderer.on("skills:changed", handler);
     return () => ipcRenderer.removeListener("skills:changed", handler);
+  },
+  // Desktop app connectors (Marketplace → Apps)
+  listDesktopApps: (force?: boolean) => invoke("desktop-apps:list", force),
+  connectDesktopApp: (id: string) => invoke("desktop-apps:connect", id),
+  disconnectDesktopApp: (id: string) => invoke("desktop-apps:disconnect", id),
+  openDesktopAppInstall: (id: string) => invoke("desktop-apps:open-install", id),
+  launchDesktopApp: (id: string) => invoke("desktop-apps:launch", id),
+  setDesktopAppModes: (id: string, modes: string[]) => invoke("desktop-apps:set-modes", id, modes),
+  // App plugin sidebar workspaces (documents opened per session)
+  listAppResources: (sessionId: string) => invoke("app-resources:list", sessionId),
+  pickAppResource: (appId: string, sessionId: string, mode?: string) => invoke("app-resources:pick", appId, sessionId, mode),
+  openAppResource: (input: { appId: string; sessionId: string; path: string; mode?: string }) => invoke("app-resources:open", input),
+  setActiveAppResource: (sessionId: string, appId: string, resourceId: string) => invoke("app-resources:set-active", sessionId, appId, resourceId),
+  readAppResource: (sessionId: string, resourceId: string) => invoke("app-resources:read", sessionId, resourceId),
+  deleteAppResource: (sessionId: string, resourceId: string) => invoke("app-resources:delete", sessionId, resourceId),
+  openAppResourceExternal: (sessionId: string, resourceId: string) => invoke("app-resources:open-external", sessionId, resourceId),
+  listObsidianVaultNotes: () => invoke("app-resources:vault-notes"),
+  onAppResourcesChanged: (listener: (payload: { sessionId?: string; appId?: string; resourceId?: string; mode?: string; openPanel?: boolean; reason?: string }) => void) => {
+    const handler = (_event: unknown, payload: unknown) => listener((payload || {}) as { sessionId?: string; appId?: string; resourceId?: string; mode?: string; openPanel?: boolean; reason?: string });
+    ipcRenderer.on("app-resources:changed", handler);
+    return () => ipcRenderer.removeListener("app-resources:changed", handler);
   },
   // Plugin Marketplace
   listMarketplacePlugins: () => invoke("plugins:marketplace:list"),
@@ -94,6 +120,8 @@ const nexusApi = {
   getAppSettings: () => invoke("app-settings:get"),
   getSandboxConfig: () => invoke("sandbox-config:get"),
   saveSandboxConfig: (input: { commandSandbox: "off" | "auto" | "strict" }) => invoke("sandbox-config:save", input),
+  getExecutionBackend: () => invoke("execution-backend:get"),
+  saveExecutionBackend: (input: Record<string, unknown>) => invoke("execution-backend:save", input),
   getSearchConfig: () => invoke("search-config:get"),
   saveSearchConfig: (input: unknown) => invoke("search-config:save", input),
   saveAppSettings: (settings: unknown) => invoke("app-settings:save", settings),
@@ -210,6 +238,7 @@ const nexusApi = {
 
   // Trajectories
   getTrajectory: (sessionId: string) => invoke("trajectory:get", sessionId),
+  exportTrajectory: (sessionId: string, format?: "jsonl.gz" | "json" | "json.gz" | "summary") => invoke("trajectory:export", { sessionId, format }),
 
   // Window controls
   minimizeWindow: () => invoke("window:minimize"),
@@ -315,6 +344,13 @@ const nexusApi = {
   deleteLearnedLesson: (lessonId: string) => invoke("self-improve:lessons:delete", { lessonId }),
   getTelemetrySummary: () => invoke("self-improve:telemetry:summary"),
   promoteDraftSkill: (skillPath: string) => invoke("self-improve:skills:promote", { skillPath }),
+  getSkillStats: () => invoke("self-improve:skills:stats"),
+  getMemoryStats: () => invoke("self-improve:memory:stats"),
+  getUserModel: () => invoke("self-improve:user-model:get"),
+  consolidateMemory: () => invoke("self-improve:memory:consolidate"),
+  listSkillPatchCandidates: () => invoke("self-improve:skill-candidates:list"),
+  applySkillPatchCandidate: (id: string) => invoke("self-improve:skill-candidates:apply", { id }),
+  dismissSkillPatchCandidate: (id: string) => invoke("self-improve:skill-candidates:dismiss", { id }),
   registerVisualDocument: (html: string) => invoke("visual:register", html),
   unregisterVisualDocument: (id: string) => invoke("visual:unregister", id),
 

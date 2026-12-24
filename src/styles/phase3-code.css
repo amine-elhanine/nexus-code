@@ -568,6 +568,10 @@
   position: relative !important;
   z-index: 30 !important;
   flex-shrink: 0 !important;
+  /* The inspector sidebar resizes the center column without changing the
+     viewport, so the composer keys its layout off its own inline size. */
+  container-type: inline-size;
+  container-name: code-composer;
 }
 
 .app-root .code-composer-box {
@@ -644,20 +648,23 @@
 }
 
 .app-root .code-composer-toolbar {
-  display: flex !important;
+  display: grid !important;
+  grid-template-columns: auto minmax(0, 1fr) !important;
+  grid-template-areas: "tools right" !important;
   align-items: center !important;
-  justify-content: space-between !important;
-  gap: 10px !important;
+  column-gap: 10px !important;
+  row-gap: 8px !important;
   padding-top: 8px !important;
   border-top: 1px solid rgba(255, 255, 255, 0.06) !important;
+  min-width: 0 !important;
 }
 
 .app-root .code-composer-tools-group {
+  grid-area: tools;
   display: flex !important;
   align-items: center !important;
   gap: 8px !important;
-  flex-wrap: wrap !important;
-  flex: 1 1 auto !important;
+  flex-wrap: nowrap !important;
   min-width: 0 !important;
 }
 
@@ -746,14 +753,52 @@
 }
 
 .app-root .code-composer-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+  grid-area: right;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 8px !important;
+  flex-wrap: nowrap !important;
+  min-width: 0 !important;
 }
 
 .app-root .code-composer-right .model-select-wrapper {
   margin-left: 0 !important;
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
+  flex-wrap: nowrap !important;
+  justify-content: flex-end !important;
+}
+
+.app-root .code-composer-right .model-select {
+  flex: 0 1 auto !important;
+  min-width: 64px !important;
+  max-width: 200px !important;
+  overflow: hidden !important;
+}
+
+.app-root .code-composer-right .model-select .model-select-text {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+
+/* Let the orchestrator badge share the model chip instead of pushing the
+   model name out (the chip clips at max-width). */
+.app-root .code-composer-right .model-select .model-select-sup-pill {
+  flex: 0 1 auto !important;
+  min-width: 26px !important;
+  max-width: 104px !important;
+}
+
+/* While an agent run is live the timer + steer controls join the right group,
+   so the toolbar always switches to the roomy two-row layout (see below). */
+.app-root .code-composer-box.is-running .code-composer-toolbar {
+  grid-template-columns: minmax(0, 1fr) !important;
+  grid-template-areas: "tools" "right" !important;
+}
+
+.app-root .code-composer-box.is-running .code-composer-right .model-select-wrapper {
+  margin-right: auto !important;
 }
 
 /* High-contrast Circular Send / Stop Button */
@@ -786,6 +831,110 @@
   background: rgba(239, 68, 68, 0.2) !important;
   color: #f87171 !important;
   border: 1px solid rgba(239, 68, 68, 0.42) !important;
+}
+
+.app-root .code-composer-right .composer-steer-btn {
+  flex-shrink: 0 !important;
+  white-space: nowrap;
+}
+
+/* ── Responsive composer (container-keyed, tracks the inspector resize) ──
+   The composer lives in the resizable center column, so its breakpoints are
+   @container rules on .code-composer-wrapper (its own width), not @media. */
+
+/* Too tight for one row (or a run is live): tools on top, model/actions below. */
+@container code-composer (max-width: 720px) {
+  .app-root .code-composer-toolbar {
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-areas: "tools" "right" !important;
+  }
+  .app-root .code-composer-right .model-select-wrapper {
+    margin-right: auto !important;
+  }
+}
+
+/* Compact controls once the column gets tight. */
+@container code-composer (max-width: 520px) {
+  .app-root .code-composer-box {
+    padding: 10px 12px 9px !important;
+  }
+  .app-root .code-composer-tools-group,
+  .app-root .code-composer-right {
+    gap: 6px !important;
+  }
+  .app-root .code-composer-right .model-context-line {
+    padding: 0 7px !important;
+    gap: 5px !important;
+  }
+  .app-root .code-composer-right .model-context-line .context-meter-track {
+    display: none !important;
+  }
+}
+
+@container code-composer (max-width: 460px) {
+  /* Badges yield to the model name once the chip has to share the row. */
+  .app-root .code-composer-right .model-select .model-select-effort-pill,
+  .app-root .code-composer-right .model-select .model-select-sup-pill {
+    display: none !important;
+  }
+}
+
+@container code-composer (max-width: 420px) {
+  .app-root .code-composer-tools-group .code-mode-segmented .mode-pill-btn {
+    padding: 0 8px !important;
+    gap: 4px !important;
+  }
+  .app-root .code-composer-textarea {
+    padding: 2px 2px 8px !important;
+  }
+}
+
+@container code-composer (max-width: 360px) {
+  /* While running, drop the context chip so timer/steer/send keep their room. */
+  .app-root .code-composer-box.is-running .model-context-line {
+    display: none !important;
+  }
+}
+
+@container code-composer (max-width: 320px) {
+  /* Mode pills collapse to their icons (tooltip + aria-label stay). */
+  .app-root .code-composer-tools-group .code-mode-segmented .mode-pill-btn {
+    padding: 0 7px !important;
+  }
+  .app-root .code-composer-tools-group .code-mode-segmented .mode-pill-btn > span:not(.mode-pill-icon) {
+    display: none !important;
+  }
+  .app-root .composer-steer-btn span {
+    display: none !important;
+  }
+  .app-root .composer-steer-btn {
+    padding: 0 8px !important;
+  }
+}
+
+@container code-composer (max-width: 300px) {
+  .app-root .code-composer-right .model-context-line {
+    display: none !important;
+  }
+}
+
+@container code-composer (max-width: 260px) {
+  .app-root .code-composer-right .model-select {
+    min-width: 44px !important;
+  }
+}
+
+/* Last-resort safety: ultra-narrow columns wrap controls instead of overlapping. */
+@container code-composer (max-width: 230px) {
+  .app-root .code-composer-tools-group,
+  .app-root .code-composer-right {
+    flex-wrap: wrap !important;
+    row-gap: 6px !important;
+  }
+  .app-root .code-composer-tools-group .code-mode-segmented.mode-select {
+    flex-wrap: wrap !important;
+    border-radius: 14px !important;
+  }
 }
 
 /* 6. Quiet Quick-Action Rail Underneath Composer */
@@ -967,11 +1116,5 @@ html.theme-light .app-root .rollback-card {
 @media (max-width: 640px) {
   .app-root .code-starter-grid {
     grid-template-columns: 1fr;
-  }
-  .app-root .code-composer-toolbar {
-    flex-wrap: wrap;
-  }
-  .app-root .code-composer-right {
-    margin-left: auto;
   }
 }

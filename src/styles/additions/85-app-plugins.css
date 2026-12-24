@@ -1,0 +1,512 @@
+/* ==========================================================================
+   App plugin document workspaces — right-sidebar panels opened from
+   Marketplace → Apps ("Open"). Hosts a resource picker + inline document
+   preview; the session's agent controls the opened file via MCP tools.
+   ========================================================================== */
+
+.mkt-mcp-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(96, 165, 250, 0.34);
+  background: rgba(96, 165, 250, 0.12);
+  color: #7fb5ff;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  flex: none;
+}
+
+html.theme-light .mkt-mcp-pill {
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.08);
+  border-color: rgba(37, 99, 235, 0.28);
+}
+
+.sidebar-tab.app-plugin-tab > svg {
+  color: var(--accent, var(--nexus-green));
+  flex: none;
+}
+
+.sidebar-tab.app-plugin-tab.active > svg {
+  color: var(--accent-strong, var(--nexus-bright));
+}
+
+.app-panel-tab-host {
+  background: var(--bg, #080a0f);
+}
+
+.app-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg, #080a0f);
+  color: var(--text, #e2e8f0);
+}
+
+.app-panel-unsupported {
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--muted, #7b8ea3);
+  font-size: 12px;
+  text-align: center;
+}
+
+.app-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line, #1c2635);
+  background: var(--panel, #0d1219);
+  flex: none;
+}
+
+.app-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.app-panel-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  flex: none;
+  border: 1px solid transparent;
+  background: var(--panel2, #121822);
+  color: var(--text-secondary, var(--muted));
+}
+
+.app-panel-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: var(--panel2, #121822);
+  color: var(--text-secondary, var(--muted));
+}
+
+.app-panel-icon.app-powerpoint,
+.app-panel-empty-icon.app-powerpoint {
+  background: rgba(210, 71, 38, 0.2);
+  color: #fb8a5c;
+  border-color: rgba(210, 71, 38, 0.45);
+}
+.app-panel-icon.app-word,
+.app-panel-empty-icon.app-word {
+  background: rgba(43, 87, 154, 0.22);
+  color: #6ea8f7;
+  border-color: rgba(43, 87, 154, 0.45);
+}
+.app-panel-icon.app-excel,
+.app-panel-empty-icon.app-excel {
+  background: rgba(33, 115, 70, 0.22);
+  color: #4ade80;
+  border-color: rgba(33, 115, 70, 0.45);
+}
+.app-panel-icon.app-obsidian,
+.app-panel-empty-icon.app-obsidian {
+  background: rgba(139, 92, 246, 0.18);
+  color: #a78bfa;
+  border-color: rgba(139, 92, 246, 0.4);
+}
+.app-panel-icon.app-pdf,
+.app-panel-empty-icon.app-pdf {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+html.theme-light .app-panel-icon.app-powerpoint,
+html.theme-light .app-panel-empty-icon.app-powerpoint {
+  color: #c2410c;
+  background: rgba(210, 71, 38, 0.12);
+}
+html.theme-light .app-panel-icon.app-word,
+html.theme-light .app-panel-empty-icon.app-word {
+  color: #1d4ed8;
+  background: rgba(43, 87, 154, 0.12);
+}
+html.theme-light .app-panel-icon.app-excel,
+html.theme-light .app-panel-empty-icon.app-excel {
+  color: #047857;
+  background: rgba(33, 115, 70, 0.12);
+}
+html.theme-light .app-panel-icon.app-obsidian,
+html.theme-light .app-panel-empty-icon.app-obsidian {
+  color: #6d28d9;
+  background: rgba(139, 92, 246, 0.1);
+}
+html.theme-light .app-panel-icon.app-pdf,
+html.theme-light .app-panel-empty-icon.app-pdf {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.app-panel-title-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.app-panel-title-text strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary, var(--text));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-panel-title-text small {
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  color: var(--text-tertiary, var(--faint));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-panel-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.app-panel-slide-pill {
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--surface-2, var(--panel2));
+  border: 1px solid var(--border, var(--line));
+  color: var(--text-secondary, var(--muted));
+  margin-right: 2px;
+}
+
+.app-panel-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary, var(--muted));
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.app-panel-icon-btn:hover:not(:disabled) {
+  background: var(--surface-2, var(--panel2));
+  color: var(--text-primary, var(--text));
+  border-color: var(--border-strong, var(--line2));
+}
+
+.app-panel-icon-btn.danger:hover:not(:disabled) {
+  color: var(--red, #eb808a);
+  background: rgba(235, 128, 138, 0.12);
+}
+
+.app-panel-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.app-panel-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line, #1c2635);
+  background: var(--panel, #0d1219);
+  flex-wrap: wrap;
+  flex: none;
+}
+
+.app-panel-select {
+  flex: 1 1 170px;
+  min-width: 130px;
+  max-width: 340px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border, var(--line));
+  background: var(--surface-2, var(--panel2));
+  color: var(--text-primary, var(--text));
+  font-size: 11.5px;
+  outline: none;
+}
+
+.app-panel-select:focus {
+  border-color: var(--accent, var(--nexus-green));
+}
+
+.app-panel-select:disabled {
+  opacity: 0.55;
+}
+
+.app-panel-workspace-select {
+  flex: 0 1 180px;
+  min-width: 120px;
+  max-width: 200px;
+}
+
+.app-panel-pick-btn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.app-panel-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 8px 14px 0;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  flex: none;
+}
+
+.app-panel-banner span {
+  flex: 1;
+  min-width: 0;
+}
+
+.app-panel-banner.error {
+  color: var(--orange, #e5aa64);
+  background: rgba(229, 170, 100, 0.1);
+  border: 1px solid rgba(229, 170, 100, 0.3);
+}
+
+.app-panel-banner.info {
+  color: var(--accent-strong, var(--nexus-bright));
+  background: var(--accent-soft, rgba(52, 211, 153, 0.12));
+  border: 1px solid rgba(52, 211, 153, 0.3);
+}
+
+.app-panel-banner-close {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.app-panel-banner-close:hover {
+  opacity: 1;
+}
+
+.app-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg, #080a0f);
+}
+
+.app-resource-preview {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-panel-body .file-preview-lib {
+  padding: 12px !important;
+  gap: 12px !important;
+}
+
+.app-panel-body .file-preview-md {
+  max-width: none !important;
+  padding: 16px 18px !important;
+}
+
+.app-panel-body .file-preview-center {
+  min-height: 200px;
+  padding: 18px;
+  text-align: center;
+}
+
+.app-panel-body .file-preview-tabs {
+  padding: 6px 10px !important;
+  border-bottom: 1px solid var(--border, var(--line)) !important;
+  background: var(--panel, #0d1219) !important;
+  flex: none;
+}
+
+.app-panel-body .file-preview-sheet {
+  padding: 10px !important;
+  overflow: auto !important;
+  flex: 1 1 auto !important;
+  min-height: 0;
+}
+
+.app-panel-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 22px;
+  text-align: center;
+  color: var(--text-secondary, var(--muted));
+}
+
+.app-panel-empty h4 {
+  margin: 2px 0 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary, var(--text));
+}
+
+.app-panel-empty p {
+  margin: 0;
+  max-width: 380px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-secondary, var(--muted));
+}
+
+.app-panel-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.app-panel-foot {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line, #1c2635);
+  background: var(--panel, #0d1219);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-secondary, var(--muted));
+  flex: none;
+}
+
+.app-panel-foot > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--accent, var(--nexus-green));
+}
+
+.app-panel-foot code {
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  color: var(--accent-strong, var(--nexus-bright));
+  background: var(--accent-soft, rgba(52, 211, 153, 0.1));
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+/* Per-mode app plugin chips in Marketplace → Apps */
+.mkt-mode-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(148, 163, 184, 0.08);
+  flex: none;
+}
+
+.mkt-mode-chip {
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--text-tertiary, #7b8ea3);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.mkt-mode-chip:hover:not(:disabled) {
+  color: var(--text-primary, #e2e8f0);
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.mkt-mode-chip.active {
+  color: #06180f;
+  background: var(--accent, #34d399);
+  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.25);
+}
+
+.mkt-mode-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+html.theme-light .mkt-mode-chip.active {
+  color: #ffffff;
+  background: #0f766e;
+}
+
+/* Notebook mode: host app plugin panels in a right-hand dock next to NotebookView. */
+.notebook-area-shell {
+  display: flex;
+  flex-direction: row;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.notebook-area-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.app-plugin-dock {
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.app-plugin-dock .sidebar-tab-strip {
+  flex: none;
+}
+
+.app-plugin-dock .app-panel {
+  min-height: 0;
+}

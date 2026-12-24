@@ -18,7 +18,8 @@ import { buildResumeNote, collectResumeContext } from "../resume-note.js";
 import { cancelCommandApprovals } from "../approval-service.js";
 import { cancelPendingUserQuestions } from "./user-questions.js";
 import { clearSteeringQueue } from "../agent/steering-queue.js";
-import { recordDeliverable, isSubstantiveHomeTask, parseHomeMemory, addMemoryFact } from "../home-memory-service.js";
+import { recordDeliverable, isSubstantiveHomeTask, applyMemoryCandidates, MAX_HOME_MEMORY_ITEMS } from "../home-memory-service.js";
+import { createStoreSessionSearch } from "../session-search-store.js";
 import { assertPayload, HomeRunSchema, AgentCancelSchema } from "./schemas.js";
 import { acquireRunSlot, releaseRunSlot } from "./run-guard.js";
 import { messagesToHistory, resolveModelImages, processRunAttachments, seedPreviousContextTokens, createRunTranscript, withRunSlot, collectRunResume, handleRunInterruption, persistRunSuccess, type RunLaneIo } from "./run-lane.js";
@@ -151,6 +152,7 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
           skillsMode: "home",
           sessionId,
           request: payload.request,
+          searchSessionHistory: createStoreSessionSearch(homeRoot),
           images: modelImages,
           attachments: modelImages,
           attachmentDocs,
@@ -193,22 +195,9 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
             if (!candidates.length) return;
             let applied: string[] = [];
             await mutateHomeMemory((latest) => {
-              const current = parseHomeMemory(latest);
-              const known = new Set(
-                [...current.profile, ...current.preferences, ...current.facts, ...(current.lessons ?? []), ...current.context].map((f) => f.toLowerCase())
-              );
-              const validCats = ["profile", "preference", "fact", "context", "lesson"];
-              let merged = latest;
-              applied = [];
-              for (const cand of candidates.slice(0, 4)) {
-                const fact = String(cand.fact || "").trim().slice(0, 200);
-                if (!fact || known.has(fact.toLowerCase())) continue;
-                const cat = validCats.includes(cand.category) ? cand.category : "fact";
-                merged = addMemoryFact(merged, cat as "profile" | "preference" | "fact" | "context" | "lesson", fact);
-                known.add(fact.toLowerCase());
-                applied.push(fact);
-              }
-              return merged;
+              const res = applyMemoryCandidates(latest, candidates, { maxItems: MAX_HOME_MEMORY_ITEMS, limit: 4 });
+              applied = res.applied;
+              return res.memory;
             });
             if (applied.length) {
               const shown = applied.join("; ").slice(0, 220);

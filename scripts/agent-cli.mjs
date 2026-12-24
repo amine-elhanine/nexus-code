@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 // Nexus Agent CLI runner: executes tasks from the command line,
 // supports interactive REPL mode (-i), session continuation (--session, --continue),
-// session listing (--list-sessions), and structured JSONL event streaming (--json).
+// session listing (--list-sessions), structured JSONL event streaming (--json),
+// and direct tool RPC (`tool <name> --args '<json>'`).
 //
 // Usage:
 //   node scripts/agent-cli.mjs --project . --mode auto --request "Fix the failing test"
 //   node scripts/agent-cli.mjs --project . --interactive
 //   node scripts/agent-cli.mjs --project . --continue --request "Continue with next step"
 //   node scripts/agent-cli.mjs --project . --list-sessions
+//   node scripts/agent-cli.mjs --project . --list-tools --json
+//   node scripts/agent-cli.mjs tool read_file --project . --args '{"file_path":"/package.json"}' --json
 
 import { parseArgs } from "node:util";
 import path from "node:path";
@@ -16,11 +19,14 @@ import { selectConfiguredProvider } from "./provider-selection.mjs";
 
 const usage = () => {
   process.stderr.write(
-    "Usage: nexus-agent --project <root> [--request <task>] [--interactive|-i] [--mode plan|ask|auto|full] [--session <id>] [--continue] [--list-sessions] [--json] [--without-assets skills,rules,agents,commands] [--provider <id|label>] [--model <name>] [--api-key <key>] [--base-url <url>]\n"
+    "Usage: nexus-agent --project <root> [--request <task>] [--interactive|-i] [--mode plan|ask|auto|full] [--session <id>] [--continue] [--list-sessions] [--json] [--without-assets skills,rules,agents,commands] [--provider <id|label>] [--model <name>] [--api-key <key>] [--base-url <url>]\n" +
+    "       nexus-agent tool <name> [--args '<json object>'] [--project <root>] [--full-access] [--json]\n" +
+    "       nexus-agent --list-tools [--project <root>] [--full-access] [--json]\n"
   );
 };
 
-const { values } = parseArgs({
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
   options: {
     project: { type: "string", default: "." },
     mode: { type: "string", default: "auto" },
@@ -37,6 +43,10 @@ const { values } = parseArgs({
     "list-sessions": { type: "boolean", default: false },
     worktree: { type: "boolean", default: false },
     json: { type: "boolean", default: false },
+    "list-tools": { type: "boolean", default: false },
+    tool: { type: "string" },
+    args: { type: "string" },
+    "full-access": { type: "boolean", default: false },
   },
 });
 
@@ -47,6 +57,59 @@ try {
 } catch (error) {
   process.stderr.write(`${error.message}\n`);
   process.exit(3);
+}
+
+// ── Tool RPC mode ───────────────────────────────────────────────────────────
+// Invoke a builtin tool (filesystem, execute, memory, session_search) directly
+// without an LLM turn: `nexus-agent tool <name> --args '<json>' --json`.
+const toolRpcMode = values["list-tools"] || Boolean(values.tool) || positionals[0] === "tool";
+if (toolRpcMode) {
+  const { invokeToolRpc, listToolRpcTools } = await import("../dist-electron/tool-rpc.js");
+  const rpcRoot = path.resolve(String(values.project || "."));
+  try {
+    if (values["list-tools"]) {
+      const tools = await listToolRpcTools(rpcRoot, { fullAccess: Boolean(values["full-access"]) });
+      if (values.json) {
+        process.stdout.write(JSON.stringify({ ok: true, tools: tools.map((t) => ({ name: t.name, description: t.description })) }, null, 2) + "\n");
+      } else {
+        for (const tool of tools) process.stdout.write(`${tool.name}\t${tool.description}\n`);
+      }
+      process.exit(0);
+    }
+    const toolName = String(values.tool || positionals[1] || "").trim();
+    if (!toolName) {
+      process.stderr.write("Usage: nexus-agent tool <name> [--args '<json object>'] [--project <root>] [--json]\n");
+      process.exit(2);
+    }
+    let toolArgs = {};
+    if (values.args) {
+      try {
+        toolArgs = JSON.parse(String(values.args));
+      } catch {
+        process.stderr.write("--args must be valid JSON (a JSON object).\n");
+        process.exit(2);
+      }
+      if (!toolArgs || typeof toolArgs !== "object" || Array.isArray(toolArgs)) {
+        process.stderr.write("--args must be a JSON object.\n");
+        process.exit(2);
+      }
+    }
+    const res = await invokeToolRpc({
+      projectRoot: rpcRoot,
+      tool: toolName,
+      args: toolArgs,
+      fullAccess: Boolean(values["full-access"]),
+    });
+    if (values.json) process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+    else if (res.ok) process.stdout.write(`${res.result ?? ""}\n`);
+    else process.stderr.write(`${res.error || "Tool call failed."}\n`);
+    process.exit(res.ok ? 0 : 1);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (values.json) process.stdout.write(JSON.stringify({ ok: false, error: message }) + "\n");
+    else process.stderr.write(`Tool RPC failed: ${message}\n`);
+    process.exit(1);
+  }
 }
 
 let activeMode = ["plan", "ask", "auto", "full"].includes(String(values.mode)) ? values.mode : "auto";
