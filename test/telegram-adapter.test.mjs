@@ -131,6 +131,7 @@ test("telegram adapter: dispatches callback queries and answers cleared-chat cal
   }
 });
 
+
 test("telegram adapter: send / edit / answerCallback build correct Bot API payloads", async () => {
   const fake = createFakeTelegram();
   const adapter = createTelegramAdapter({ id: "chan-1", token: "123:abc", fetchImpl: fake.fetchImpl, pollTimeoutSec: 0, retryDelayMs: 10 });
@@ -176,6 +177,7 @@ test("telegram adapter: send / edit / answerCallback build correct Bot API paylo
   }
 });
 
+
 test("telegram adapter: edit treats 'message is not modified' as success and other errors as failure", async () => {
   let mode = "unchanged";
   const fake = createFakeTelegram({
@@ -194,6 +196,7 @@ test("telegram adapter: edit treats 'message is not modified' as success and oth
     await adapter.stop();
   }
 });
+
 
 test("telegram adapter: bad token fails start with a clear error", async () => {
   const fake = createFakeTelegram({
@@ -223,6 +226,7 @@ test("telegram adapter: polling errors retry and clear once a poll succeeds", as
     await adapter.stop();
   }
 });
+
 
 test("testTelegramToken validates tokens via getMe", async () => {
   const okFake = createFakeTelegram();
@@ -280,5 +284,277 @@ test("telegram adapter: a throwing message handler is logged and polling continu
     assert.ok(logs.some((line) => /message handler failed: handler exploded/.test(line)));
   } finally {
     await adapter.stop();
+  }
+});
+
+test("telegram adapter: retries transient getMe network errors, exposes cause details, and never retries Unauthorized", async () => {
+  // 1. Transient failure on attempt 1 -> succeeds on attempt 2.
+  let attempts1 = 0;
+  const retryAdapter = createTelegramAdapter({
+    id: "chan-retry",
+    token: "123:abc",
+    retryDelayMs: 5,
+    pollTimeoutSec: 0,
+    fetchImpl: async (url) => {
+      if (url.endsWith("/getMe")) {
+        attempts1++;
+        if (attempts1 === 1) {
+          throw new TypeError("fetch failed", { cause: { code: "ETIMEDOUT" } });
+        }
+        return jsonResponse({ ok: true, result: { username: "recovered_bot" } });
+      }
+      return jsonResponse({ ok: true, result: [] });
+    },
+  });
+  await retryAdapter.start({ onMessage: () => {} });
+  try {
+    assert.equal(attempts1, 2);
+    assert.equal(retryAdapter.botUsername, "recovered_bot");
+    assert.equal(retryAdapter.lastError, undefined);
+  } finally {
+    await retryAdapter.stop();
+  }
+
+  // 2. Persistent transient failure -> retries 3 times and surfaces cause code.
+  let attempts2 = 0;
+  const failAdapter = createTelegramAdapter({
+    id: "chan-fail",
+    token: "123:abc",
+    retryDelayMs: 5,
+    fetchImpl: async () => {
+      attempts2++;
+      throw new TypeError("fetch failed", {
+        cause: Object.assign(new Error("connect"), { errors: [{ code: "ETIMEDOUT" }, { code: "ENETUNREACH" }] }),
+      });
+    },
+  });
+  await assert.rejects(() => failAdapter.start({ onMessage: () => {} }), /fetch failed/);
+  assert.equal(attempts2, 3);
+  assert.match(String(failAdapter.lastError), /ETIMEDOUT/);
+  assert.match(String(failAdapter.lastError), /ENETUNREACH/);
+
+  // 3. Unauthorized API error -> fails immediately on attempt 1 (no retry).
+  let attempts3 = 0;
+  const authFailAdapter = createTelegramAdapter({
+    id: "chan-unauth",
+    token: "123:bad",
+    retryDelayMs: 5,
+    fetchImpl: async () => {
+      attempts3++;
+      return jsonResponse({ ok: false, description: "Unauthorized" }, 401);
+    },
+  });
+  await assert.rejects(() => authFailAdapter.start({ onMessage: () => {} }), /getMe: Unauthorized/);
+  assert.equal(attempts3, 1);
+});
+
+test("telegram adapter: absorbs a single transient ECONNRESET poll drop and surfaces 2+ consecutive drops until recovery", async () => {
+  const logs = [];
+  let pollCalls = 0;
+  let releaseSecondFail;
+  const secondFailSeen = new Promise((resolve) => { releaseSecondFail = resolve; });
+  const adapter = createTelegramAdapter({
+    id: "chan-reset",
+    token: "123:abc",
+    pollTimeoutSec: 0,
+    retryDelayMs: 10,
+    maxRetryDelayMs: 20,
+    logger: (line) => logs.push(line),
+    fetchImpl: async (url) => {
+      if (url.endsWith("/getMe")) return jsonResponse({ ok: true, result: { username: "reset_bot" } });
+      pollCalls += 1;
+      // Poll 1: single ECONNRESET -> absorbed silently
+      if (pollCalls === 1) throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+      // Poll 2: succeeds -> confirms silent recovery
+      if (pollCalls === 2) return jsonResponse({ ok: true, result: [] });
+      // Polls 3 & 4: two consecutive ECONNRESETs -> surfaces lastError + logs once
+      if (pollCalls === 3) throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+      if (pollCalls === 4) {
+        releaseSecondFail();
+        throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+      }
+      // Poll 5+: succeeds -> clears lastError
+      return jsonResponse({ ok: true, result: [] });
+    },
+  });
+  await adapter.start({ onMessage: () => {} });
+  try {
+    await secondFailSeen;
+    await waitFor(() => logs.some((line) => /poll failed: fetch failed \(ECONNRESET\)/.test(line)), "logged after 2 consecutive resets");
+    assert.equal(logs.filter((line) => /poll failed/.test(line)).length, 1, "first single ECONNRESET must stay silent");
+    await waitFor(() => pollCalls >= 5 && adapter.lastError === undefined, "cleared after recovery poll");
+  } finally {
+    await adapter.stop();
+  }
+});
+
+test("telegram adapter: format='markdown' sends HTML and falls back to plain text on entity parse errors", async () => {
+  let sendCount = 0;
+  let editCount = 0;
+  const fake = createFakeTelegram({
+    sendMessage: (body) => {
+      sendCount += 1;
+      if (sendCount === 2 && body.parse_mode === "HTML") {
+        return jsonResponse({ ok: false, description: "Bad Request: can't parse entities: Unsupported start tag" }, 400);
+      }
+      return jsonResponse({ ok: true, result: { message_id: 200 + sendCount } });
+    },
+    editMessageText: (body) => {
+      editCount += 1;
+      if (editCount === 1 && body.parse_mode === "HTML") {
+        return jsonResponse({ ok: false, description: "Bad Request: can't parse entities: Can't find end of the entity" }, 400);
+      }
+      return jsonResponse({ ok: true, result: { message_id: body.message_id } });
+    },
+  });
+  const adapter = createTelegramAdapter({ id: "chan-md", token: "123:abc", fetchImpl: fake.fetchImpl, pollTimeoutSec: 0, retryDelayMs: 5 });
+  await adapter.start({ onMessage: () => {} });
+  try {
+    await adapter.send("555", { text: "### Hi **world**", format: "markdown" });
+    const first = fake.calls.find((c) => c.method === "sendMessage");
+    assert.equal(first.body.parse_mode, "HTML");
+    assert.equal(first.body.text, "<b>Hi <b>world</b></b>".replace("<b>Hi <b>world</b></b>", "<b>Hi <b>world</b></b>"));
+    assert.match(first.body.text, /<b>.*world.*<\/b>/);
+
+    // Second send hits entity parse error -> retries without parse_mode and stripped plain text
+    await adapter.send("555", { text: "**Fallback** ok", format: "markdown" });
+    const sends = fake.calls.filter((c) => c.method === "sendMessage");
+    assert.equal(sends.length, 3);
+    assert.equal(sends[1].body.parse_mode, "HTML");
+    assert.equal(sends[2].body.parse_mode, undefined);
+    assert.equal(sends[2].body.text, "Fallback ok");
+
+    // Edit also falls back cleanly
+    assert.equal(await adapter.edit("555", "101", { text: "**Updated**", format: "markdown" }), true);
+    const edits = fake.calls.filter((c) => c.method === "editMessageText");
+    assert.equal(edits.length, 2);
+    assert.equal(edits[0].body.parse_mode, "HTML");
+    assert.equal(edits[1].body.parse_mode, undefined);
+    assert.equal(edits[1].body.text, "Updated");
+  } finally {
+    await adapter.stop();
+  }
+});
+
+test("telegram adapter: retries 429 retry_after and transient ECONNRESET and auto-splits long markdown replies", async () => {
+  let attempt = 0;
+  const fake = createFakeTelegram({
+    sendMessage: () => {
+      attempt += 1;
+      if (attempt === 2) {
+        return jsonResponse({ ok: false, description: "Too Many Requests: retry after 0", parameters: { retry_after: 0 } }, 429);
+      }
+      if (attempt === 3) {
+        throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+      }
+      return jsonResponse({ ok: true, result: { message_id: 300 + attempt } });
+    },
+  });
+  const adapter = createTelegramAdapter({ id: "chan-retry-send", token: "123:abc", fetchImpl: fake.fetchImpl, pollTimeoutSec: 0, retryDelayMs: 5 });
+  await adapter.start({ onMessage: () => {} });
+  try {
+    const longMd = Array.from({ length: 120 }, (_, i) => `Section ${i}: ` + "word ".repeat(14)).join("\n\n");
+    const lastId = await adapter.send("555", { text: longMd, format: "markdown" });
+    assert.ok(lastId, "must succeed after retries");
+    const sends = fake.calls.filter((c) => c.method === "sendMessage");
+    assert.ok(sends.length >= 4, `expected split + retries, got ${sends.length}`);
+    assert.ok(sends.at(-1).body.text.includes("Section 119:"), "final chunk must be delivered");
+  } finally {
+    await adapter.stop();
+  }
+});
+
+test("telegram adapter: sends SVG as document, falls back from sendPhoto to sendDocument, and extracts video/oversized attachments", async () => {
+  const uploaded = [];
+  const fetchImpl = async (url, init = {}) => {
+    const method = url.split("/").pop();
+    if (url.includes("/file/bot")) {
+      return { ok: true, status: 200, arrayBuffer: async () => Buffer.from("video-bytes").buffer };
+    }
+    if (method === "getMe") return jsonResponse({ ok: true, result: { username: "media_bot" } });
+    if (method === "getFile") return jsonResponse({ ok: true, result: { file_path: "videos/v.mp4" } });
+    if (method === "getUpdates") {
+      if (init.signal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      await new Promise((r) => setTimeout(r, 20));
+      return jsonResponse({ ok: true, result: [] });
+    }
+    if (method === "sendPhoto") {
+      uploaded.push({ method, isForm: init.body instanceof FormData });
+      return jsonResponse({ ok: false, description: "Bad Request: PHOTO_INVALID_DIMENSIONS" }, 400);
+    }
+    if (method === "sendDocument") {
+      uploaded.push({
+        method,
+        isForm: init.body instanceof FormData,
+        parseMode: init.body instanceof FormData ? init.body.get("parse_mode") : undefined,
+      });
+      return jsonResponse({ ok: true, result: { message_id: 700 + uploaded.length } });
+    }
+    return jsonResponse({ ok: true, result: true });
+  };
+
+  const adapter = createTelegramAdapter({ id: "chan-media", token: "123:abc", fetchImpl, pollTimeoutSec: 0, retryDelayMs: 5 });
+  await adapter.start({ onMessage: () => {} });
+  try {
+    // 1. SVG photo goes directly to sendDocument
+    await adapter.send("555", {
+      text: "",
+      format: "markdown",
+      attachments: [{ kind: "photo", filename: "chart.svg", mimeType: "image/svg+xml", buffer: Buffer.from("<svg/>"), caption: "**Chart**" }],
+    });
+    assert.equal(uploaded[0].method, "sendDocument");
+    assert.equal(uploaded[0].parseMode, "HTML");
+
+    // 2. PNG rejected by sendPhoto falls back automatically to sendDocument
+    await adapter.send("555", {
+      text: "",
+      attachments: [{ kind: "photo", filename: "huge.png", mimeType: "image/png", buffer: Buffer.from("png") }],
+    });
+    assert.equal(uploaded[1].method, "sendPhoto");
+    assert.equal(uploaded[2].method, "sendDocument");
+  } finally {
+    await adapter.stop();
+  }
+
+  // 3. Inbound extraction handles video and flags >20MB files with skippedReason
+  const seen = [];
+  let sentUpdate = false;
+  const inFetch = async (url, init = {}) => {
+    const method = url.split("/").pop();
+    if (url.includes("/file/bot")) return { ok: true, status: 200, arrayBuffer: async () => Buffer.from("vid").buffer };
+    if (method === "getMe") return jsonResponse({ ok: true, result: { username: "in_bot" } });
+    if (method === "getFile") return jsonResponse({ ok: true, result: { file_path: "videos/clip.mp4" } });
+    if (method === "getUpdates") {
+      if (!sentUpdate) {
+        sentUpdate = true;
+        return jsonResponse({
+          ok: true,
+          result: [{
+            update_id: 1,
+            message: {
+              message_id: 10,
+              chat: { id: 42 },
+              video: { file_id: "vid1", file_name: "clip.mp4", mime_type: "video/mp4", file_size: 3 },
+              document: { file_id: "big1", file_name: "huge.zip", mime_type: "application/zip", file_size: 25 * 1024 * 1024 },
+            },
+          }],
+        });
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      return jsonResponse({ ok: true, result: [] });
+    }
+    return jsonResponse({ ok: true, result: true });
+  };
+  const inAdapter = createTelegramAdapter({ id: "chan-in", token: "123:abc", fetchImpl: inFetch, pollTimeoutSec: 0, retryDelayMs: 5 });
+  await inAdapter.start({ onMessage: (m) => { seen.push(m); } });
+  try {
+    await waitFor(() => seen.length === 1, "inbound attachments extracted");
+    assert.equal(seen[0].attachments.length, 2);
+    const clip = seen[0].attachments.find((a) => a.filename === "clip.mp4");
+    const huge = seen[0].attachments.find((a) => a.filename === "huge.zip");
+    assert.ok(clip?.dataBase64, "clip.mp4 should be downloaded");
+    assert.match(String(huge?.skippedReason), /20 MB/);
+  } finally {
+    await inAdapter.stop();
   }
 });

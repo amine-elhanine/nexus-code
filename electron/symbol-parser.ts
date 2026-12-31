@@ -337,9 +337,9 @@ function collect(root: any, grammar: GrammarKey): SymbolEntry[] {
         continue;
       }
 
-      // Class methods (method_definition) are members, not in the top-level
+      // Class/interface members (methods and signatures) are not in the top-level
       // declaration map: capture them once and stop inside their bodies.
-      if (TS_MEMBER_NODES.has(type) && type === "method_definition" && !insideFunction) {
+      if (TS_MEMBER_NODES.has(type) && !insideFunction) {
         pushSymbol(out, child, "function", grammar);
         walk(child, true, depth + 1);
         continue;

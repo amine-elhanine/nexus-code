@@ -10,7 +10,8 @@
 
 import { z } from "zod";
 import { tool } from "../agentcore/tools.js";
-import { beginCommandRun, cancelCommandRun, executeCommand, getRunAbortSignal } from "../command-service.js";
+import { beginCommandRun, cancelCommandRun, endCommandRun, executeCommand, getRunAbortSignal } from "../command-service.js";
+import type { CommandPolicy } from "../permissions.js";
 
 const MAX_OUTPUT_TAIL_CHARS = 2_000;
 const MAX_ACTIVE_JOBS = 3;
@@ -31,6 +32,9 @@ export function createBackgroundTools(options: {
   projectRoot: string;
   runId?: string;
   fullAccess?: boolean;
+  /** Pinned command policy inherited from the parent run. */
+  policy?: CommandPolicy;
+  policyTrusted?: boolean;
   /** Tests/headless: disable the approval prompt inside the job. */
   requireApproval?: boolean;
 }) {
@@ -89,6 +93,7 @@ export function createBackgroundTools(options: {
         runId: jobRunId,
         requireApproval: options.requireApproval ?? true,
         fullAccess: options.fullAccess,
+        ...(options.policy !== undefined ? { policy: options.policy, policyTrusted: options.policyTrusted } : {}),
         onOutput: (chunk) => {
           job.outputTail = tailOf(job.outputTail + chunk);
         },
@@ -112,6 +117,7 @@ export function createBackgroundTools(options: {
         })
         .finally(() => {
           parentSignal?.removeEventListener("abort", onParentAbort);
+          endCommandRun(jobRunId);
         });
       return [
         `Background job ${id} started (approval and policy gates apply — a prompt may appear while it waits).`,
@@ -168,6 +174,7 @@ export function createBackgroundTools(options: {
       job.settled = true;
       job.failed = false;
       cancelCommandRun(job.jobRunId);
+      endCommandRun(job.jobRunId);
       return `Stopped background job ${id} (${job.command}).\nLast output tail:\n${job.outputTail || "(no output yet)"}`;
     },
     {

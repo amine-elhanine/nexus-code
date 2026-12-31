@@ -68,6 +68,7 @@ export function FilePreviewModal({
   const libRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<{ destroy?: () => void } | null>(null);
   const urlsRef = useRef<string[]>([]);
+  const loadGenRef = useRef(0);
 
   const loadVersions = useCallback(async () => {
     if (typeof api?.getArtifactVersions === "function") {
@@ -85,15 +86,21 @@ export function FilePreviewModal({
   }, [loadVersions]);
 
   const loadFileContent = useCallback(async () => {
-    let cancelled = false;
+    const gen = ++loadGenRef.current;
+    const isStale = () => gen !== loadGenRef.current;
     const trackUrl = (url: string) => {
       urlsRef.current.push(url);
       return url;
     };
     try {
       setStatus("loading");
+      setError("");
+      setBlobUrl(null);
+      setText("");
+      setSheets([]);
+      setActiveSheet(0);
       const file = load ? await load() : await api.readHomeFile(filePath);
-      if (cancelled) return;
+      if (isStale()) return;
       const bytes = base64ToBytes(file.base64);
       if (kind === "markdown" || kind === "text") {
         if (file.size > TEXT_RENDER_CAP) {
@@ -104,32 +111,40 @@ export function FilePreviewModal({
         const blob = new Blob([bytes.buffer as ArrayBuffer], { type: "application/pdf" });
         setBlobUrl(trackUrl(URL.createObjectURL(blob)));
       } else if (kind === "image") {
-        const blob = new Blob([bytes.buffer as ArrayBuffer]);
+        const blob = new Blob([bytes.buffer as ArrayBuffer], {
+          type: fileName.toLowerCase().endsWith(".svg") ? "image/svg+xml" : undefined,
+        });
         setBlobUrl(trackUrl(URL.createObjectURL(blob)));
       } else if (kind === "docx") {
         const { renderAsync } = await import("docx-preview");
-        if (cancelled || !libRef.current) return;
+        if (isStale() || !libRef.current) return;
         libRef.current.innerHTML = "";
         await renderAsync(bytes.buffer as ArrayBuffer, libRef.current);
       } else if (kind === "xlsx") {
         const rendered = await renderSpreadsheetToSheets(bytes, fileName);
-        if (cancelled) return;
+        if (isStale()) return;
         setSheets(rendered);
         setActiveSheet(0);
       } else if (kind === "pptx") {
         const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = await import("@aiden0z/pptx-renderer");
-        if (cancelled || !libRef.current) return;
+        if (isStale() || !libRef.current) return;
         libRef.current.innerHTML = "";
         const viewer = await PptxViewer.open(bytes.buffer as ArrayBuffer, libRef.current, {
           zipLimits: RECOMMENDED_ZIP_LIMITS,
           listOptions: { windowed: true },
           onSlideRendered: (_idx, slideEl) => fixPptxRenderedSlide(slideEl),
         });
+        if (isStale()) {
+          try {
+            (viewer as { destroy?: () => void })?.destroy?.();
+          } catch { /* ignore teardown errors */ }
+          return;
+        }
         viewerRef.current = viewer as { destroy?: () => void };
       }
-      if (!cancelled) setStatus("ready");
+      if (!isStale()) setStatus("ready");
     } catch (err) {
-      if (!cancelled) {
+      if (!isStale()) {
         setError(err instanceof Error ? err.message : String(err));
         setStatus("error");
       }
@@ -139,6 +154,7 @@ export function FilePreviewModal({
   useEffect(() => {
     void loadFileContent();
     return () => {
+      loadGenRef.current += 1;
       try {
         viewerRef.current?.destroy?.();
       } catch { /* ignore teardown errors */ }

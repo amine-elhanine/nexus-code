@@ -35,10 +35,11 @@ function status(app) {
     opensFiles: app.opensFiles !== false,
     ...(app.modes ? { modes: app.modes } : {}),
     ...(app.mcpServer ? { mcpServer: { id: app.mcpServer, title: app.mcpServer, description: "", tools: ["open_document", "get_view"], defaultModes: ["home", "code", "notebook"] } } : {}),
+    ...(app.externalMcp ? { externalMcp: app.externalMcp } : {}),
   };
 }
 
-test("1. getAppAutomationInfo classifies apps into mcp / cli / script / web / viewer", () => {
+test("1. getAppAutomationInfo classifies apps into mcp / external-mcp / cli / script / web / viewer", () => {
   for (const [appId, server] of Object.entries(APP_MCP_SERVERS)) {
     const info = getAppAutomationInfo(appId);
     assert.equal(info.kind, "mcp", `${appId} should be an MCP document app`);
@@ -54,14 +55,21 @@ test("1. getAppAutomationInfo classifies apps into mcp / cli / script / web / vi
   assert.equal(getAppAutomationInfo("vscode").kind, "cli");
   assert.equal(getAppAutomationInfo("blender").kind, "script");
   assert.equal(getAppAutomationInfo("freecad").kind, "script");
-  assert.equal(getAppAutomationInfo("figma").kind, "web");
+  assert.equal(getAppAutomationInfo("gimp").kind, "script");
+  for (const mcpApp of ["notion", "slack", "discord", "github-desktop", "postman", "docker", "zotero"]) {
+    const info = getAppAutomationInfo(mcpApp);
+    assert.equal(info.kind, "external-mcp", `${mcpApp} should be an external MCP app`);
+    assert.match(describeAppAutomationLine(mcpApp), /mcp__.*__\*/);
+    assert.doesNotMatch(describeAppAutomationLine(mcpApp), /built-in Browser/);
+  }
+  assert.equal(getAppAutomationInfo("design").kind, "mcp");
+  assert.match(describeAppAutomationLine("design"), /mcp__design__/);
+  assert.equal(getAppAutomationInfo("figma").kind, "viewer");
   assert.equal(getAppAutomationInfo("linkedin").kind, "web");
-  assert.equal(getAppAutomationInfo("slack").kind, "viewer");
-  assert.equal(getAppAutomationInfo("notion").kind, "viewer");
   assert.equal(getAppAutomationInfo("unknown-app").kind, "viewer");
   assert.equal(getAppAutomationInfo(""), null);
-  assert.equal(defaultWebAppUrl("figma"), "https://www.figma.com/files/");
-  assert.match(describeAppAutomationLine("figma"), /built-in Browser/);
+  assert.equal(defaultWebAppUrl("linkedin"), "https://www.linkedin.com/feed/");
+  assert.match(describeAppAutomationLine("linkedin"), /built-in Browser/);
   assert.match(describeAppAutomationLine("claude"), /automate_app/);
 });
 
@@ -144,11 +152,23 @@ test("2. buildAppAutomationCommand builds argv recipes by app and validates para
   const diffBad = buildAppAutomationCommand({ appId: "vscode", action: "diff", left: "a.txt", projectRoot });
   assert.equal(diffBad.ok, false);
 
-  // Web apps cannot build a CLI command; unknown apps are rejected
-  const web = buildAppAutomationCommand({ appId: "figma", action: "export", projectRoot });
+  // GIMP batch scripting
+  const gimp = buildAppAutomationCommand({ appId: "gimp", action: "batch", script: "(gimp-message \"hi\")", projectRoot, platform: "linux" });
+  assert.equal(gimp.ok, true);
+  assert.equal(gimp.command, "gimp");
+  assert.deepEqual(gimp.args, ["-i", "-b", "(gimp-message \"hi\")", "-b", "(gimp-quit 0)"]);
+
+  // External MCP apps and browser-only web apps cannot build a CLI command
+  const notion = buildAppAutomationCommand({ appId: "notion", action: "export", projectRoot });
+  assert.equal(notion.ok, false);
+  assert.match(notion.error, /MCP server \(mcp__notion__\*\)/);
+  const slack = buildAppAutomationCommand({ appId: "slack", action: "prompt", prompt: "x", projectRoot });
+  assert.equal(slack.ok, false);
+  assert.match(slack.error, /MCP server \(mcp__slack__\*\)/);
+  const web = buildAppAutomationCommand({ appId: "linkedin", action: "export", projectRoot });
   assert.equal(web.ok, false);
   assert.match(web.error, /built-in Browser/);
-  const viewer = buildAppAutomationCommand({ appId: "slack", action: "prompt", prompt: "x", projectRoot });
+  const viewer = buildAppAutomationCommand({ appId: "unknown-app", action: "prompt", prompt: "x", projectRoot });
   assert.equal(viewer.ok, false);
   assert.match(viewer.error, /does not support headless automation/);
 });
@@ -156,19 +176,27 @@ test("2. buildAppAutomationCommand builds argv recipes by app and validates para
 test("3. connected-apps prompt tells the agent to use apps itself (no manual Open)", () => {
   const statuses = [
     status({ id: "word", name: "Microsoft Word", mcpServer: "documents", modes: ["home"] }),
+    status({ id: "design", name: "Design Studio", mcpServer: "design", modes: ["home", "code", "notebook"] }),
     status({ id: "claude", name: "Claude Code" }),
-    status({ id: "figma", name: "Figma" }),
+    status({ id: "notion", name: "Notion" }),
     status({ id: "slack", name: "Slack" }),
+    status({ id: "linkedin", name: "LinkedIn" }),
     status({ id: "vscode", name: "Visual Studio Code", connected: false }),
   ];
-  const prompt = buildConnectedAppsPrompt(statuses);
+  const prompt = buildConnectedAppsPrompt(statuses, {
+    activeMcpServers: ["notion"],
+    activeMcpToolsByServer: { notion: ["mcp__notion__search", "mcp__notion__get_page"] },
+  });
   assert.match(prompt, /YOUR tools \(use them directly\)/);
   assert.match(prompt, /Never tell the user to click Open/);
   assert.match(prompt, /mcp__documents__open_document/);
+  assert.match(prompt, /mcp__design__/);
   assert.match(prompt, /automate_app/);
   assert.match(prompt, /Claude Code \(id: claude\) — .*automate_app\(\{ app: "claude", action: "prompt"/);
-  assert.match(prompt, /Figma \(id: figma\) — .*built-in Browser/);
-  assert.match(prompt, /Slack \(id: slack\) — .*no headless task API/);
+  assert.match(prompt, /Notion \(id: notion\) — .*mcp__notion__\*/);
+  assert.match(prompt, /do NOT drive it via browser/);
+  assert.match(prompt, /Slack \(id: slack\) — .*mcp__slack__\*/);
+  assert.match(prompt, /LinkedIn \(id: linkedin\) — .*built-in Browser/);
   assert.doesNotMatch(prompt, /Visual Studio Code.*no headless/);
   assert.match(prompt, /open_in_app` is only a hand-off/);
   assert.equal(buildConnectedAppsPrompt([]), "");
@@ -179,9 +207,40 @@ test("4. automate_app runs CLI apps headlessly through approval and spawns the e
   const statuses = [
     status({ id: "claude", name: "Claude Code" }),
     status({ id: "libreoffice", name: "LibreOffice" }),
-    status({ id: "figma", name: "Figma" }),
+    status({
+      id: "notion",
+      name: "Notion",
+      externalMcp: {
+        serverId: "app-mcp-notion",
+        serverName: "notion",
+        presetId: "stdio-token",
+        presetLabel: "Notion MCP Server",
+        transport: "stdio",
+        target: "npx -y @notionhq/notion-mcp-server",
+        configured: true,
+        enabled: true,
+        requiresAuth: true,
+        setupHint: "Enter your Notion token.",
+      },
+    }),
+    status({ id: "linkedin", name: "LinkedIn" }),
     status({ id: "word", name: "Microsoft Word", mcpServer: "documents", modes: ["home"] }),
-    status({ id: "slack", name: "Slack" }),
+    status({
+      id: "slack",
+      name: "Slack",
+      externalMcp: {
+        serverId: "app-mcp-slack",
+        serverName: "slack",
+        presetId: "stdio-token",
+        presetLabel: "Slack MCP Server",
+        transport: "stdio",
+        target: "npx -y @modelcontextprotocol/server-slack",
+        configured: false,
+        enabled: false,
+        requiresAuth: true,
+        setupHint: "Enter your Slack Bot Token.",
+      },
+    }),
     status({ id: "powerpoint", name: "Microsoft PowerPoint", mcpServer: "presentations", modes: ["code"] }),
   ];
   const spawnCalls = [];
@@ -228,13 +287,19 @@ test("4. automate_app runs CLI apps headlessly through approval and spawns the e
   assert.equal(spawnCalls[1].command, "soffice.exe" === spawnCalls[1].command ? "soffice.exe" : spawnCalls[1].command);
   assert.ok(spawnCalls[1].args.includes("--convert-to"));
 
-  // Web app opens in the built-in Browser drawer (no spawn, no approval)
+  // Notion (external MCP) MUST NOT open the built-in Browser — it routes to its MCP server!
   const before = spawnCalls.length;
-  const figmaRes = await automate.execute({ app: "figma", action: "browse" });
-  assert.match(figmaRes, /built-in Browser drawer/);
+  const notionRes = await automate.execute({ app: "notion", action: "browse" });
+  assert.match(notionRes, /mcp__notion__\*/);
+  assert.doesNotMatch(notionRes, /Opened Notion inside Nexus's built-in Browser/);
   assert.equal(spawnCalls.length, before);
+  assert.equal(visits.length, 0);
+
+  // Browser-only web app (LinkedIn) opens in the built-in Browser drawer
+  const linkedinRes = await automate.execute({ app: "linkedin", action: "browse" });
+  assert.match(linkedinRes, /built-in Browser drawer/);
   assert.equal(visits.length, 1);
-  assert.equal(visits[0].url, "https://www.figma.com/files/");
+  assert.equal(visits[0].url, "https://www.linkedin.com/feed/");
   assert.equal(visits[0].meta.sessionId, "sess-automation");
   assert.equal(visits[0].meta.scope, "home");
   assert.equal(visits[0].meta.openInBrowser, true);
@@ -242,9 +307,10 @@ test("4. automate_app runs CLI apps headlessly through approval and spawns the e
   // MCP document apps point the model at the MCP tools
   const wordRes = await automate.execute({ app: "word", action: "open" });
   assert.match(wordRes, /mcp__documents__open_document/);
-  // Viewer apps explain there is no headless API
+  // Unconfigured external MCP app gives setup instructions
   const slackRes = await automate.execute({ app: "slack", action: "prompt", prompt: "x" });
-  assert.match(slackRes, /no headless task API/);
+  assert.match(slackRes, /not configured yet/i);
+  assert.match(slackRes, /Configure MCP/);
   // Mode gating (powerpoint enabled for code only, current mode home)
   const pptRes = await automate.execute({ app: "powerpoint", action: "open" });
   assert.match(pptRes, /enabled for code mode\(s\) only/);

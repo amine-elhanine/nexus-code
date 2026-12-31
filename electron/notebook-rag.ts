@@ -503,6 +503,9 @@ async function generateAnswer(
             streamCompleted = false;
           }
           if (streamCompleted && text.trim()) return { text, fallbackModel: attempt.fallback };
+          if (text.length > 0 || !streamCompleted) {
+            options.onStreamReset?.();
+          }
         }
         // A stream that ends without content (silent SSE error payload or a
         // thrown error) must not become an empty or failed answer when the same
@@ -630,6 +633,14 @@ async function runNotebookAgent(
     const scopedFileIds = options.fileIds?.length
       ? (fileIds?.length ? fileIds.filter((id) => options.fileIds!.includes(id)) : options.fileIds)
       : fileIds;
+    if (options.fileIds?.length && fileIds?.length && (!scopedFileIds || scopedFileIds.length === 0)) {
+      return JSON.stringify({
+        untrustedNotebookEvidence: true,
+        query: cleanQuery,
+        results: [],
+        note: "No sources matched the intersection of requested fileIds and the active source filter.",
+      });
+    }
     const found = await hybridRetrieve(notebookId, cleanQuery, Math.min(Math.max(topK || 8, 4), 24), scopedFileIds, snapshot);
     embeddingModel = found.embeddingModel;
     dims = found.dims;
@@ -669,7 +680,10 @@ async function runNotebookAgent(
   const outlineTool = tool(async () => {
     throwIfCancelled();
     options.onStatus?.("Inspecting notebook structure & table of contents…");
-    const outline = await sessionOutline(notebookSessionDir(notebookId), notebookId);
+    const rawOutline = await sessionOutline(notebookSessionDir(notebookId), notebookId);
+    const outline = options.fileIds?.length
+      ? rawOutline.filter((doc) => options.fileIds!.includes(doc.fileId))
+      : rawOutline;
     const overview = await hybridRetrieve(notebookId, "main topics overview concepts themes", 24, options.fileIds, snapshot);
     embeddingModel = overview.embeddingModel;
     dims = overview.dims;
@@ -709,6 +723,9 @@ async function runNotebookAgent(
     options.onStatus?.("Reading source passage with surrounding context…");
     const passage = await getChunkPassage(notebookId, chunkId);
     if (!passage) return "Passage not found. Search again with search_notebook_sources.";
+    if (options.fileIds?.length && !options.fileIds.includes(passage.sourceId)) {
+      return "Passage is outside the currently selected source filter.";
+    }
     // Register the deep-read passage as a first-class citation slot, exactly
     // like search results. Without this, a claim grounded via a passage READ
     // had no [Sn] to cite — the model either reused a number from an earlier
@@ -722,6 +739,7 @@ async function runNotebookAgent(
       sourceName: passage.sourceName,
       headingPath: passage.headingPath,
       text: passage.text,
+      page: passage.page,
       semantic: 0,
       lexical: 0,
       graphBoost: 0,
@@ -818,6 +836,7 @@ async function runNotebookAgent(
   // (library/vectors/sources) lives next to it and is never exposed to file
   // tools — only the retrieval tools above can read it.
   const { docsDir } = await import("./notebook-documents.js");
+  ensureNotebookAlive(notebookId);
   const workspace = docsDir(notebookId);
   await fs.mkdir(workspace, { recursive: true });
   const runStartMs = Date.now();
@@ -838,7 +857,8 @@ async function runNotebookAgent(
   try {
     const skillsConfig = await getSkillsConfig().catch(() => ({ enabled: true }));
     if (skillsConfig.enabled !== false && !options.disabledPromptAssets?.includes("skills")) {
-      const { GLOBAL_SKILLS_ROUTE, SKILL_SOURCE_PRIORITY, SYSTEM_SKILLS_ROUTE, buildSkillMounts, createSkillFilesTool, formatSkillNote, globalSkillsDir, listSkills, listSystemSkills, selectSkills, skillAppliesToMode, skillDirVirtualPath, systemSkillsDir } = await import("./skills-service.js");
+      const { GLOBAL_SKILLS_ROUTE, PLUGIN_SKILLS_ROUTE, SKILL_SOURCE_PRIORITY, SYSTEM_SKILLS_ROUTE, buildSkillMounts, createSkillFilesTool, formatSkillNote, globalSkillsDir, listSkills, listSystemSkills, selectSkills, skillAppliesToMode, skillDirVirtualPath, systemSkillsDir } = await import("./skills-service.js");
+      const { globalPluginsDir } = await import("./plugins-service.js");
       const fullCatalog = [...(await listSkills(workspace).catch(() => [])), ...(await listSystemSkills().catch(() => []))];
       const modeEligible = fullCatalog.filter((s) => skillAppliesToMode(s, "notebook"));
       skillFilesTool = createSkillFilesTool(modeEligible, workspace);
@@ -867,6 +887,10 @@ async function runNotebookAgent(
       try {
         systemBackend = createSkillBackend({ rootDir: systemSkillsDir(), id: "system-skills", readOnly: true, readOnlyReason: "System skills are read-only" });
       } catch { /* no system skills shipped */ }
+      let pluginSkillsBackend: WorkspaceBackend | null = null;
+      try {
+        pluginSkillsBackend = createSkillBackend({ rootDir: globalPluginsDir(), id: "plugin-skills", readOnly: true, readOnlyReason: "Plugin skills are read-only in Notebook mode" });
+      } catch { /* no global plugins installed */ }
       const fileBackendImpl = fileBackend as WorkspaceBackend;
       const composite = new CompositeAgentBackend({
         rootDir: fileBackendImpl.rootDir,
@@ -879,14 +903,14 @@ async function runNotebookAgent(
       const origWrite = composite.write.bind(composite);
       const origEdit = composite.edit.bind(composite);
       composite.write = (filePath, content) =>
-        filePath.startsWith("/") && (filePath.startsWith("/global-skills") || filePath.startsWith("/system-skills"))
+        filePath.startsWith("/") && (filePath.startsWith("/global-skills") || filePath.startsWith("/system-skills") || filePath.startsWith(PLUGIN_SKILLS_ROUTE))
           ? origWrite(filePath, content)
           : fileBackendImpl.write(filePath, content);
       composite.edit = (filePath, oldStr, newStr, replaceAll) =>
-        filePath.startsWith("/") && (filePath.startsWith("/global-skills") || filePath.startsWith("/system-skills"))
+        filePath.startsWith("/") && (filePath.startsWith("/global-skills") || filePath.startsWith("/system-skills") || filePath.startsWith(PLUGIN_SKILLS_ROUTE))
           ? origEdit(filePath, oldStr, newStr, replaceAll)
           : fileBackendImpl.edit(filePath, oldStr, newStr, replaceAll);
-      for (const [prefix, mountBackend] of Object.entries(buildSkillMounts(skillsBackend, systemBackend))) {
+      for (const [prefix, mountBackend] of Object.entries(buildSkillMounts(skillsBackend, systemBackend, pluginSkillsBackend))) {
         composite.mount(prefix, mountBackend);
       }
       backend = composite;
@@ -1144,6 +1168,7 @@ async function registerAgentDeliverables(
     for (const file of fresh) {
       const ext = file.name.split(".").pop()?.toLowerCase() || "";
       const format = (ext === "pptx" ? "pptx" : ext === "pdf" ? "pdf" : ext === "xlsx" ? "xlsx" : "docx") as "docx" | "pdf" | "pptx" | "xlsx";
+      ensureNotebookAlive(notebookId);
       await registerNotebookDocument(notebookId, {
         kind: ext === "pptx" ? "slides" : "report",
         format,
@@ -1294,7 +1319,10 @@ export async function answerNotebookQuestion(
 
   // 2a. Session-wide asks: full outline + representative summaries, no top-k.
   if (isSessionWideAsk(question)) {
-    const outline = await sessionOutline(root, notebookId);
+    const rawOutline = await sessionOutline(root, notebookId);
+    const outline = options.fileIds?.length
+      ? rawOutline.filter((doc) => options.fileIds!.includes(doc.fileId))
+      : rawOutline;
     if (!outline.length || !outline.some((o) => o.chunkCount)) {
       return {
         answer: refusalText(false),

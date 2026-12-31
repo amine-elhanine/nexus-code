@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { getSmartApprovalClassifier } from "./smart-approval.js";
 
 export type CommandApprovalRequest = {
   id: string;
@@ -58,17 +59,25 @@ function notifyApproval(request: CommandApprovalRequest): void {
   }
 }
 
-export function requestCommandApproval(input: Omit<CommandApprovalRequest, "id" | "createdAt">): Promise<ApprovalDecision> {
-  if (input.runId && input.approvalKey && sessionApprovals.get(input.runId)?.has(input.approvalKey)) return Promise.resolve("session");
+export async function requestCommandApproval(input: Omit<CommandApprovalRequest, "id" | "createdAt"> & { smartMode?: boolean }): Promise<ApprovalDecision> {
+  if (input.runId && input.approvalKey && sessionApprovals.get(input.runId)?.has(input.approvalKey)) return "session";
   if (input.runId && unattendedRuns.has(input.runId)) {
-    return Promise.resolve(process.env.NEXUS_APPROVAL === "allow" ? "session" : "deny");
+    return process.env.NEXUS_APPROVAL === "allow" ? "session" : "deny";
+  }
+  if (input.smartMode) {
+    const classifier = getSmartApprovalClassifier();
+    if (classifier) {
+      const verdict = await classifier({ command: input.command, cwd: input.cwd, reason: input.reason }).catch(() => null);
+      if (verdict?.decision === "allow") return "once";
+      if (verdict?.decision === "deny") return "deny";
+    }
   }
   if (!notify && listeners.size === 0) {
     // Headless/CI: no UI or channel is attached. Deny by default (safe);
     // NEXUS_APPROVAL=allow explicitly opts unattended runs into auto-approving
     // risky commands.
-    if (process.env.NEXUS_APPROVAL === "allow") return Promise.resolve("session");
-    return Promise.resolve("deny");
+    if (process.env.NEXUS_APPROVAL === "allow") return "session";
+    return "deny";
   }
   const request: CommandApprovalRequest = { ...input, id: `approval_${crypto.randomUUID()}`, createdAt: new Date().toISOString() };
   return new Promise((resolve) => {

@@ -76,7 +76,8 @@
       "svg.lucide.lucide-minimize-2.lucide-minimize2": 1,
       "button.win-btn.win-close": 1,
       "svg.lucide.lucide-x": 1,
-      "div.agent-webview-host": 1
+      "div.agent-webview-host": 1,
+      "div.agent-webview-slot": 2
     },
     "styles": {
       "appRoot": "padding-top:0px;padding-right:0px;padding-bottom:0px;padding-left:0px;display:flex;position:static;overflow-y:hidden;background-color:rgb(16, 16, 16);color:rgb(255, 255, 255);border-radius:0px;font-size:14px",
@@ -147,7 +148,8 @@
       "svg.lucide.lucide-minimize-2.lucide-minimize2": 1,
       "button.win-btn.win-close": 1,
       "svg.lucide.lucide-x": 1,
-      "div.agent-webview-host": 1
+      "div.agent-webview-host": 1,
+      "div.agent-webview-slot": 2
     },
     "styles": {
       "appRoot": "padding-top:0px;padding-right:0px;padding-bottom:0px;padding-left:0px;display:flex;position:static;overflow-y:hidden;background-color:rgb(16, 16, 16);color:rgb(255, 255, 255);border-radius:0px;font-size:14px",
@@ -211,7 +213,8 @@
       "svg.lucide.lucide-minimize-2.lucide-minimize2": 1,
       "button.win-btn.win-close": 1,
       "svg.lucide.lucide-x": 1,
-      "div.agent-webview-host": 1
+      "div.agent-webview-host": 1,
+      "div.agent-webview-slot": 2
     },
     "styles": {
       "appRoot": "padding-top:0px;padding-right:0px;padding-bottom:0px;padding-left:0px;display:flex;position:static;overflow-y:hidden;background-color:rgb(16, 16, 16);color:rgb(255, 255, 255);border-radius:0px;font-size:14px",

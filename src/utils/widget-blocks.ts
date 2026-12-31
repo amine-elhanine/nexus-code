@@ -540,8 +540,14 @@ export function parseWidget(source: string): WidgetSpec | null {
       continue;
     }
     if ((match = line.match(SERIES_RE)) && chartPending && chartPending.series.length < MAX_SERIES) {
-      seriesPending = { name: match[1], points: [] };
-      chartPending.series.push(seriesPending);
+      const first = chartPending.series[0];
+      if (chartPending.series.length === 1 && !first.name && first.points.length === 0) {
+        first.name = match[1];
+        seriesPending = first;
+      } else {
+        seriesPending = { name: match[1], points: [] };
+        chartPending.series.push(seriesPending);
+      }
       continue;
     }
     if ((match = line.match(POINT_RE))) {
@@ -950,13 +956,12 @@ export function conditionHolds(when: string | undefined, values: Record<string, 
   return Number.isFinite(result) && result !== 0;
 }
 
-/** Evaluates a chart's series (pie/donut use the first series only). */
+/** Evaluates a chart's series (pie/donut use the first non-empty series only). */
 export function computeChartSeries(
   chart: WidgetChart,
   values: Record<string, number>
 ): Array<{ name: string; points: Array<{ label: string; value: number }> }> {
-  const source = chart.variant === "pie" || chart.variant === "donut" ? chart.series.slice(0, 1) : chart.series;
-  return source
+  const evaluated = chart.series
     .map((series) => ({
       name: series.name,
       points: series.points
@@ -964,6 +969,7 @@ export function computeChartSeries(
         .filter((point) => Number.isFinite(point.value)),
     }))
     .filter((series) => series.points.length > 0);
+  return chart.variant === "pie" || chart.variant === "donut" ? evaluated.slice(0, 1) : evaluated;
 }
 
 /** Evaluates a table's cell formulas against current values. */
@@ -1007,7 +1013,7 @@ export function formatWidgetValue(value: number, stat?: { prefix?: string; suffi
 /** Interpolates {name} placeholders in an ask-action prompt with current values. */
 export function interpolatePrompt(prompt: string, values: Record<string, number>): string {
   return (prompt || "").replace(/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g, (whole, name: string) => {
-    const value = values[name];
+    const value = values[name] ?? values[name.toLowerCase()];
     return Number.isFinite(value) ? String(value) : whole;
   });
 }

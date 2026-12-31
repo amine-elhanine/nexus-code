@@ -104,7 +104,9 @@ test("ipc schemas: channel save/test validate kind, bounds and allowlist size", 
   assert.doesNotThrow(() => assertPayload(ChannelSaveSchema, valid, "channels:save"));
   assert.doesNotThrow(() => assertPayload(ChannelSaveSchema, { ...valid, token: "********" }, "channels:save"));
   assert.doesNotThrow(() => assertPayload(ChannelSaveSchema, { id: "channel_1", kind: "telegram", name: "Renamed", enabled: false }, "channels:save"));
-  assert.throws(() => assertPayload(ChannelSaveSchema, { ...valid, kind: "discord" }, "channels:save"));
+  assert.doesNotThrow(() => assertPayload(ChannelSaveSchema, { ...valid, kind: "discord" }, "channels:save"));
+  assert.doesNotThrow(() => assertPayload(ChannelSaveSchema, { ...valid, kind: "slack", appToken: "xapp-123" }, "channels:save"));
+  assert.throws(() => assertPayload(ChannelSaveSchema, { ...valid, kind: "carrier-pigeon" }, "channels:save"));
   assert.throws(() => assertPayload(ChannelSaveSchema, { ...valid, name: "" }, "channels:save"));
   assert.throws(() => assertPayload(ChannelSaveSchema, { ...valid, token: "x".repeat(513) }, "channels:save"));
   assert.throws(() => assertPayload(ChannelSaveSchema, { ...valid, mode: "root" }, "channels:save"));

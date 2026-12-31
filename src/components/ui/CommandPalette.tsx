@@ -54,7 +54,7 @@ export interface CommandPaletteProps {
   onOpenProject: () => void;
   onToggleLeftSidebar: () => void;
   onToggleRightDrawer: () => void;
-  onOpenContextTab: (tab: "diff" | "terminal" | "browser" | "memory" | "artifacts") => void;
+  onOpenContextTab: (tab: "diff" | "files" | "terminal" | "browser" | "memory" | "artifacts") => void;
   onOpenSettingsSection: (section?: string) => void;
   sessions: CommandPaletteSessionItem[];
   homeSessions: CommandPaletteSessionItem[];
@@ -87,6 +87,7 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     if (open) {
@@ -193,6 +194,14 @@ export function CommandPalette({
       },
       ...(mainArea === "code"
         ? [
+            {
+              id: "panel-files",
+              group: "Workspace Panels",
+              label: "Open Workspace Files",
+              subtitle: "Browse and filter live workspace files in the right sidebar",
+              icon: <FolderPlus size={15} />,
+              onSelect: () => onOpenContextTab("files"),
+            },
             {
               id: "panel-diff",
               group: "Workspace Panels",
@@ -341,6 +350,19 @@ export function CommandPalette({
     setSelectedIndex(0);
   }, [query]);
 
+  useEffect(() => {
+    if (actions.length === 0) {
+      if (selectedIndex !== 0) setSelectedIndex(0);
+    } else if (selectedIndex >= actions.length) {
+      setSelectedIndex(actions.length - 1);
+    }
+  }, [actions.length, selectedIndex]);
+
+  useEffect(() => {
+    if (!open) return;
+    itemRefs.current[selectedIndex]?.scrollIntoView({ block: "nearest" });
+  }, [open, selectedIndex]);
+
   if (!open) return null;
 
   const grouped = actions.reduce<Record<string, CommandPaletteAction[]>>((acc, item) => {
@@ -408,6 +430,7 @@ export function CommandPalette({
                   return (
                     <button
                       key={item.id}
+                      ref={(el) => { itemRefs.current[idx] = el; }}
                       type="button"
                       className={`cmdk-item ${isSelected ? "selected" : ""}`}
                       onMouseEnter={() => setSelectedIndex(idx)}

@@ -16,7 +16,14 @@ import { execFile } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isPathInsideRoot } from "./path-guard.js";
 import { describeAppAutomationLine } from "./desktop-app-automation.js";
+import {
+  getAppExternalMcpSpec,
+  resolveExternalMcpStatus,
+  type DesktopAppExternalMcpStatus,
+  type McpServerLike,
+} from "./app-mcp-presets.js";
 
 export type DesktopPlatform = "win32" | "darwin" | "linux";
 
@@ -91,6 +98,13 @@ export const APP_MCP_PLUGINS: Record<string, AppMcpPluginInfo> = {
     tools: ["open_document", "get_view", "search", "delete_document"],
     defaultModes: [...APP_PLUGIN_MODES],
   },
+  design: {
+    id: "design",
+    title: "Design Studio",
+    description: "Built-in Figma-style vector & UI design studio — create multi-screen designs, frames, shapes, typography, icons, and design tokens, edit interactively, and export crisp SVG/PNG.",
+    tools: ["create_document", "open_document", "get_document", "set_tokens", "upsert_page", "add_frame", "batch_nodes", "update_node", "delete_node", "export_svg", "delete_document"],
+    defaultModes: [...APP_PLUGIN_MODES],
+  },
 };
 
 export function getAppMcpPlugin(appId: string): AppMcpPluginInfo | undefined {
@@ -136,6 +150,8 @@ export type DesktopAppDefinition = {
   launchUrl?: string;
   /** Built-in connector that works without an external app being installed. */
   builtin?: boolean;
+  /** Connected by default until the user explicitly toggles it off. */
+  defaultConnected?: boolean;
   /** Open files with the OS default handler when no app path is detected. */
   openWithSystemDefault?: boolean;
   /** Launch CLI tools (AI agents) in a new terminal at the project folder. */
@@ -160,6 +176,7 @@ export type DesktopAppStatus = {
   opensFiles: boolean;
   vaults?: string[];
   mcpServer?: AppMcpPluginInfo;
+  externalMcp?: DesktopAppExternalMcpStatus;
   modes?: AppPluginMode[];
 };
 
@@ -250,10 +267,11 @@ export const DESKTOP_APPS: DesktopAppDefinition[] = [
     id: "notion",
     name: "Notion",
     vendor: "Notion Labs",
-    description: "Launch your Notion desktop workspace alongside Nexus.",
+    description: "Connect Notion via its official MCP server to search, read, create, and update pages and databases.",
     category: "Notes & Knowledge",
     extensions: [],
     downloadUrl: "https://www.notion.com/desktop",
+    launchUrl: "https://www.notion.so/",
     opensFiles: false,
     wingetId: "Notion.Notion",
     brewCask: "notion",
@@ -293,7 +311,7 @@ export const DESKTOP_APPS: DesktopAppDefinition[] = [
     id: "zotero",
     name: "Zotero",
     vendor: "Zotero",
-    description: "Open reference libraries and citation files in Zotero.",
+    description: "Connect Zotero via its MCP server to search reference libraries, papers, annotations, and citations.",
     category: "Notes & Knowledge",
     extensions: [".ris", ".bib"],
     downloadUrl: "https://www.zotero.org/download/",
@@ -518,31 +536,27 @@ export const DESKTOP_APPS: DesktopAppDefinition[] = [
     appPaths: ["inkscape.exe"],
   },
   {
-    id: "figma",
-    name: "Figma",
-    vendor: "Figma",
-    description: "Open Figma in your browser for UI design, prototyping, and design-system work.",
+    id: "design",
+    name: "Design Studio",
+    vendor: "Nexus Built-In",
+    description: "Built-in Figma-style vector & UI design studio. Create multi-screen mockups, wireframes, frames, typography, shapes, gradients, shadows, and design tokens directly in Nexus — no external app, key, or rate limit.",
     category: "Design & Engineering",
-    extensions: [],
-    downloadUrl: "https://www.figma.com/downloads/",
-    launchUrl: "https://www.figma.com/files/",
-    opensFiles: false,
-    webApp: true,
-    paths: {
-      win32: ["%LOCALAPPDATA%/Figma/Figma.exe", "%LOCALAPPDATA%/Programs/Figma/Figma.exe"],
-      darwin: ["/Applications/Figma.app", "~/Applications/Figma.app"],
-      linux: ["/usr/bin/figma", "/snap/bin/figma"],
-    },
-    appPaths: ["Figma.exe"],
+    extensions: [".nxdesign.json", ".ndesign"],
+    downloadUrl: "",
+    opensFiles: true,
+    builtin: true,
+    defaultConnected: true,
+    paths: {},
   },
   {
     id: "slack",
     name: "Slack",
     vendor: "Salesforce",
-    description: "Launch Slack to coordinate with your team alongside Nexus.",
+    description: "Connect Slack via its MCP server to read channels, search messages, and post updates.",
     category: "Communication",
     extensions: [],
     downloadUrl: "https://slack.com/downloads/",
+    launchUrl: "https://app.slack.com/client",
     opensFiles: false,
     wingetId: "SlackTechnologies.Slack",
     brewCask: "slack",
@@ -558,10 +572,11 @@ export const DESKTOP_APPS: DesktopAppDefinition[] = [
     id: "discord",
     name: "Discord",
     vendor: "Discord",
-    description: "Launch Discord alongside Nexus.",
+    description: "Connect Discord via its MCP server to read channels, manage servers, and send messages.",
     category: "Communication",
     extensions: [],
     downloadUrl: "https://discord.com/download",
+    launchUrl: "https://discord.com/app",
     opensFiles: false,
     wingetId: "Discord.Discord",
     brewCask: "discord",
@@ -576,10 +591,11 @@ export const DESKTOP_APPS: DesktopAppDefinition[] = [
     id: "github-desktop",
     name: "GitHub Desktop",
     vendor: "GitHub",
-    description: "Open repositories and review changes in GitHub Desktop.",
+    description: "Connect GitHub via its official MCP server to inspect repos, issues, PRs, and workflows — or open repos in GitHub Desktop.",
     category: "Developer",
     extensions: [],
     downloadUrl: "https://desktop.github.com/download/",
+    launchUrl: "https://github.com/",
     opensFiles: true,
     wingetId: "GitHub.GitHubDesktop",
     brewCask: "github",
@@ -597,7 +613,7 @@ export const DESKTOP_APPS: DesktopAppDefinition[] = [
     id: "docker",
     name: "Docker Desktop",
     vendor: "Docker",
-    description: "Launch Docker Desktop to manage containers, images, and local services.",
+    description: "Connect Docker Desktop via its MCP Toolkit gateway to inspect and manage containers, images, and local services.",
     category: "Developer",
     extensions: [],
     downloadUrl: "https://www.docker.com/products/docker-desktop/",
@@ -616,10 +632,11 @@ export const DESKTOP_APPS: DesktopAppDefinition[] = [
     id: "postman",
     name: "Postman",
     vendor: "Postman",
-    description: "Open API collections and environments in Postman.",
+    description: "Connect Postman via its official MCP server to inspect workspaces, collections, and API environments.",
     category: "Developer",
     extensions: [".postman_collection.json"],
     downloadUrl: "https://www.postman.com/downloads/",
+    launchUrl: "https://web.postman.co/",
     opensFiles: true,
     wingetId: "Postman.Postman",
     brewCask: "postman",
@@ -858,7 +875,11 @@ const APP_ALIASES: Record<string, string> = {
   blender: "blender",
   gimp: "gimp",
   inkscape: "inkscape",
-  figma: "figma",
+  design: "design",
+  "design-studio": "design",
+  "design studio": "design",
+  "ui-design": "design",
+  "canvas-design": "design",
   slack: "slack",
   discord: "discord",
   "github desktop": "github-desktop",
@@ -1106,9 +1127,9 @@ export function appInstallCommand(def: DesktopAppDefinition, platform: string = 
   return undefined;
 }
 
-/** True when the connector works without a detected local installation (web apps / built-ins). */
+/** True when the connector works without a detected local installation (web apps / built-ins / remote MCP apps). */
 export function isDesktopAppAlwaysAvailable(def: DesktopAppDefinition): boolean {
-  return Boolean(def.webApp || def.builtin);
+  return Boolean(def.webApp || def.builtin || getAppExternalMcpSpec(def.id)?.availableWithoutDesktopApp);
 }
 
 /** Path to Obsidian's own app config file that lists registered vaults. */
@@ -1154,6 +1175,8 @@ export type ListDesktopAppsOptions = {
   connected?: ConnectedDesktopApps;
   /** User-configured mode overrides per app id (from the store). */
   appPluginModes?: Record<string, string[]>;
+  /** Configured MCP servers used to resolve external MCP plugin status. */
+  mcpServers?: McpServerLike[];
   platform?: string;
   env?: NodeJS.ProcessEnv;
   exists?: (candidate: string) => boolean;
@@ -1165,6 +1188,7 @@ export async function listDesktopAppsStatus(options: ListDesktopAppsOptions = {}
   const platform = getPlatform(options.platform);
   const env = options.env || process.env;
   const connected = options.connected || {};
+  const mcpServers = options.mcpServers || [];
   const vaults = await detectObsidianVaults(platform, env);
   return Promise.all(
     DESKTOP_APPS.map(async (def): Promise<DesktopAppStatus> => {
@@ -1178,6 +1202,7 @@ export async function listDesktopAppsStatus(options: ListDesktopAppsOptions = {}
       const installed = Boolean(installedPath) || isDesktopAppAlwaysAvailable(def);
       const conn = connected[def.id];
       const installCommand = appInstallCommand(def, platform);
+      const externalMcp = resolveExternalMcpStatus(def.id, mcpServers);
       return {
         id: def.id,
         name: def.name,
@@ -1187,7 +1212,7 @@ export async function listDesktopAppsStatus(options: ListDesktopAppsOptions = {}
         extensions: [...def.extensions],
         installed,
         ...(installedPath ? { installedPath } : {}),
-        connected: Boolean(conn?.connected) && installed,
+        connected: (conn ? Boolean(conn.connected) : Boolean(def.defaultConnected)) && installed,
         ...(conn?.connectedAt ? { connectedAt: conn.connectedAt } : {}),
         downloadUrl: def.downloadUrl,
         ...(installCommand ? { installCommand } : {}),
@@ -1199,6 +1224,7 @@ export async function listDesktopAppsStatus(options: ListDesktopAppsOptions = {}
               modes: normalizeAppModes(options.appPluginModes?.[def.id], APP_MCP_PLUGINS[def.id].defaultModes),
             }
           : {}),
+        ...(externalMcp ? { externalMcp } : {}),
       };
     })
   );
@@ -1397,7 +1423,7 @@ export async function searchObsidianNotes(
 function resolveNotePathInVault(vaultRoot: string, notePath: string): string | null {
   const root = path.resolve(vaultRoot);
   const candidate = path.isAbsolute(notePath) ? path.resolve(notePath) : path.resolve(root, notePath);
-  if (candidate !== root && !candidate.startsWith(root + path.sep)) return null;
+  if (!isPathInsideRoot(candidate, root)) return null;
   if (!path.extname(candidate)) return `${candidate}.md`;
   return candidate;
 }
@@ -1406,7 +1432,7 @@ function vaultForPath(vaults: string[], notePath: string): string | null {
   const candidate = path.resolve(notePath);
   for (const vault of vaults) {
     const root = path.resolve(vault);
-    if (candidate === root || candidate.startsWith(root + path.sep)) return vault;
+    if (isPathInsideRoot(candidate, root)) return vault;
   }
   return null;
 }
@@ -1510,13 +1536,20 @@ export async function deleteObsidianNote(
 }
 
 /** Compact connected-app summary for the agent system prompt. */
-export function buildConnectedAppsPrompt(statuses: DesktopAppStatus[]): string {
+export function buildConnectedAppsPrompt(
+  statuses: DesktopAppStatus[],
+  runtime?: {
+    activeMcpServers?: string[];
+    activeMcpToolsByServer?: Record<string, string[]>;
+    mcpWarnings?: string[];
+  }
+): string {
   const connected = statuses.filter((status) => status.connected);
   if (!connected.length) return "";
   const lines: string[] = [];
   for (const app of connected) {
     const parts: string[] = [];
-    const automation = describeAppAutomationLine(app.id);
+    const automation = describeAppAutomationLine(app.id, app.externalMcp);
     if (automation) parts.push(automation);
     if (app.opensFiles && app.extensions.length) parts.push(`handles ${app.extensions.join(", ")}`);
     if (app.vaults?.length) parts.push(`vaults: ${app.vaults.join("; ")}`);
@@ -1525,14 +1558,40 @@ export function buildConnectedAppsPrompt(statuses: DesktopAppStatus[]): string {
       parts.push(`MCP tools: ${server.tools.map((toolName) => `mcp__${server.id}__${toolName}`).join(", ")}`);
       if (app.modes?.length) parts.push(`modes: ${app.modes.join(", ")}`);
     }
+    if (app.externalMcp) {
+      const extName = app.externalMcp.serverName;
+      const liveTools =
+        runtime?.activeMcpToolsByServer?.[extName] ||
+        runtime?.activeMcpToolsByServer?.[extName.toLowerCase()];
+      if (liveTools?.length) {
+        const shown = liveTools.slice(0, 12).join(", ");
+        const extra = liveTools.length > 12 ? ` (+${liveTools.length - 12} more)` : "";
+        parts.push(`live MCP tools (${app.externalMcp.presetLabel}): ${shown}${extra}`);
+      } else if (app.externalMcp.enabled && app.externalMcp.configured) {
+        const warning = (runtime?.mcpWarnings || []).find((entry) =>
+          entry.toLowerCase().startsWith(`${extName.toLowerCase()}:`) ||
+          entry.toLowerCase().includes(app.externalMcp!.serverId.toLowerCase())
+        );
+        if (warning) {
+          parts.push(
+            `MCP server (${app.externalMcp.presetLabel}: ${app.externalMcp.target}) is unreachable (${warning}) — tell the user clearly and do NOT fall back to browser login (${app.externalMcp.setupHint})`
+          );
+        } else {
+          parts.push(
+            `MCP server (${app.externalMcp.presetLabel}: ${app.externalMcp.target}) has no live tools in this run — do NOT log into ${app.name} in the browser; ask the user to verify/test it in Marketplace → Apps → Configure MCP (${app.externalMcp.setupHint})`
+          );
+        }
+      }
+    }
     lines.push(`- ${app.name} (id: ${app.id})${parts.length ? ` — ${parts.join(" · ")}` : ""}`);
   }
   return [
     "## Connected Desktop Apps — YOUR tools (use them directly)",
     "The user connected these apps in Marketplace → Apps so YOU can use them to complete tasks. Never tell the user to click Open or operate an app manually — use the app's tools yourself:",
-    "• Document apps are MCP servers: Presentations (`mcp__presentations__*`) for PowerPoint, Documents (`mcp__documents__*`) for Word, Spreadsheets (`mcp__spreadsheets__*`) for Excel, Notes (`mcp__notes__*`) for Obsidian, PDF (`mcp__pdf__*`) for PDFs. Call `<server>__open_document` yourself with a file path (create the file first with `create_deliverable` or file tools when needed), then use `get_view` / `update_text` / `append_text` / `update_cell` / `delete_slide` / `delete_row` / `delete_document` — the agent opens files itself, no manual sidebar step is required.",
-    "• CLI-automatable apps and coding-agent CLIs run headlessly with `automate_app`: `{app:'claude'|'codex'|'gemini'|'opencode'|'aider'|'copilot'|'pi', action:'prompt', prompt:'…'}` runs the CLI on a task and returns its output; LibreOffice `{action:'convert', path, format}`; Inkscape `{action:'export'|'actions', …}`; Blender/FreeCAD `{action:'script', script, args?}`; VS Code `{action:'open'|'diff', …}`.",
-    "• Web apps (Figma, LinkedIn) open inside Nexus's built-in Browser with `automate_app({app, action:'browse'})` — then use `browser_inspect` / `browser_act` to work with the page.",
+    "• Built-in apps are MCP servers: Design Studio (`mcp__design__*`) is our built-in Figma-style UI/vector design tool — use `mcp__design__create_document` then `mcp__design__add_frame` (passing nested `children` trees to build complete screens in 1 call each!) / `mcp__design__batch_nodes` / `mcp__design__export_svg` whenever the user asks to design UI screens, wireframes, mockups, or prototypes. Document apps: Presentations (`mcp__presentations__*`) for PowerPoint, Documents (`mcp__documents__*`) for Word, Spreadsheets (`mcp__spreadsheets__*`) for Excel, Notes (`mcp__notes__*`) for Obsidian, PDF (`mcp__pdf__*`) for PDFs. Call `<server>__open_document` yourself with a file path (create the file first with `create_deliverable` or file tools when needed), then use `get_view` / `update_text` / `append_text` / `update_cell` / `delete_slide` / `delete_row` / `delete_document` — the agent opens files itself, no manual sidebar step is required.",
+    "• External MCP apps (Notion, GitHub, Slack, Discord, Postman, Docker, Zotero, Blender): call their real `mcp__<server>__*` tools directly — NEVER try to click around in the built-in Browser for MCP-backed apps. If an MCP server says it needs setup or is unreachable, tell the user clearly to configure or start it in Marketplace → Apps → Configure MCP.",
+    "• CLI-automatable apps and coding-agent CLIs run headlessly with `automate_app`: `{app:'claude'|'codex'|'gemini'|'opencode'|'aider'|'copilot'|'pi', action:'prompt', prompt:'…'}` runs the CLI on a task and returns its output; LibreOffice `{action:'convert', path, format}`; Inkscape `{action:'export'|'actions', …}`; Blender/FreeCAD `{action:'script', script, args?}`; GIMP `{action:'batch', script}`; VS Code `{action:'open'|'diff', …}`.",
+    "• Browser-only web apps (LinkedIn) open inside Nexus's built-in Browser with `automate_app({app, action:'browse'})` — then use `browser_inspect` / `browser_act` to work with the page.",
     "• `open_in_app` is only a hand-off for the user to view a file — do not use it instead of doing the task yourself.",
     ...lines,
   ].join("\n");

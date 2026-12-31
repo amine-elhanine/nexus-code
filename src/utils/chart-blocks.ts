@@ -138,8 +138,11 @@ function parseCategoryChart(source: string, dataPattern: RegExp, kind: "bar" | "
     }
   }
   if (!spec.entries.length) return null;
-  const allValues = spec.entries.flatMap((e) => (widest > 1 ? e.values : [e.value]));
-  spec.yMax = explicitMax ?? niceMax(Math.max(...allValues, spec.yMin, 0));
+  const peak =
+    spec.stacked && widest > 1
+      ? Math.max(...spec.entries.map((e) => e.values.reduce((a, b) => a + Math.max(0, b), 0)), spec.yMin, 0)
+      : Math.max(...spec.entries.flatMap((e) => (widest > 1 ? e.values : [e.value])), spec.yMin, 0);
+  spec.yMax = explicitMax ?? niceMax(peak);
   if (spec.yMax <= spec.yMin) return null;
   return spec;
 }

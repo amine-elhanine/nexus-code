@@ -7,6 +7,7 @@
 // mark the run unattended — approvals route back to the chat as inline
 // buttons instead.
 
+import { promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
 import {
   getAppSettings,
@@ -40,11 +41,32 @@ import { findRunProject, selectRunProvider } from "../run-target.js";
 import { ensureHomeDir } from "../home-service.js";
 import { applyMemoryCandidates as mergeMemoryCandidates, MAX_HOME_MEMORY_ITEMS, type MemoryCandidate } from "../home-memory-service.js";
 import { createStoreSessionSearch } from "../session-search-store.js";
+import { requestUserQuestion } from "../question-service.js";
+import { safePath } from "../path-guard.js";
+import { guessChannelAttachmentMime } from "../agent/gateway-tools.js";
+import type { AttachmentDoc } from "../ipc/run-lane.js";
 import type { ChannelAgentMode, ChannelMode } from "../channel-types.js";
+
+export type IncomingGatewayAttachment = {
+  kind: "image" | "audio" | "voice" | "file";
+  filename?: string;
+  mimeType?: string;
+  dataBase64?: string;
+  size?: number;
+  skippedReason?: string;
+};
+
+export type OutgoingGatewayArtifact = {
+  path: string;
+  filename: string;
+  mimeType: string;
+  kind: "photo" | "document" | "voice" | "audio";
+};
 
 export type GatewayRunInput = {
   channelId: string;
   channelName: string;
+  channelKind?: string;
   chatId: string;
   /** Assistant area: "home" (general) or "code" (project workspace). */
   agentMode?: ChannelAgentMode;
@@ -55,6 +77,8 @@ export type GatewayRunInput = {
   providerId?: string;
   model?: string;
   text: string;
+  images?: string[];
+  attachments?: IncomingGatewayAttachment[];
   onEvent?: (event: AgentEvent) => void;
 };
 
@@ -64,6 +88,7 @@ export type GatewayRunResult = {
   response: string;
   verification: string;
   createdSession: boolean;
+  artifacts?: OutgoingGatewayArtifact[];
 };
 
 export type GatewayRunner = (
@@ -133,6 +158,163 @@ function isCancellation(error: unknown, signal: AbortSignal): boolean {
   if (signal.aborted) return true;
   const name = (error as { name?: string } | null)?.name;
   return name === "RunCancelledError" || name === "AbortError" || name === "RunQueueCancelledError";
+}
+
+const GATEWAY_DOC_CHAR_CAP = 20_000;
+const GATEWAY_MAX_ARTIFACT_BYTES = 20 * 1024 * 1024;
+const GATEWAY_MAX_ARTIFACTS = 10;
+
+async function processGatewayAttachments(
+  incoming: IncomingGatewayAttachment[] | undefined,
+  images: string[] | undefined,
+): Promise<{
+  imageDataUrls: string[];
+  attachmentDocs: AttachmentDoc[];
+  importableAttachments: string[];
+}> {
+  const imageDataUrls = [...(images || [])];
+  const attachmentDocs: AttachmentDoc[] = [];
+  const importableAttachments: string[] = [];
+
+  if (incoming?.length) {
+    let parseToMarkdownFn: ((buf: Buffer, name: string) => Promise<{ markdown: string; truncated?: boolean }>) | null = null;
+    for (const att of incoming) {
+      if (!att?.dataBase64) continue;
+      const mime = att.mimeType || (att.kind === "image" ? "image/jpeg" : "application/octet-stream");
+      const name = att.filename || (att.kind === "image" ? "image.jpg" : "attachment");
+      const dataUrl = `data:${mime};base64,${att.dataBase64}#${encodeURIComponent(name)}`;
+      importableAttachments.push(dataUrl);
+
+      if (att.kind === "image" || mime.toLowerCase().startsWith("image/")) {
+        const plainUrl = `data:${mime};base64,${att.dataBase64}`;
+        if (!imageDataUrls.includes(plainUrl)) imageDataUrls.push(plainUrl);
+        continue;
+      }
+
+      if (att.kind === "audio" || att.kind === "voice") continue;
+
+      try {
+        const buffer = Buffer.from(att.dataBase64, "base64");
+        if (
+          /^(text\/|application\/json|application\/xml)/.test(mime.toLowerCase()) ||
+          /\.(txt|tex|md|markdown|csv|tsv|json|yaml|yml|xml|html|htm|log|toml|js|ts|tsx|jsx|py|sh|css|sql)$/i.test(name)
+        ) {
+          const text = buffer.toString("utf8").replace(/^\uFEFF/, "").replace(/\u0000/g, "");
+          if (!text.trim()) continue;
+          const truncated = text.length > GATEWAY_DOC_CHAR_CAP;
+          attachmentDocs.push({
+            name,
+            mimeType: mime,
+            text: truncated ? text.slice(0, GATEWAY_DOC_CHAR_CAP) : text,
+            truncated,
+          });
+          continue;
+        }
+        if (!parseToMarkdownFn) {
+          const mod = await import("../notebook-parse.js");
+          parseToMarkdownFn = mod.parseToMarkdown;
+        }
+        const parsed = await parseToMarkdownFn(buffer, name);
+        if (parsed.markdown.trim()) {
+          const truncated = parsed.markdown.length > GATEWAY_DOC_CHAR_CAP || Boolean(parsed.truncated);
+          attachmentDocs.push({
+            name,
+            mimeType: mime,
+            text: parsed.markdown.slice(0, GATEWAY_DOC_CHAR_CAP),
+            truncated,
+          });
+        }
+      } catch {
+        attachmentDocs.push({
+          name,
+          mimeType: mime,
+          text: `[Binary file ${name} (${mime}, ${att.size ?? 0} bytes) attached — import it via import_attachment if needed.]`,
+          truncated: false,
+        });
+      }
+    }
+  }
+
+  if (importableAttachments.length === 0 && imageDataUrls.length > 0) {
+    importableAttachments.push(...imageDataUrls);
+  }
+  return { imageDataUrls, attachmentDocs, importableAttachments };
+}
+
+function isInternalPlanArtifact(filePath: string): boolean {
+  const norm = filePath.replace(/\\/g, "/").toLowerCase();
+  return norm.includes("/.nexus/artifacts/") && norm.endsWith(".md");
+}
+
+function extractLocalMarkdownPaths(responseText: string): string[] {
+  const found: string[] = [];
+  const re = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(responseText)) !== null) {
+    let raw = String(match[1] || "").trim().replace(/^<|>$/g, "");
+    if (!raw || raw.startsWith("#")) continue;
+    if (/^(?:https?:|mailto:|data:|tel:|ftp:)/i.test(raw)) continue;
+    if (/^file:\/\//i.test(raw)) {
+      try {
+        raw = new URL(raw).pathname;
+        if (/^\/[a-zA-Z]:/.test(raw)) raw = raw.slice(1);
+      } catch {
+        continue;
+      }
+    }
+    try {
+      raw = decodeURIComponent(raw);
+    } catch { /* keep raw */ }
+    if (raw) found.push(raw);
+  }
+  return found;
+}
+
+function canonicalFileKey(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  try {
+    return realpathSync.native(resolved).toLowerCase();
+  } catch {
+    return resolved.toLowerCase();
+  }
+}
+
+async function collectOutgoingArtifacts(
+  workspaceRoot: string,
+  capturedPaths: string[],
+  responseText: string,
+  alreadySentLower: Set<string>,
+): Promise<OutgoingGatewayArtifact[]> {
+  const candidates: string[] = [...capturedPaths, ...extractLocalMarkdownPaths(responseText)];
+  const seen = new Set<string>();
+  for (const p of alreadySentLower) {
+    seen.add(canonicalFileKey(p));
+    seen.add(path.resolve(p).toLowerCase());
+  }
+  const out: OutgoingGatewayArtifact[] = [];
+
+  for (const candidate of candidates) {
+    if (out.length >= GATEWAY_MAX_ARTIFACTS) break;
+    if (!candidate) continue;
+    let abs: string;
+    try {
+      abs = path.isAbsolute(candidate)
+        ? await safePath(workspaceRoot, path.relative(workspaceRoot, path.resolve(candidate)))
+        : await safePath(workspaceRoot, candidate);
+    } catch {
+      continue;
+    }
+    const key = canonicalFileKey(abs);
+    if (seen.has(key) || seen.has(path.resolve(abs).toLowerCase()) || isInternalPlanArtifact(abs)) continue;
+    try {
+      const stat = await fs.stat(abs);
+      if (!stat.isFile() || stat.size === 0 || stat.size > GATEWAY_MAX_ARTIFACT_BYTES) continue;
+      const { mimeType, kind } = guessChannelAttachmentMime(abs);
+      seen.add(key);
+      out.push({ path: abs, filename: path.basename(abs), mimeType, kind });
+    } catch { /* file missing or unreadable */ }
+  }
+  return out;
 }
 
 function createTranscriptCollector() {
@@ -230,11 +412,14 @@ export function createGatewayRunner(overrides: Partial<GatewayRunnerDeps> = {}):
     context: { signal: AbortSignal; onSessionCreated?: (sessionId: string) => void },
     provider: ProviderConfig,
     model: string,
+    effort: string | undefined,
+    preloadedSession: { id: string; messages: Array<Record<string, unknown>>; memory?: string; model?: { providerId: string; model: string; effort?: string } } | null,
+    appSettings: Record<string, unknown>,
   ): Promise<GatewayRunResult> {
     const homeRoot = await deps.ensureHomeDir();
-    let session: { id: string; messages: Array<Record<string, unknown>>; memory?: string } | null = null;
+    let session = preloadedSession;
     let createdSession = false;
-    if (input.sessionId) {
+    if (!session && input.sessionId) {
       const existing = await deps.getHomeSession(input.sessionId).catch(() => null);
       if (existing) session = existing as unknown as typeof session;
     }
@@ -249,10 +434,14 @@ export function createGatewayRunner(overrides: Partial<GatewayRunnerDeps> = {}):
     const priorMessages = [...((session!.messages || []) as unknown as Array<{ role: string; text: string }>)];
     const history = buildHistory(priorMessages);
 
-    const appSettings = await deps.getAppSettings().catch(() => ({}) as Record<string, unknown>);
     const editPolicy: "auto" | "ask" = (appSettings as { editPolicy?: "auto" | "ask" }).editPolicy === "ask" ? "ask" : "auto";
-    const layoutVisuals = ((appSettings as { homeLayoutVisuals?: "auto" | "rich" | "simple" }).homeLayoutVisuals) || "auto";
     const homeMemory = await deps.getHomeMemory().catch(() => "");
+    const { imageDataUrls, attachmentDocs, importableAttachments } = await processGatewayAttachments(
+      input.attachments,
+      input.images,
+    );
+    const capturedArtifactPaths: string[] = [];
+    const sentFilePaths = new Set<string>();
 
     deps.beginCommandRun(sessionId);
     const collector = createTranscriptCollector();
@@ -274,7 +463,7 @@ export function createGatewayRunner(overrides: Partial<GatewayRunnerDeps> = {}):
         sessions: [],
       };
       const { backend } = await deps.getAgentBackend(homeRecord, { runId: sessionId, readOnly: false, editPolicy });
-      const runSettings: AgentSettings = { provider, model };
+      const runSettings: AgentSettings = { provider, model, ...(effort ? { effort } : {}) };
       result = await deps.runProjectAgent({
         projectRoot: homeRoot,
         telemetryRoot: homeRoot,
@@ -282,6 +471,9 @@ export function createGatewayRunner(overrides: Partial<GatewayRunnerDeps> = {}):
         skillsMode: "home",
         sessionId,
         request: input.text,
+        ...(imageDataUrls.length ? { images: imageDataUrls, attachments: imageDataUrls } : {}),
+        ...(attachmentDocs.length ? { attachmentDocs } : {}),
+        ...(importableAttachments.length ? { importableAttachments } : {}),
         searchSessionHistory: createStoreSessionSearch(homeRoot),
         settings: runSettings,
         memory: { projectMemory: homeMemory, sessionMemory: session!.memory || "" },
@@ -289,11 +481,20 @@ export function createGatewayRunner(overrides: Partial<GatewayRunnerDeps> = {}):
         mode: "auto",
         agentBackend: backend,
         editPolicy,
-        layoutVisuals,
+        layoutVisuals: "simple",
+        gatewayContext: {
+          channelId: input.channelId,
+          chatId: input.chatId,
+          kind: input.channelKind || "telegram",
+          onFileSent: (absPath) => { sentFilePaths.add(path.resolve(absPath).toLowerCase()); },
+        },
         onHomeMemoryUpdate: (mutate) => deps.mutateHomeMemory((current) => mutate(current)),
-        onUserQuestion: async () => null,
+        onUserQuestion: (questions) => requestUserQuestion(sessionId, questions, 120_000),
         onMemoryCandidates: (candidates) => applyMemoryCandidates(candidates),
         onEvent: (event) => {
+          if (event.type === "artifact" && event.artifact?.path) {
+            capturedArtifactPaths.push(String(event.artifact.path));
+          }
           collector.handleEvent(event);
           try {
             input.onEvent?.(event);
@@ -335,15 +536,25 @@ export function createGatewayRunner(overrides: Partial<GatewayRunnerDeps> = {}):
       },
     ];
     await deps.appendHomeSessionMessages(sessionId, rows as never).catch(() => undefined);
-    if (result?.memoryEntry) {
-      await deps.updateHomeSession(sessionId, { memory: result.memoryEntry }).catch(() => undefined);
+    const nextModel = { providerId: provider.id, model, ...(effort ? { effort } : {}) };
+    const modelChanged =
+      session?.model?.providerId !== nextModel.providerId
+      || session?.model?.model !== nextModel.model
+      || (session?.model?.effort || undefined) !== (nextModel.effort || undefined);
+    if (result?.memoryEntry || modelChanged) {
+      await deps.updateHomeSession(sessionId, {
+        ...(result?.memoryEntry ? { memory: result.memoryEntry } : {}),
+        ...(modelChanged ? { model: nextModel } : {}),
+      }).catch(() => undefined);
     }
+    const artifacts = await collectOutgoingArtifacts(homeRoot, capturedArtifactPaths, responseText, sentFilePaths);
     return {
       projectId: "home",
       sessionId,
       response: responseText,
       verification: String(result?.verification || "none"),
       createdSession,
+      ...(artifacts.length ? { artifacts } : {}),
     };
   }
 
@@ -352,26 +563,51 @@ export function createGatewayRunner(overrides: Partial<GatewayRunnerDeps> = {}):
     context: { signal: AbortSignal; onSessionCreated?: (sessionId: string) => void },
   ): Promise<GatewayRunResult> {
     const agentMode = resolveAgentMode(input);
-    const { provider, model } = selectRunProvider(await deps.listProviders(), {
-      providerId: input.providerId,
-      model: input.model,
-      label: `Channel "${input.channelName}"`,
-    });
+    const appSettings = await deps.getAppSettings().catch(() => ({}) as Record<string, unknown>);
+    const cfg = appSettings as { defaultProviderId?: string; defaultModel?: string; defaultEffort?: string; editPolicy?: "auto" | "ask" };
+
     if (agentMode === "home") {
-      return await runHomeTurn(input, context, provider, model);
+      type GatewaySession = { id: string; messages: Array<Record<string, unknown>>; memory?: string; model?: { providerId: string; model: string; effort?: string } };
+      let preloadedHome: GatewaySession | null = null;
+      if (input.sessionId) {
+        const existing = await deps.getHomeSession(input.sessionId).catch(() => null);
+        if (existing) preloadedHome = existing as unknown as GatewaySession;
+      }
+      const { provider, model, effort } = selectRunProvider(await deps.listProviders(), {
+        providerId: input.providerId,
+        model: input.model,
+        defaultProviderId: cfg.defaultProviderId,
+        defaultModel: cfg.defaultModel,
+        defaultEffort: cfg.defaultEffort,
+        sessionModel: preloadedHome?.model,
+        label: `Channel "${input.channelName}"`,
+      });
+      return await runHomeTurn(input, context, provider, model, effort, preloadedHome, appSettings);
     }
 
     const project = await resolveProject(input, deps);
 
-    let session: { id: string; messages: Array<Record<string, unknown>>; memory?: string } | null = null;
+    type GatewaySession = { id: string; messages: Array<Record<string, unknown>>; memory?: string; model?: { providerId: string; model: string; effort?: string } };
+    let session: GatewaySession | null = null;
     let createdSession = false;
     if (input.sessionId) {
       const existing = await deps.getSession(project.id, input.sessionId).catch(() => null);
-      if (existing) session = existing as unknown as typeof session;
+      if (existing) session = existing as unknown as GatewaySession;
     }
+
+    const { provider, model, effort } = selectRunProvider(await deps.listProviders(), {
+      providerId: input.providerId,
+      model: input.model,
+      defaultProviderId: cfg.defaultProviderId,
+      defaultModel: cfg.defaultModel,
+      defaultEffort: cfg.defaultEffort,
+      sessionModel: session?.model,
+      label: `Channel "${input.channelName}"`,
+    });
+
     if (!session) {
       const created = await deps.createSession(project.id, sessionTitle(input), "gateway");
-      session = created as unknown as typeof session;
+      session = created as unknown as GatewaySession;
       createdSession = true;
     }
     const sessionId = session!.id;
@@ -380,10 +616,15 @@ export function createGatewayRunner(overrides: Partial<GatewayRunnerDeps> = {}):
     const priorMessages = [...((session!.messages || []) as unknown as Array<{ role: string; text: string }>)];
     const history = buildHistory(priorMessages);
 
-    const appSettings = await deps.getAppSettings().catch(() => ({}) as Record<string, unknown>);
-    const configuredEditPolicy = (appSettings as { editPolicy?: "auto" | "ask" }).editPolicy === "ask" ? "ask" : "auto";
+    const configuredEditPolicy = cfg.editPolicy === "ask" ? "ask" : "auto";
     const editPolicy: "auto" | "ask" =
       input.mode === "full" ? "auto" : input.mode === "ask" || configuredEditPolicy === "ask" ? "ask" : "auto";
+    const { imageDataUrls, attachmentDocs, importableAttachments } = await processGatewayAttachments(
+      input.attachments,
+      input.images,
+    );
+    const capturedArtifactPaths: string[] = [];
+    const sentFilePaths = new Set<string>();
 
     deps.beginCommandRun(sessionId);
     const collector = createTranscriptCollector();
@@ -411,12 +652,15 @@ export function createGatewayRunner(overrides: Partial<GatewayRunnerDeps> = {}):
         { ...project, root: project.root },
         { runId: sessionId, readOnly: input.mode === "plan", fullAccess: input.mode === "full", editPolicy },
       );
-      const settings: AgentSettings = { provider, model };
+      const settings: AgentSettings = { provider, model, ...(effort ? { effort } : {}) };
       result = await deps.runProjectAgent({
         projectRoot: project.root,
         telemetryRoot: project.root,
         sessionId,
         request: input.text,
+        ...(imageDataUrls.length ? { images: imageDataUrls, attachments: imageDataUrls } : {}),
+        ...(attachmentDocs.length ? { attachmentDocs } : {}),
+        ...(importableAttachments.length ? { importableAttachments } : {}),
         searchSessionHistory: createStoreSessionSearch(project.root),
         settings,
         memory: {
@@ -430,11 +674,18 @@ export function createGatewayRunner(overrides: Partial<GatewayRunnerDeps> = {}):
         editPolicy,
         taskKind: "code",
         skillsMode: "code",
+        gatewayContext: {
+          channelId: input.channelId,
+          chatId: input.chatId,
+          kind: input.channelKind || "telegram",
+          onFileSent: (absPath) => { sentFilePaths.add(path.resolve(absPath).toLowerCase()); },
+        },
         onProjectMemoryUpdate: (mutate) => deps.updateProjectFacts(project.id, mutate),
-        // No interactive question UI on chat platforms yet: let the model
-        // best-guess and explain rather than block the conversation.
-        onUserQuestion: async () => null,
+        onUserQuestion: (questions) => requestUserQuestion(sessionId, questions, 120_000),
         onEvent: (event) => {
+          if (event.type === "artifact" && event.artifact?.path) {
+            capturedArtifactPaths.push(String(event.artifact.path));
+          }
           collector.handleEvent(event);
           try {
             input.onEvent?.(event);
@@ -476,18 +727,28 @@ export function createGatewayRunner(overrides: Partial<GatewayRunnerDeps> = {}):
       },
     ];
     await deps.appendSessionMessages(project.id, sessionId, rows as never).catch(() => undefined);
-    if (result?.memoryEntry) {
-      await deps.updateSession(project.id, sessionId, { memory: result.memoryEntry }).catch(() => undefined);
+    const nextModel = { providerId: provider.id, model, ...(effort ? { effort } : {}) };
+    const modelChanged =
+      session?.model?.providerId !== nextModel.providerId
+      || session?.model?.model !== nextModel.model
+      || (session?.model?.effort || undefined) !== (nextModel.effort || undefined);
+    if (result?.memoryEntry || modelChanged) {
+      await deps.updateSession(project.id, sessionId, {
+        ...(result?.memoryEntry ? { memory: result.memoryEntry } : {}),
+        ...(modelChanged ? { model: nextModel } : {}),
+      }).catch(() => undefined);
     }
     if (checkpointId) {
       await deps.pushCheckpoint(project.id, sessionId, project.root, checkpointId).catch(() => undefined);
     }
+    const artifacts = await collectOutgoingArtifacts(project.root, capturedArtifactPaths, responseText, sentFilePaths);
     return {
       projectId: project.id,
       sessionId,
       response: responseText,
       verification: String(result?.verification || "none"),
       createdSession,
+      ...(artifacts.length ? { artifacts } : {}),
     };
   };
 }

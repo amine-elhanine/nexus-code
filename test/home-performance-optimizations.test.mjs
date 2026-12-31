@@ -181,14 +181,29 @@ await check("webSearchWithFallback caches search results & skips cooling-down fa
   }
 });
 
-// 4. createWebFetchTool caches fetched pages within TTL
-await check("createWebFetchTool caches fetched markdown responses", async () => {
+// 4. createWebFetchTool caches public fetched pages within TTL and bypasses cache for loopback
+await check("createWebFetchTool caches public markdown responses and bypasses loopback", async () => {
   clearWebFetchCacheForTesting();
+  let publicHits = 0;
+  const html = "<html><head><title>Perf Doc</title></head><body><h1>Fast Page</h1><p>This article explains parallel batching and caching improvements in detail for reliable tests.</p></body></html>";
+  const publicTool = createWebFetchTool({
+    assertUrl: async () => {},
+    fetchImpl: async () => {
+      publicHits++;
+      return new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+    },
+  });
+  const pub1 = await publicTool.execute({ url: "https://docs.example.test/article" });
+  const pub2 = await publicTool.execute({ url: "https://docs.example.test/article" });
+  assert.match(pub1, /Fast Page/);
+  assert.equal(pub2, pub1);
+  assert.equal(publicHits, 1, "Public pages should be cached within TTL");
+
   let serverHits = 0;
   const server = http.createServer((_req, res) => {
     serverHits++;
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end("<html><head><title>Perf Doc</title></head><body><h1>Fast Page</h1><p>This article explains parallel batching and caching improvements in detail for reliable tests.</p></body></html>");
+    res.end(html);
   });
 
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -200,7 +215,7 @@ await check("createWebFetchTool caches fetched markdown responses", async () => 
     const out2 = await fetchTool.execute({ url });
     assert.match(out1, /Fast Page/);
     assert.equal(out2, out1);
-    assert.equal(serverHits, 1);
+    assert.equal(serverHits, 2, "Loopback URLs must bypass fetch cache");
   } finally {
     await new Promise((resolve) => server.close(resolve));
     clearWebFetchCacheForTesting();

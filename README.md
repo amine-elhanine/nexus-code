@@ -134,6 +134,7 @@ Nexus features a redesigned, interactive step execution feed inspired by **OpenC
 - **Consolidated Step Pairing**: Merges tool invocations and subsequent completions into a single unified step card, avoiding duplicate or noisy activity rows.
 - **Agent Reasoning Stream (Claude Code-style)**: Model reasoning surfaces as a first-class `THINKING` step in every mode's feed — reasoning deltas from Anthropic extended thinking, DeepSeek/OpenRouter `reasoning_content`, and generic `reasoning` kwargs accumulate into one live block (warm italic prose, expandable, capped to a recent tail), close with each tool call, and stream inside subagent cards too. Reasoning stays ephemeral: it enriches the live feed without bloating the persisted transcript.
 - **Expandable Output Cards**: Terminal outputs, file excerpts, and diagnostic logs feature dark monospace styling, syntax presentation, and a one-click **Copy to Clipboard** button.
+- **Context Sidebar**: Home and Code right sidebars include an optional **Context** tab (open it from the `+` add-tab menu) with context-window usage vs. capacity, the auto-compaction checkpoint, an **Added over time** chart built from persisted context snapshots, prompt-cache hit rate (read / written / fresh input), a categorized token breakdown (Session, System prompt, Configuration & rules, Tool catalogue, MCP/Plugin tools, Skills), and one-click manual compaction.
 
 ---
 

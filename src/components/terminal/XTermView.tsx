@@ -111,6 +111,12 @@ const SingleTerminalPane: React.FC<{
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
+  const onDataArrivedRef = useRef(onDataArrived);
+  const onToggleSearchRef = useRef(onToggleSearch);
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  onDataArrivedRef.current = onDataArrived;
+  onToggleSearchRef.current = onToggleSearch;
+  onSelectionChangeRef.current = onSelectionChange;
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -143,14 +149,14 @@ const SingleTerminalPane: React.FC<{
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
-        onToggleSearch();
+        onToggleSearchRef.current();
         return false;
       }
       return true;
     });
 
     const selectionDisp = term.onSelectionChange(() => {
-      onSelectionChange(term.getSelection());
+      onSelectionChangeRef.current(term.getSelection());
     });
 
     const linkDisp = term.registerLinkProvider({
@@ -210,7 +216,7 @@ const SingleTerminalPane: React.FC<{
     const cleanupListener = api?.onTerminalData?.(({ id, data }: { id: string; data: string }) => {
       if (id === terminalId) {
         term.write(data);
-        onDataArrived?.();
+        onDataArrivedRef.current?.();
       }
     }) ?? (() => {});
 
@@ -311,14 +317,13 @@ export const XTermView: React.FC<XTermViewProps> = ({
   };
 
   const closeTab = (id: string) => {
-    setTabs((prev) => {
-      if (prev.length <= 1) return prev;
-      const filtered = prev.filter((t) => t.id !== id);
-      if (activeTabId === id) {
-        setActiveTabId(filtered[filtered.length - 1].id);
-      }
-      return filtered;
-    });
+    if (tabs.length <= 1) return;
+    const filtered = tabs.filter((t) => t.id !== id);
+    if (filtered.length === tabs.length) return;
+    setTabs(filtered);
+    if (activeTabId === id) {
+      setActiveTabId(filtered[filtered.length - 1].id);
+    }
   };
 
   const searchMatches = useMemo(() => {

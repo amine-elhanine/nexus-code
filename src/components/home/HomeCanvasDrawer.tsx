@@ -203,11 +203,14 @@ export function HomeCanvasDrawer({
   const [refineInput, setRefineInput] = useState("");
   const [copied, setCopied] = useState(false);
   const [isLight, setIsLight] = useState(() => isThemeLight(getStoredThemeId()));
-  const htmlPreviewDoc =
-    kind === "html" && draftText
-      ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">${draftText}`
+  const htmlPreviewSource =
+    status === "ready" && tab === "preview" && kind === "html" && draftText
+      ? draftText
       : undefined;
-  const htmlFrameSource = useSandboxedVisualUrl(status === "ready" && tab === "preview" ? htmlPreviewDoc : undefined);
+  const htmlFrameSource = useSandboxedVisualUrl(
+    htmlPreviewSource,
+    kind === "html" ? { scope, filePath } : undefined
+  );
 
   // Version history + side-by-side Diff state
   const [versionManifest, setVersionManifest] = useState<ArtifactVersionManifest | null>(null);
@@ -223,6 +226,7 @@ export function HomeCanvasDrawer({
   const previewWrapRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<{ destroy?: () => void } | null>(null);
   const urlsRef = useRef<string[]>([]);
+  const loadGenRef = useRef(0);
   const draftTextRef = useRef(draftText);
   draftTextRef.current = draftText;
   const savedTextRef = useRef(savedText);
@@ -256,20 +260,62 @@ export function HomeCanvasDrawer({
     } catch { /* version history is best-effort */ }
   }, [api, filePath, scope]);
 
+  useEffect(() => {
+    // Reset per-file viewer state when switching files so edits/tabs/blobs never leak across files.
+    loadGenRef.current += 1;
+    setTab("preview");
+    setError("");
+    setSavedText("");
+    setDraftText("");
+    savedTextRef.current = "";
+    draftTextRef.current = "";
+    setBlobUrl(null);
+    setSheets([]);
+    setActiveSheet(0);
+    setVersionManifest(null);
+    setCompareVersion(null);
+    setCompareText("");
+    setSelectedSnippet(null);
+    setSelectionPrompt("");
+  }, [filePath, scope]);
+
   const loadFileContent = useCallback(async () => {
-    let cancelled = false;
+    const gen = ++loadGenRef.current;
+    const isStale = () => gen !== loadGenRef.current;
     const trackUrl = (url: string) => {
       urlsRef.current.push(url);
       return url;
     };
     try {
       setStatus("loading");
-      let file: { name: string; path: string; size: number; base64: string };
-      if (scope === "code" && typeof api?.readWorkspaceFileBase64 === "function") {
+      let file: { name: string; path: string; size: number; base64: string } | null = null;
+      let directTextContent: string | null = null;
+      if (scope === "code") {
+        if (typeof api?.readWorkspaceFileBase64 !== "function") {
+          throw new Error(`Could not load workspace file: ${filePath}`);
+        }
         try {
           file = await api.readWorkspaceFileBase64(filePath);
-        } catch {
-          file = await api.readHomeFile(filePath);
+        } catch (workspaceErr) {
+          if (sessionId && !filePath.includes("/") && !filePath.includes("\\") && typeof api?.getArtifact === "function") {
+            const art = await api.getArtifact(sessionId, fileName).catch(() => null);
+            if (art && typeof art.content === "string") {
+              const size = new TextEncoder().encode(art.content).byteLength;
+              if (isTextLike) {
+                directTextContent = art.content;
+                setFileSize(size);
+              } else {
+                const bytes = new TextEncoder().encode(art.content);
+                let binary = "";
+                for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+                file = { name: art.filename || fileName, path: filePath, size, base64: btoa(binary) };
+              }
+            } else {
+              throw workspaceErr;
+            }
+          } else {
+            throw workspaceErr;
+          }
         }
       } else {
         try {
@@ -282,61 +328,75 @@ export function HomeCanvasDrawer({
           }
         }
       }
-      if (cancelled) return;
-      setFileSize(file.size || 0);
-      const bytes = base64ToBytes(file.base64);
+      if (isStale()) return;
 
-      if (kind === "markdown" || kind === "text" || kind === "html") {
-        if (file.size > TEXT_RENDER_CAP) {
+      if (directTextContent !== null) {
+        if (new TextEncoder().encode(directTextContent).byteLength > TEXT_RENDER_CAP) {
           throw new Error("File is too large to display. Download it instead.");
         }
-        const decoded = new TextDecoder().decode(bytes);
-        setSavedText(decoded);
+        setSavedText(directTextContent);
         if (draftTextRef.current === savedTextRef.current || !draftTextRef.current) {
-          setDraftText(decoded);
+          setDraftText(directTextContent);
         }
-      } else if (kind === "pdf") {
-        const blob = new Blob([bytes.buffer as ArrayBuffer], { type: "application/pdf" });
-        setBlobUrl(trackUrl(URL.createObjectURL(blob)));
-      } else if (kind === "image") {
-        const blob = new Blob([bytes.buffer as ArrayBuffer]);
-        setBlobUrl(trackUrl(URL.createObjectURL(blob)));
-      } else if (kind === "docx") {
-        const { renderAsync } = await import("docx-preview");
-        if (cancelled || !libRef.current) return;
-        libRef.current.innerHTML = "";
-        await renderAsync(bytes.buffer as ArrayBuffer, libRef.current);
-      } else if (kind === "xlsx") {
-        const rendered = await renderSpreadsheetToSheets(bytes, fileName);
-        if (cancelled) return;
-        setSheets(rendered);
-        setActiveSheet(0);
-      } else if (kind === "pptx") {
-        const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = await import("@aiden0z/pptx-renderer");
-        if (cancelled || !libRef.current) return;
-        libRef.current.innerHTML = "";
-        const viewer = await PptxViewer.open(bytes.buffer as ArrayBuffer, libRef.current, {
-          zipLimits: RECOMMENDED_ZIP_LIMITS,
-          listOptions: { windowed: true },
-          onSlideRendered: (_idx, slideEl) => fixPptxRenderedSlide(slideEl),
-        });
-        viewerRef.current = viewer as { destroy?: () => void };
+      } else if (file) {
+        setFileSize(file.size || 0);
+        const bytes = base64ToBytes(file.base64);
+
+        if (kind === "markdown" || kind === "text" || kind === "html") {
+          if (file.size > TEXT_RENDER_CAP) {
+            throw new Error("File is too large to display. Download it instead.");
+          }
+          const decoded = new TextDecoder().decode(bytes);
+          setSavedText(decoded);
+          if (draftTextRef.current === savedTextRef.current || !draftTextRef.current) {
+            setDraftText(decoded);
+          }
+        } else if (kind === "pdf") {
+          const blob = new Blob([bytes.buffer as ArrayBuffer], { type: "application/pdf" });
+          setBlobUrl(trackUrl(URL.createObjectURL(blob)));
+        } else if (kind === "image") {
+          const blob = new Blob([bytes.buffer as ArrayBuffer], {
+            type: fileName.toLowerCase().endsWith(".svg") ? "image/svg+xml" : undefined,
+          });
+          setBlobUrl(trackUrl(URL.createObjectURL(blob)));
+        } else if (kind === "docx") {
+          const { renderAsync } = await import("docx-preview");
+          if (isStale() || !libRef.current) return;
+          libRef.current.innerHTML = "";
+          await renderAsync(bytes.buffer as ArrayBuffer, libRef.current);
+        } else if (kind === "xlsx") {
+          const rendered = await renderSpreadsheetToSheets(bytes, fileName);
+          if (isStale()) return;
+          setSheets(rendered);
+          setActiveSheet(0);
+        } else if (kind === "pptx") {
+          const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = await import("@aiden0z/pptx-renderer");
+          if (isStale() || !libRef.current) return;
+          libRef.current.innerHTML = "";
+          const viewer = await PptxViewer.open(bytes.buffer as ArrayBuffer, libRef.current, {
+            zipLimits: RECOMMENDED_ZIP_LIMITS,
+            listOptions: { windowed: true },
+            onSlideRendered: (_idx, slideEl) => fixPptxRenderedSlide(slideEl),
+          });
+          viewerRef.current = viewer as { destroy?: () => void };
+        }
       }
-      if (!cancelled) {
+      if (!isStale()) {
         setStatus("ready");
         void refreshVersions(true);
       }
     } catch (err) {
-      if (!cancelled) {
+      if (!isStale()) {
         setError(err instanceof Error ? err.message : String(err));
         setStatus("error");
       }
     }
-  }, [api, filePath, fileName, kind, scope, refreshVersions]);
+  }, [api, filePath, fileName, kind, isTextLike, scope, sessionId, refreshVersions]);
 
   useEffect(() => {
     void loadFileContent();
     return () => {
+      loadGenRef.current += 1;
       try {
         viewerRef.current?.destroy?.();
       } catch { /* ignore teardown errors */ }
@@ -448,11 +508,18 @@ export function HomeCanvasDrawer({
     try {
       const typed = api as unknown as {
         openHomeFile?: (p: string) => Promise<boolean>;
+        openWorkspaceFile?: (p: string) => Promise<boolean>;
         openWorkspaceFileExternal?: (p: string) => Promise<boolean>;
         openHomeFolder?: () => Promise<void>;
       };
-      if (scope === "code" && typeof typed?.openWorkspaceFileExternal === "function") {
-        await typed.openWorkspaceFileExternal(filePath);
+      if (scope === "code") {
+        if (typeof typed?.openWorkspaceFile === "function") {
+          await typed.openWorkspaceFile(filePath);
+        } else if (typeof typed?.openWorkspaceFileExternal === "function") {
+          await typed.openWorkspaceFileExternal(filePath);
+        } else {
+          handleDownload();
+        }
       } else if (typeof typed?.openHomeFile === "function") {
         await typed.openHomeFile(filePath);
       } else if (typeof typed?.openHomeFolder === "function") {
@@ -655,7 +722,7 @@ export function HomeCanvasDrawer({
 
       {/* Canvas Main Body */}
       <div className="canvas-body-container" style={{ position: "relative" }}>
-        {needsLibContainer && <div ref={libRef} className="file-preview-lib" />}
+        {needsLibContainer && status !== "error" && <div ref={libRef} className="file-preview-lib" />}
         {status === "loading" && (
           <div className="canvas-state-center">
             <Loader2 size={18} className="spin" style={{ color: "#38bdf8" }} />
@@ -672,7 +739,7 @@ export function HomeCanvasDrawer({
         )}
 
         {/* Inline Floating Selection Prompt (Preview & Edit) */}
-        {status === "ready" && selectedSnippet && (tab === "preview" || tab === "edit") && (
+        {onRefine && status === "ready" && selectedSnippet && (tab === "preview" || tab === "edit") && (
           <div className="canvas-selection-popover">
             <div className="canvas-selection-head">
               <Sparkles size={12} />
@@ -825,7 +892,16 @@ export function HomeCanvasDrawer({
         )}
 
         {status === "ready" && tab === "preview" && (
-          <div ref={previewWrapRef} onMouseUp={handlePreviewSelection} onKeyUp={handlePreviewSelection} style={{ width: "100%", height: "100%" }}>
+          <div
+            ref={previewWrapRef}
+            onMouseUp={handlePreviewSelection}
+            onKeyUp={handlePreviewSelection}
+            style={
+              kind === "html"
+                ? { display: "flex", flexDirection: "column", width: "100%", height: "100%", minHeight: 0 }
+                : { width: "100%", height: "100%" }
+            }
+          >
             {kind === "markdown" && <RichMarkdown source={draftText} className="md file-preview-md" />}
             {kind === "html" && (htmlFrameSource.src || htmlFrameSource.srcDoc) && (
               <iframe
@@ -860,6 +936,7 @@ export function HomeCanvasDrawer({
       </div>
 
       {/* Docked "Ask Nexus to Refine" Bar */}
+      {onRefine && (
       <div className="canvas-refine-bar">
         <div className="canvas-refine-chips">
           {refinePills.map((pill) => (
@@ -899,6 +976,7 @@ export function HomeCanvasDrawer({
           </button>
         </div>
       </div>
+      )}
     </aside>
   );
 }

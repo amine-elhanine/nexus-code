@@ -201,6 +201,7 @@ export async function generateNotebookMindmap(
   };
   const maps = await readMaps(notebookId);
   assertNotebookGenerationActive(input);
+  ensureNotebookAlive(notebookId);
   await writeMaps(notebookId, [map, ...maps]);
   return map;
 }

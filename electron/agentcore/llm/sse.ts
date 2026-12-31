@@ -164,13 +164,19 @@ export function sseFrom(response: Response, idleTimeoutMs = DEFAULT_STREAM_IDLE_
           // event:/id:/retry: and comment lines are ignored, as before.
         }
       }
-      if (dataLines.length) {
+      buffer += decoder.decode();
+      const rest = buffer.replace(/\r$/, "").trim();
+      if (rest.startsWith("data:")) {
+        dataLines.push(rest.slice(5).trim());
         yield dataLines.join("\n");
         dataLines = [];
+      } else {
+        if (dataLines.length) {
+          yield dataLines.join("\n");
+          dataLines = [];
+        }
+        if (rest.startsWith("{")) yield rest;
       }
-      const rest = buffer.trim();
-      if (rest.startsWith("data:")) yield rest.slice(5).trim();
-      else if (rest.startsWith("{")) yield rest;
     } finally {
       try {
         await Promise.race([

@@ -1,6 +1,25 @@
 // Channel adapter contract shared by the gateway service and channel
-// implementations (Telegram today; future Discord/Slack adapters or plugins).
-// Pure types + small helpers — no Node/Electron imports.
+// implementations (Telegram, Discord, Slack, or plugins).
+// Pure types + small helpers — no Electron imports.
+
+export type IncomingChannelAttachment = {
+  kind: "image" | "audio" | "voice" | "file";
+  filename?: string;
+  mimeType?: string;
+  dataBase64?: string;
+  url?: string;
+  size?: number;
+  /** Set when the platform skipped downloading this attachment (e.g. >20 MB). */
+  skippedReason?: string;
+};
+
+export type OutgoingChannelAttachment = {
+  kind: "photo" | "document" | "voice" | "audio";
+  filename: string;
+  mimeType: string;
+  buffer: Buffer;
+  caption?: string;
+};
 
 export type IncomingChannelMessage = {
   channelId: string;
@@ -9,6 +28,7 @@ export type IncomingChannelMessage = {
   username?: string;
   text: string;
   messageId?: string;
+  attachments?: IncomingChannelAttachment[];
 };
 
 export type IncomingChannelCallback = {
@@ -19,6 +39,10 @@ export type IncomingChannelCallback = {
   callbackId: string;
   data: string;
   messageId?: string;
+  /** Discord interaction token (needed to ACK callbacks via REST). */
+  interactionToken?: string;
+  /** Discord interaction id. */
+  interactionId?: string;
 };
 
 export type OutgoingKeyboardButton = {
@@ -29,8 +53,10 @@ export type OutgoingKeyboardButton = {
 
 export type OutgoingChannelMessage = {
   text: string;
+  format?: "markdown" | "html" | "plain";
   keyboard?: OutgoingKeyboardButton[][];
   replyToMessageId?: string;
+  attachments?: OutgoingChannelAttachment[];
 };
 
 export type ChannelHandlers = {
@@ -46,7 +72,7 @@ export interface ChannelAdapter {
   send(chatId: string, message: OutgoingChannelMessage): Promise<string | undefined>;
   /** Edit a previously sent message; returns false when editing is not possible. */
   edit?(chatId: string, messageId: string, message: OutgoingChannelMessage): Promise<boolean>;
-  answerCallback?(callbackId: string, text?: string): Promise<void>;
+  answerCallback?(callbackId: string, text?: string, meta?: { interactionId?: string; interactionToken?: string }): Promise<void>;
   /** Bot username/handle when the platform exposes one (e.g. Telegram getMe). */
   readonly botUsername?: string;
   /** Most recent transport error, cleared on a successful poll. */

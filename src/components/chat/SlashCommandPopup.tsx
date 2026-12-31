@@ -16,24 +16,24 @@ export type SlashCommand = {
 };
 
 export const DEFAULT_SLASH_COMMANDS: SlashCommand[] = [
-  { command: "/plan", name: "Plan", description: "Plan changes read-only & generate implementation plan", mode: "plan", scope: "code", icon: <FileText size={14} className="text-amber-400" /> },
-  { command: "/auto", name: "Auto", description: "Autonomous end-to-end implementation with auto-repair", mode: "auto", scope: "code", icon: <Sparkles size={14} className="text-purple-400" /> },
-  { command: "/ask", name: "Ask", description: "Standard interactive coding assistance & verification", mode: "ask", scope: "code", icon: <CheckCircle2 size={14} className="text-blue-400" /> },
-  { command: "/full", name: "Full Access", description: "Run every command without approval prompts (destructive guardrails enforced)", mode: "full", scope: "code", icon: <Zap size={14} className="text-rose-400" /> },
-  { command: "/review", name: "Review", description: "Perform deep code & security review of active file/diff", mode: "ask", scope: "code", icon: <ShieldCheck size={14} className="text-emerald-400" /> },
-  { command: "/test", name: "Test", description: "Run project verification and targeted unit tests", mode: "auto", scope: "code", icon: <Terminal size={14} className="text-emerald-400" /> },
-  { command: "/refactor", name: "Refactor", description: "Refactor logic for cleanliness, speed & readability", mode: "auto", scope: "code", icon: <Wrench size={14} className="text-cyan-400" /> },
-  { command: "/docs", name: "Docs", description: "Generate comprehensive docstrings and documentation", mode: "auto", scope: "code", icon: <BookOpen size={14} className="text-pink-400" /> },
-  { command: "/security", name: "Security", description: "Audit workspace for security risks and vulnerabilities", mode: "ask", scope: "code", icon: <ShieldCheck size={14} className="text-rose-400" /> },
-  { command: "/diff", name: "Diff", description: "Inspect git diff of all changes in current workspace", scope: "code", icon: <GitBranch size={14} className="text-cyan-400" /> },
-  { command: "/checkpoint", name: "Checkpoint", description: "Create or restore a workspace snapshot", scope: "code", icon: <RotateCcw size={14} className="text-orange-400" /> },
-  { command: "/help", name: "Help", description: "Show available tools, commands, and agent capabilities", scope: "all", icon: <HelpCircle size={14} className="text-gray-400" /> },
+  { command: "/plan", name: "Plan", description: "Plan changes read-only & generate implementation plan", mode: "plan", scope: "code", icon: <FileText size={14} style={{ color: "var(--warning, #e5aa64)" }} /> },
+  { command: "/auto", name: "Auto", description: "Autonomous end-to-end implementation with auto-repair", mode: "auto", scope: "code", icon: <Sparkles size={14} style={{ color: "var(--purple, #c084fc)" }} /> },
+  { command: "/ask", name: "Ask", description: "Standard interactive coding assistance & verification", mode: "ask", scope: "code", icon: <CheckCircle2 size={14} style={{ color: "#60a5fa" }} /> },
+  { command: "/full", name: "Full Access", description: "Run every command without approval prompts (destructive guardrails enforced)", mode: "full", scope: "code", icon: <Zap size={14} style={{ color: "var(--danger, #eb808a)" }} /> },
+  { command: "/review", name: "Review", description: "Perform deep code & security review of active file/diff", mode: "ask", scope: "code", icon: <ShieldCheck size={14} style={{ color: "var(--success, #34d399)" }} /> },
+  { command: "/test", name: "Test", description: "Run project verification and targeted unit tests", mode: "auto", scope: "code", icon: <Terminal size={14} style={{ color: "var(--success, #34d399)" }} /> },
+  { command: "/refactor", name: "Refactor", description: "Refactor logic for cleanliness, speed & readability", mode: "auto", scope: "code", icon: <Wrench size={14} style={{ color: "#22d3ee" }} /> },
+  { command: "/docs", name: "Docs", description: "Generate comprehensive docstrings and documentation", mode: "auto", scope: "code", icon: <BookOpen size={14} style={{ color: "#f472b6" }} /> },
+  { command: "/security", name: "Security", description: "Audit workspace for security risks and vulnerabilities", mode: "ask", scope: "code", icon: <ShieldCheck size={14} style={{ color: "var(--danger, #eb808a)" }} /> },
+  { command: "/diff", name: "Diff", description: "Inspect git diff of all changes in current workspace", scope: "code", icon: <GitBranch size={14} style={{ color: "#22d3ee" }} /> },
+  { command: "/checkpoint", name: "Checkpoint", description: "Create or restore a workspace snapshot", scope: "code", icon: <RotateCcw size={14} style={{ color: "var(--orange, #e5aa64)" }} /> },
+  { command: "/help", name: "Help", description: "Show available tools, commands, and agent capabilities", scope: "all", icon: <HelpCircle size={14} style={{ color: "var(--text-secondary, #94a3b8)" }} /> },
 ];
 
 function getCommandIcon(cmd: SlashCommand): React.ReactNode {
   if (cmd.icon) return cmd.icon;
-  if (cmd.source === "project") return <Cpu size={14} className="text-purple-400" />;
-  return <Sparkles size={14} className="text-purple-400" />;
+  if (cmd.source === "project") return <Cpu size={14} style={{ color: "var(--purple, #c084fc)" }} />;
+  return <Sparkles size={14} style={{ color: "var(--purple, #c084fc)" }} />;
 }
 
 function matchesScope(cmd: SlashCommand, scope?: "home" | "code" | "notebook"): boolean {

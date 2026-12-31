@@ -109,6 +109,8 @@ export function SkillsManager({
   const [hubEntries, setHubEntries] = useState<Array<{ id: string; name: string; description: string; pluginName: string; version?: string; author?: string; modes: string[]; installed: boolean; installedScope?: string }>>([]);
   const [hubLoading, setHubLoading] = useState(false);
   const [hubUrl, setHubUrl] = useState("");
+  const [hubQuery, setHubQuery] = useState("");
+  const [remoteResults, setRemoteResults] = useState<Array<{ id: string; name: string; description: string; sourceUrl: string }>>([]);
   const [hubBusyId, setHubBusyId] = useState("");
   const [hubNote, setHubNote] = useState("");
 
@@ -119,10 +121,14 @@ export function SkillsManager({
   }, [hasProject]);
 
   useEffect(() => {
-    if (scope === "project" && !canBeProjectScoped(newSkillModes, mode, hasProject).allowed) {
+    if (scope !== "project") return;
+    const allowed = activeTab === "create"
+      ? canBeProjectScoped(newSkillModes, mode, hasProject).allowed
+      : mode === "code" && hasProject;
+    if (!allowed) {
       setScope("global");
     }
-  }, [newSkillModes, mode, hasProject]);
+  }, [scope, activeTab, newSkillModes, mode, hasProject]);
 
   async function reload() {
     setLoadError("");
@@ -169,14 +175,15 @@ export function SkillsManager({
     }
   }
 
-  async function handleInstallHubUrl() {
-    const url = hubUrl.trim();
+  async function handleInstallHubUrl(overrideUrl?: string) {
+    const url = (overrideUrl ?? hubUrl).trim();
     if (!url) return;
     setHubBusyId("url");
     setHubNote("");
     try {
       const installed = await api.installHubSkillFromUrl({ url, scope: "global" });
-      setHubNote(`Installed "${installed?.name || "skill"}" from URL into the Global library.`);
+      const scanLabel = installed?.scan?.severity ? ` (security scan: ${installed.scan.severity})` : "";
+      setHubNote(`Installed "${installed?.name || "skill"}" from URL into the Global library${scanLabel}.`);
       setHubUrl("");
       await reload();
       if (hubOpen) await refreshHub();
@@ -804,6 +811,53 @@ export function SkillsManager({
                   </div>
                 </div>
               ))
+            )}
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                className="skills-search-input"
+                style={{ flex: 1 }}
+                placeholder="Search remote registry (agentskills.io / marketplace)…"
+                value={hubQuery}
+                onChange={(e) => setHubQuery(e.target.value)}
+              />
+              <button
+                className="skills-action-btn"
+                style={{ width: "auto", padding: "4px 10px", fontSize: 10, gap: 4, display: "inline-flex" }}
+                disabled={hubBusyId === "search"}
+                onClick={async () => {
+                  setHubBusyId("search");
+                  setHubNote("");
+                  try {
+                    const found = await api.searchRemoteHubSkills(hubQuery.trim());
+                    setRemoteResults(Array.isArray(found) ? found : []);
+                    if (!found?.length) setHubNote("No remote skills matched your query.");
+                  } catch (err) {
+                    setHubNote(err instanceof Error ? err.message : "Remote registry search failed.");
+                  } finally {
+                    setHubBusyId("");
+                  }
+                }}
+              >
+                {hubBusyId === "search" ? "Searching…" : "Search Hub"}
+              </button>
+            </div>
+            {remoteResults.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                {remoteResults.map((r) => (
+                  <div key={r.id} className="skills-card" style={{ cursor: "default", padding: "6px 8px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <div style={{ fontSize: 11 }}><strong>{r.name}</strong> — <span style={{ color: "var(--muted)" }}>{r.description}</span></div>
+                      <button
+                        className="skills-action-btn"
+                        style={{ width: "auto", padding: "3px 8px", fontSize: 10 }}
+                        onClick={() => { setHubUrl(r.sourceUrl); void handleInstallHubUrl(r.sourceUrl); }}
+                      >
+                        Use URL
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
             <div style={{ display: "flex", gap: 6 }}>
               <input

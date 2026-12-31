@@ -202,10 +202,18 @@ export function trimRunMessages(messages: any[], budgetTokens: number): any[] {
 
 /** Compact a run transcript while carrying a bounded durable task brief forward. */
 export function trimRunMessagesWithRecoveryBrief(messages: any[], recoveryBrief: string, budgetTokens: number): any[] {
-  const compacted = trimRunMessages(messages, budgetTokens);
-  if (!recoveryBrief?.trim()) return compacted;
+  if (!recoveryBrief?.trim()) return trimRunMessages(messages, budgetTokens);
   const brief = userMsg(recoveryBrief.trim());
-  return trimRunMessages([...compacted, brief], budgetTokens);
+  const briefTokens = estimateMessageTokens(brief);
+  const compacted = trimRunMessages(messages, Math.max(64, budgetTokens - briefTokens));
+  const combined = [...compacted, brief];
+  if (estimateMessagesTokens(combined) <= budgetTokens) return combined;
+  // Drop oldest non-digest middle turns instead of re-wrapping compacted[0].
+  const result = [...combined];
+  while (result.length > 2 && estimateMessagesTokens(result) > budgetTokens) {
+    result.splice(1, 1);
+  }
+  return result;
 }
 
 export type StreamUsage = { inputTokens: number; outputTokens: number; totalTokens: number; cacheReadTokens: number; cacheCreationTokens: number };

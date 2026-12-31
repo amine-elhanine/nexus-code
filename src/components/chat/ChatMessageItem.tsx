@@ -34,7 +34,7 @@ import { SubagentCardView } from "./SubagentCard.js";
 import { ArtifactCard } from "./ArtifactCard.js";
 import { TaskTimerBadge } from "./TaskTimerBadge.js";
 import { ErrorBoundary } from "../common/ErrorBoundary.js";
-import type { ChatAttachment, ChatItem, ArtifactItem, PlanItem, SubagentItem } from "../../types.js";
+import type { ChatAttachment, ChatItem, ArtifactItem, FileEntry, PlanItem, SubagentItem } from "../../types.js";
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
@@ -58,7 +58,7 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-import { extractDeliverablesFromText, type DeliverableChipItem } from "../../utils/deliverables.js";
+import { extractDeliverablesFromText, resolveWorkspaceArtifactPath, type DeliverableChipItem } from "../../utils/deliverables.js";
 export { extractDeliverablesFromText, type DeliverableChipItem };
 
 export function CopyTextButton({ text }: { text: string }) {
@@ -989,12 +989,14 @@ function StepItemView({
   onToggle,
   onOpenArtifact,
   onOpenFile,
+  artifactScope,
 }: {
   step: NormalizedStep;
   isExpanded: boolean;
   onToggle: () => void;
   onOpenArtifact?: (artifact: ArtifactItem) => void;
   onOpenFile?: (path: string) => void;
+  artifactScope?: "home" | "code";
 }) {
   const isRunning = step.status === "running";
   const isError = step.status === "error";
@@ -1115,6 +1117,7 @@ function StepItemView({
               <div className="step-embed-card">
                 <ArtifactCard
                   artifact={step.artifact}
+                  scope={artifactScope}
                   onClick={() => onOpenArtifact?.(step.artifact!)}
                 />
               </div>
@@ -1195,6 +1198,7 @@ export function ActivityGroupView({
   onOpenImage,
   onOpenAttachment,
   onOpenFile,
+  artifactScope,
 }: {
   events: ChatItem[];
   running: boolean;
@@ -1205,6 +1209,7 @@ export function ActivityGroupView({
   onOpenImage?: (src: string) => void;
   onOpenAttachment?: (attachment: ChatAttachment) => void;
   onOpenFile?: (path: string) => void;
+  artifactScope?: "home" | "code";
 }) {
   const steps = useMemo(
     () => normalizeActivityEvents(events, running, currentText),
@@ -1346,6 +1351,7 @@ export function ActivityGroupView({
                     onToggle={() => toggleStep(step.id)}
                     onOpenArtifact={onOpenArtifact}
                     onOpenFile={onOpenFile}
+                    artifactScope={artifactScope}
                   />
                 );
               })}
@@ -1393,6 +1399,9 @@ function ChatItemViewInner({
   branchInfo,
   onSwitchBranch,
   onFeedback,
+  artifactScope,
+  workspaceFiles,
+  projectRoot,
 }: {
   message: ChatItem;
   index?: number;
@@ -1409,6 +1418,9 @@ function ChatItemViewInner({
   branchInfo?: { forkIndex: number; current: number; total: number };
   onSwitchBranch?: (forkIndex: number, targetZeroBasedIndex: number) => void;
   onFeedback?: (index: number, feedback: "up" | "down" | null) => void;
+  artifactScope?: "home" | "code";
+  workspaceFiles?: FileEntry[];
+  projectRoot?: string;
 }) {
   const [feedback, setFeedback] = useState<"up" | "down" | null>(message.userFeedback ?? null);
   useEffect(() => {
@@ -1429,7 +1441,11 @@ function ChatItemViewInner({
         const key = norm(art.filename || art.name || art.path || art.id || "");
         if (key && !seen.has(key)) {
           seen.add(key);
-          list.push(art);
+          const resolvedPath =
+            artifactScope === "code"
+              ? resolveWorkspaceArtifactPath(art.path || art.filename || art.name, workspaceFiles, projectRoot)
+              : art.path;
+          list.push(resolvedPath !== art.path ? { ...art, path: resolvedPath } : art);
         }
       }
     }
@@ -1441,12 +1457,16 @@ function ChatItemViewInner({
         const key = norm(item.filename || item.name);
         if (key && !seen.has(key)) {
           seen.add(key);
+          const resolvedPath =
+            artifactScope === "code"
+              ? resolveWorkspaceArtifactPath(item.path || item.filename, workspaceFiles, projectRoot)
+              : item.path || item.filename;
           list.push({
             id: item.filename,
             sessionId: "",
             name: item.name,
             filename: item.filename,
-            path: item.filename,
+            path: resolvedPath,
             content: "",
             status: "completed",
             userFacing: true,
@@ -1459,13 +1479,14 @@ function ChatItemViewInner({
     }
 
     return list;
-  }, [message.role, message.text, message.createdAt, artifacts]);
+  }, [message.role, message.text, message.createdAt, artifacts, artifactScope, workspaceFiles, projectRoot]);
 
   if (message.artifact) {
     return (
       <div className="chat-artifact-single-wrap">
         <ArtifactCard
           artifact={message.artifact}
+          scope={artifactScope}
           onClick={() => onOpenArtifact?.(message.artifact!)}
         />
       </div>
@@ -1570,6 +1591,7 @@ function ChatItemViewInner({
             <ArtifactCard
               key={item.filename || item.id}
               artifact={item}
+              scope={artifactScope}
               onClick={() => onOpenArtifact?.(item)}
             />
           ))}
@@ -1774,9 +1796,15 @@ function ChatItemViewInner({
 export function StreamingAssistantMessage({
   text,
   onOpenArtifact,
+  artifactScope,
+  workspaceFiles,
+  projectRoot,
 }: {
   text: string;
   onOpenArtifact?: (artifact: ArtifactItem) => void;
+  artifactScope?: "home" | "code";
+  workspaceFiles?: FileEntry[];
+  projectRoot?: string;
 }) {
   if (!text) return null;
   const deliverables = extractDeliverablesFromText(text);
@@ -1793,38 +1821,34 @@ export function StreamingAssistantMessage({
 
       {deliverables.length > 0 && (
         <div className="chat-message-deliverables-strip">
-          {deliverables.map((item) => (
-            <ArtifactCard
-              key={item.filename}
-              artifact={{
-                id: item.filename,
-                sessionId: "",
-                name: item.name,
-                filename: item.filename,
-                path: item.filename,
-                content: "",
-                status: "completed",
-                userFacing: true,
-                requestFeedback: false,
-                createdAt: new Date().toISOString(),
-                updatedAt: new Date().toISOString(),
-              }}
-              metaText={item.meta}
-              onClick={() => onOpenArtifact?.({
-                id: item.filename,
-                sessionId: "",
-                name: item.name,
-                filename: item.filename,
-                path: item.filename,
-                content: "",
-                status: "completed",
-                userFacing: true,
-                requestFeedback: false,
-                createdAt: new Date().toISOString(),
-                updatedAt: new Date().toISOString(),
-              })}
-            />
-          ))}
+          {deliverables.map((item) => {
+            const resolvedPath =
+              artifactScope === "code"
+                ? resolveWorkspaceArtifactPath(item.path || item.filename, workspaceFiles, projectRoot)
+                : item.path || item.filename;
+            const artifactObj: ArtifactItem = {
+              id: item.filename,
+              sessionId: "",
+              name: item.name,
+              filename: item.filename,
+              path: resolvedPath,
+              content: "",
+              status: "completed",
+              userFacing: true,
+              requestFeedback: false,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            };
+            return (
+              <ArtifactCard
+                key={item.filename}
+                scope={artifactScope}
+                artifact={artifactObj}
+                metaText={item.meta}
+                onClick={() => onOpenArtifact?.(artifactObj)}
+              />
+            );
+          })}
         </div>
       )}
 

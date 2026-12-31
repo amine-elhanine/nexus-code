@@ -1,8 +1,21 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { CHROME_DESKTOP_UA } from "./ua.js";
+import { buildFillScript, validFillPlan } from "../../../electron/vault/vault-autofill-script.js";
 
-type BridgeRequest = { id: string; scope?: string; kind: string; url?: string; js?: string; keyCode?: string };
+type BridgeRequest = { id: string; scope?: string; kind: string; url?: string; js?: string; keyCode?: string; plan?: unknown };
 type BridgeReply = { ok: boolean; url?: string; title?: string; value?: unknown; dataUrl?: string; width?: number; height?: number; error?: string };
+
+type HandoffRequest = {
+  id: string;
+  sessionId?: string;
+  scope: "home" | "code";
+  kind: string;
+  label: string;
+  detail?: string;
+  origin?: string;
+  url?: string;
+  createdAt: string;
+};
 
 // Minimal webview surface this host needs (full API lives on the real
 // element; only called members are declared).
@@ -27,9 +40,40 @@ const SETTLE_MS = 600;
 // persist:browser-home and persist:browser-code share NOTHING (cookies,
 // storage, cache, logins). Same partitions as the visible sidebar browsers,
 // so the agent and the user always meet in the same jar.
+//
+// During a human handoff (2FA/CAPTCHA/Cloudflare), the matching webview is
+// surfaced in-place as the takeover surface — same session, same DOM.
 export const AgentBrowserHost: React.FC = () => {
   const homeRef = useRef<AgentWebview | null>(null);
   const codeRef = useRef<AgentWebview | null>(null);
+  const [takeover, setTakeover] = useState<HandoffRequest | null>(null);
+
+  useEffect(() => {
+    const api = (window.nexus) as unknown as {
+      onHandoffRequest?: (handler: (request: HandoffRequest) => void) => () => void;
+      onHandoffResolved?: (handler: (payload: { id: string; decision: string }) => void) => () => void;
+      getPendingHandoffs?: () => Promise<HandoffRequest[]>;
+    };
+    if (typeof api.onHandoffRequest !== "function") return undefined;
+    const refreshPending = () => {
+      void api.getPendingHandoffs?.().then((list) => {
+        if (Array.isArray(list) && list.length) setTakeover((current) => current || list[0]);
+      }).catch(() => {});
+    };
+    const offRequest = api.onHandoffRequest((request) => {
+      if (!request || typeof request.id !== "string") return;
+      setTakeover(request);
+    });
+    const offResolved = api.onHandoffResolved?.((payload) => {
+      setTakeover((current) => (current && current.id === payload?.id ? null : current));
+      refreshPending();
+    });
+    refreshPending();
+    return () => {
+      offRequest?.();
+      offResolved?.();
+    };
+  }, []);
 
   useEffect(() => {
     const api = (window.nexus) as unknown as {
@@ -98,6 +142,12 @@ export const AgentBrowserHost: React.FC = () => {
             const value = await wv.executeJavaScript(req.js || "null");
             return { ok: true, value: value ?? null };
           }
+          case "vault_fill": {
+            const plan = validFillPlan(req.plan);
+            if (!plan) return { ok: false, error: "Invalid autofill plan." };
+            const value = await wv.executeJavaScript(buildFillScript(plan));
+            return { ok: true, value: value ?? null, url: wv.getURL() };
+          }
           case "back": {
             if (!wv.canGoBack()) return { ok: false, error: "No back history in the agent browser." };
             const gate = waitFor(wv, ["did-finish-load", "did-navigate-in-page"], 12000);
@@ -135,24 +185,62 @@ export const AgentBrowserHost: React.FC = () => {
     });
   }, []);
 
+  const resolveTakeover = (decision: "done" | "cancel") => {
+    const id = takeover?.id;
+    if (!id) return;
+    const api = (window.nexus) as unknown as { resolveHandoff?: (id: string, decision: "done" | "cancel") => Promise<boolean> };
+    void Promise.resolve(api.resolveHandoff?.(id, decision)).catch(() => {}).finally(() => {
+      setTakeover((current) => (current && current.id === id ? null : current));
+    });
+  };
+
   return (
-    <div className="agent-webview-host" aria-hidden="true">
-      <webview
-        ref={homeRef as never}
-        src="about:blank"
-        useragent={CHROME_DESKTOP_UA}
-        partition="persist:browser-home"
-        webpreferences="contextIsolation=yes"
-        tabIndex={-1}
-      />
-      <webview
-        ref={codeRef as never}
-        src="about:blank"
-        useragent={CHROME_DESKTOP_UA}
-        partition="persist:browser-code"
-        webpreferences="contextIsolation=yes"
-        tabIndex={-1}
-      />
-    </div>
+    <>
+      {takeover && <div className="agent-takeover-backdrop" />}
+      {takeover && (
+        <div className="agent-takeover-bar" role="dialog" aria-label="Human verification required">
+          <div className="agent-takeover-copy">
+            <strong>{takeover.label}</strong>
+            <span>
+              {takeover.detail || "Complete the verification in the panel below, then click Done."}
+              {takeover.origin ? ` · ${takeover.origin}` : ""}
+            </span>
+          </div>
+          <div className="agent-takeover-actions">
+            <button type="button" className="btn-secondary" onClick={() => resolveTakeover("cancel")}>
+              Cancel
+            </button>
+            <button type="button" className="btn-primary" onClick={() => resolveTakeover("done")}>
+              Done — continue agent
+            </button>
+          </div>
+        </div>
+      )}
+      <div
+        className={`agent-webview-host${takeover ? " agent-webview-host--takeover" : ""}${takeover ? ` agent-webview-host--takeover-${takeover.scope}` : ""}`}
+        aria-hidden={takeover ? undefined : "true"}
+      >
+        <div className={`agent-webview-slot${takeover?.scope === "home" ? " is-takeover" : ""}`}>
+          <webview
+            ref={homeRef as never}
+            src="about:blank"
+            useragent={CHROME_DESKTOP_UA}
+            partition="persist:browser-home"
+            webpreferences="contextIsolation=yes"
+            tabIndex={takeover?.scope === "home" ? 0 : -1}
+          />
+        </div>
+        <div className={`agent-webview-slot${takeover?.scope === "code" ? " is-takeover" : ""}`}>
+          <webview
+            ref={codeRef as never}
+            src="about:blank"
+            useragent={CHROME_DESKTOP_UA}
+            partition="persist:browser-code"
+            webpreferences="contextIsolation=yes"
+            tabIndex={takeover?.scope === "code" ? 0 : -1}
+          />
+        </div>
+      </div>
+    </>
   );
 };

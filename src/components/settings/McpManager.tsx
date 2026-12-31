@@ -66,7 +66,7 @@ function buildMcpPayload(form: McpFormState) {
     args: form.transport === "stdio" ? form.argsText.split("\n").map((line) => line.trim()).filter(Boolean) : undefined,
     env: form.transport === "stdio" ? parseNamedLines(form.envText, "=") : undefined,
     url: form.transport !== "stdio" ? form.url : undefined,
-    headers: form.transport !== "stdio" ? parseNamedLines(form.headersText, ": ") : undefined,
+    headers: form.transport !== "stdio" ? parseNamedLines(form.headersText, ":") : undefined,
   };
 }
 
@@ -153,6 +153,8 @@ export function McpManager() {
     setError("");
     try {
       setTestResult(await api.testMcpServer(buildMcpPayload(form)));
+    } catch (testError) {
+      setError(testError instanceof Error ? testError.message : "Unable to test this MCP server.");
     } finally {
       setTesting(false);
     }

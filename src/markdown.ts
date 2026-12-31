@@ -124,10 +124,20 @@ function protectMath(source: string): { source: string; math: Array<{ expression
   return { source: protectedSource, math };
 }
 
+function unescapeHtmlForMath(escaped: string): string {
+  return escaped
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
 function inline(escaped: string) {
   const codeSpans: string[] = [];
   let text = escaped.replace(/`([^`\n]+)`/g, (_match, code: string) => {
-    codeSpans.push(looksLikeMath(code) ? mathHtml(code, false) : `<code>${code}</code>`);
+    const rawCode = unescapeHtmlForMath(code);
+    codeSpans.push(looksLikeMath(rawCode) ? mathHtml(rawCode, false) : `<code>${code}</code>`);
     return `\u0000C${codeSpans.length - 1}\u0000`;
   });
   text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
@@ -135,6 +145,7 @@ function inline(escaped: string) {
   text = text.replace(/(^|[\s(>])_([^_\n]+)_/g, "$1<em>$2</em>");
   text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_match, alt: string, src: string) => {
     const cleanSrc = src.trim();
+    if (cleanSrc.includes("\u0000")) return "";
     const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(cleanSrc);
     const allowedScheme =
       /^https?:\/\//i.test(cleanSrc) ||
@@ -145,8 +156,14 @@ function inline(escaped: string) {
     if (!allowedScheme) return "";
     return `<img src="${cleanSrc}" alt="${alt}" class="md-image" loading="lazy" />`;
   });
-  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
-  text = text.replace(/\u0000C(\d+)\u0000/g, (_match, index: string) => codeSpans[Number(index)] ?? "");
+  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)\u0000]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+  text = text.replace(/\[([^\]]+)\]\((#[A-Za-z0-9_.-]+)\)/g, '<a href="$2" class="md-anchor-link">$1</a>');
+  // Expand code/math placeholders ONLY outside HTML tags so placeholder tokens
+  // inside attributes (e.g. alt="...") can never break out into raw markup.
+  text = text.replace(/(<[^>]*>)|\u0000C(\d+)\u0000/g, (_full, tag: string | undefined, index: string | undefined) => {
+    if (tag !== undefined) return tag.replace(/\u0000C(\d+)\u0000/g, "");
+    return codeSpans[Number(index)] ?? "";
+  });
   return text;
 }
 

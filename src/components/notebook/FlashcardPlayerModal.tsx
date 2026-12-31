@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ArrowLeft, ArrowRight, RefreshCw, Shuffle, X } from "lucide-react";
 import { Modal } from "../common/Modal.js";
 import type { NotebookFlashcardSet } from "../../types.js";
@@ -9,6 +9,12 @@ export function FlashcardPlayerModal({ set, onClose }: { set: NotebookFlashcardS
   const [order, setOrder] = useState<number[]>(() => set.cards.map((_, i) => i));
   const [index, setIndex] = useState(0);
   const [flipped, setFlipped] = useState(false);
+
+  useEffect(() => {
+    setOrder(set.cards.map((_, i) => i));
+    setIndex(0);
+    setFlipped(false);
+  }, [set.id, set.cards.length]);
 
   const total = order.length;
   const cardIndex = total ? order[Math.min(index, total - 1)] : 0;

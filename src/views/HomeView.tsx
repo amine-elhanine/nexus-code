@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import {
   Sparkles, Paperclip, ArrowUp, Square, Search, BarChart3, FileText,
   X, Presentation, Table2, Globe, Code2, PanelRight, Plus, Terminal, Brain, Bot,
-  Maximize2, Minimize2, Mic, AudioLines, Image as ImageIcon, Check, FolderOpen
+  Maximize2, Minimize2, Mic, AudioLines, Image as ImageIcon, Check, FolderOpen, Gauge, Loader2
 } from "lucide-react";
 import { suggestsCodeMode } from "../utils/modeSuggestion.js";
 import { collectSessionArtifacts } from "../utils/session-artifacts.js";
@@ -19,6 +19,7 @@ import type { ChatItem, ProviderConfig, ProviderDefinition, ChatAttachment, Skil
 import type { HomeMemoryStructureView } from "../state/useHomeController.js";
 import { SlidingPlanDrawer, extractLatestPlan } from "../components/chat/SlidingPlanDrawer.js";
 import { HomeArtifactsPanel } from "../components/home/HomeArtifactsPanel.js";
+import { ContextPanel } from "../components/context/ContextPanel.js";
 const HomeCanvasDrawer = lazy(() => import("../components/home/HomeCanvasDrawer.js").then((module) => ({ default: module.HomeCanvasDrawer })));
 import { SidebarBrowser } from "../components/browser/SidebarBrowser.js";
 import { CodeInspectorSidebar } from "../components/code/CodeInspectorSidebar.js";
@@ -29,6 +30,7 @@ import { getAppPluginMeta } from "../utils/appPlugins.js";
 import { buildInspectorGoals, buildInspectorTasks } from "../utils/inspector.js";
 import { ModelSelect } from "./AgentView.js";
 import { VoiceModeOverlay } from "../components/voice/VoiceModeOverlay.js";
+import { encodeAudioBlobForStt, pickAudioMimeType } from "../utils/audio-capture.js";
 
 const XTermView = lazy(() => import("../components/terminal/XTermView.js").then((module) => ({ default: module.XTermView })));
 
@@ -90,6 +92,7 @@ export interface HomeViewProps {
   activeSession?: SessionRecord | null;
   onRemoveHomeFact?: (category: string, fact: string) => void;
   onClearSessionMemory?: () => void;
+  onRefreshActiveSession?: () => void | Promise<void>;
   supervisorConfig?: SupervisorConfig;
   onUpdateSupervisorConfig?: (patch: Partial<SupervisorConfig>) => void;
   onOpenSupervisorSettings?: () => void;
@@ -185,6 +188,7 @@ export function HomeView({
   activeSession = null,
   onRemoveHomeFact,
   onClearSessionMemory,
+  onRefreshActiveSession,
   supervisorConfig,
   onUpdateSupervisorConfig,
   onOpenSupervisorSettings,
@@ -209,6 +213,7 @@ export function HomeView({
   const [artifactsTabOpen, setArtifactsTabOpen] = useState(true);
   const [terminalTabOpen, setTerminalTabOpen] = useState(false);
   const [memoryTabOpen, setMemoryTabOpen] = useState(false);
+  const [contextTabOpen, setContextTabOpen] = useState(true);
   const appPanelRequestToken = appPanelRequest?.token ?? null;
   const appPanelRequestAppId = appPanelRequest?.appId ?? null;
   const sessionArtifacts = useMemo(
@@ -235,12 +240,18 @@ export function HomeView({
 
   // Voice dictation + Voice Mode state
   const [dictating, setDictating] = useState(false);
+  const [dictationTranscribing, setDictationTranscribing] = useState(false);
+  const [dictationError, setDictationError] = useState("");
   const [dictatingSeconds, setDictatingSeconds] = useState(0);
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
   const dictationRecRef = useRef<MediaRecorder | null>(null);
   const dictationStreamRef = useRef<MediaStream | null>(null);
   const dictationChunksRef = useRef<BlobPart[]>([]);
   const dictationTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const dictationErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dictationCancelledRef = useRef(false);
+  const draftRef = useRef(draft);
+  useEffect(() => { draftRef.current = draft; }, [draft]);
   const lastAutoCanvasRef = useRef<string>("");
 
   useEffect(() => {
@@ -366,6 +377,8 @@ export function HomeView({
       setRightSidebarTab(browserTabs[browserTabs.length - 1].id);
     } else if (agentBrowserTab.active) {
       setRightSidebarTab("agent-browser");
+    } else if (contextTabOpen) {
+      setRightSidebarTab("context");
     } else if (memoryTabOpen) {
       setRightSidebarTab("memory");
     } else if (selectedCanvasFile) {
@@ -381,6 +394,7 @@ export function HomeView({
     terminalTabOpen,
     browserTabs,
     agentBrowserTab.active,
+    contextTabOpen,
     memoryTabOpen,
     selectedCanvasFile,
   ]);
@@ -469,6 +483,8 @@ export function HomeView({
         setRightSidebarTab("artifacts");
       } else if (terminalTabOpen) {
         setRightSidebarTab("terminal");
+      } else if (contextTabOpen) {
+        setRightSidebarTab("context");
       } else if (memoryTabOpen) {
         setRightSidebarTab("memory");
       } else if (selectedCanvasFile) {
@@ -477,7 +493,7 @@ export function HomeView({
         setRightSidebarOpen(false);
       }
     }
-  }, [rightSidebarTab, browserTabs, inspectorTabOpen, artifactsTabOpen, terminalTabOpen, memoryTabOpen, selectedCanvasFile]);
+  }, [rightSidebarTab, browserTabs, inspectorTabOpen, artifactsTabOpen, terminalTabOpen, contextTabOpen, memoryTabOpen, selectedCanvasFile]);
 
   const closeSidebarTab = useCallback(
     (tab: string) => {
@@ -488,6 +504,7 @@ export function HomeView({
       let nextAgentBrowser = agentBrowserTab.active;
       let nextArtifact = Boolean(selectedCanvasFile);
       let nextMemory = memoryTabOpen;
+      let nextContext = contextTabOpen;
       let nextAppPanels = appPanels;
 
       if (tab === "inspector") {
@@ -511,6 +528,9 @@ export function HomeView({
       } else if (tab === "memory") {
         nextMemory = false;
         setMemoryTabOpen(false);
+      } else if (tab === "context") {
+        nextContext = false;
+        setContextTabOpen(false);
       } else if (tab.startsWith("app:")) {
         const appId = tab.slice(4);
         nextAppPanels = appPanels.filter((id) => id !== appId);
@@ -530,6 +550,8 @@ export function HomeView({
           setRightSidebarTab("agent-browser");
         } else if (nextAppPanels.length > 0) {
           setRightSidebarTab(`app:${nextAppPanels[nextAppPanels.length - 1]}`);
+        } else if (nextContext) {
+          setRightSidebarTab("context");
         } else if (nextMemory) {
           setRightSidebarTab("memory");
         } else if (nextArtifact) {
@@ -539,7 +561,7 @@ export function HomeView({
         }
       }
     },
-    [inspectorTabOpen, artifactsTabOpen, terminalTabOpen, browserTabs, agentBrowserTab.active, selectedCanvasFile, memoryTabOpen, appPanels, onCloseAppPanel, rightSidebarTab]
+    [inspectorTabOpen, artifactsTabOpen, terminalTabOpen, browserTabs, agentBrowserTab.active, selectedCanvasFile, contextTabOpen, memoryTabOpen, appPanels, onCloseAppPanel, rightSidebarTab]
   );
 
   // Automatically follow browser agent activity in Watching mode
@@ -548,6 +570,7 @@ export function HomeView({
     if (typeof api?.onBrowserAgentActivity === "function") {
       const unsub = api.onBrowserAgentActivity((payload) => {
         if (!payload?.url) return;
+        if (payload.scope && payload.scope !== "home") return;
         if (payload.autoFollow !== false) {
           let hostTitle = "Agent";
           try {
@@ -730,7 +753,17 @@ export function HomeView({
     setSlashQuery(null);
   };
 
+  const showDictationError = useCallback((msg: string) => {
+    setDictationError(msg);
+    if (dictationErrorTimerRef.current) clearTimeout(dictationErrorTimerRef.current);
+    dictationErrorTimerRef.current = setTimeout(() => {
+      setDictationError("");
+      dictationErrorTimerRef.current = null;
+    }, 7000);
+  }, []);
+
   const stopDictation = useCallback((commit: boolean) => {
+    dictationCancelledRef.current = !commit;
     if (dictationTimerRef.current) {
       clearInterval(dictationTimerRef.current);
       dictationTimerRef.current = null;
@@ -741,7 +774,7 @@ export function HomeView({
       dictationChunksRef.current = [];
     }
     if (rec && rec.state !== "inactive") {
-      rec.stop();
+      try { rec.stop(); } catch { /* ignore */ }
     } else if (dictationStreamRef.current) {
       dictationStreamRef.current.getTracks().forEach((t) => t.stop());
       dictationStreamRef.current = null;
@@ -751,9 +784,15 @@ export function HomeView({
   }, []);
 
   const startDictation = useCallback(async () => {
+    if (dictationTranscribing) return;
     if (dictating) {
       stopDictation(true);
       return;
+    }
+    setDictationError("");
+    if (dictationErrorTimerRef.current) {
+      clearTimeout(dictationErrorTimerRef.current);
+      dictationErrorTimerRef.current = null;
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       // Fallback to browser SpeechRecognition if available
@@ -767,22 +806,30 @@ export function HomeView({
           recog.onresult = (evt: any) => {
             const transcript = Array.from(evt.results || []).map((r: any) => r[0]?.transcript || "").join(" ").trim();
             if (transcript) {
-              setDraft(draft ? `${draft.trimEnd()} ${transcript}` : transcript);
+              const cur = draftRef.current;
+              setDraft(cur ? `${cur.trimEnd()} ${transcript}` : transcript);
             }
           };
+          recog.onerror = (evt: any) => {
+            showDictationError(`Speech recognition error: ${evt?.error || "unavailable"}.`);
+          };
           recog.start();
-        } catch { /* ignore */ }
+          return;
+        } catch (err) {
+          showDictationError(err instanceof Error ? err.message : "Microphone unavailable.");
+          return;
+        }
       }
+      showDictationError("Microphone recording is unavailable in this environment.");
       return;
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       dictationStreamRef.current = stream;
       dictationChunksRef.current = [];
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : "audio/webm";
-      const rec = new MediaRecorder(stream, { mimeType });
+      dictationCancelledRef.current = false;
+      const chosenMime = pickAudioMimeType();
+      const rec = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
       dictationRecRef.current = rec;
       rec.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) dictationChunksRef.current.push(ev.data);
@@ -792,22 +839,36 @@ export function HomeView({
         dictationStreamRef.current = null;
         const chunks = dictationChunksRef.current;
         dictationChunksRef.current = [];
-        if (chunks.length === 0 || !api?.transcribeAudio) return;
-        const blob = new Blob(chunks, { type: mimeType });
-        const reader = new FileReader();
-        reader.onload = async () => {
-          const dataUrl = String(reader.result || "");
-          const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
-          if (!base64) return;
-          try {
-            const res = await api.transcribeAudio({ audioBase64: base64, mimeType });
-            if (res.text?.trim()) {
-              setDraft(draft ? `${draft.trimEnd()} ${res.text.trim()}` : res.text.trim());
-              textareaRef.current?.focus();
-            }
-          } catch { /* ignore */ }
-        };
-        reader.readAsDataURL(blob);
+        if (dictationCancelledRef.current || chunks.length === 0) return;
+        if (!api?.transcribeAudio) {
+          showDictationError("Voice transcription bridge is unavailable.");
+          return;
+        }
+        setDictationTranscribing(true);
+        try {
+          const blob = new Blob(chunks, { type: rec.mimeType || chosenMime || "audio/webm" });
+          const { audioBase64, mimeType } = await encodeAudioBlobForStt(blob);
+          if (!audioBase64) {
+            showDictationError("Recorded audio was empty. Try speaking a bit longer.");
+            return;
+          }
+          const res = await api.transcribeAudio({
+            audioBase64,
+            mimeType,
+            providerId: selectedProviderId || undefined,
+          });
+          if (res?.ok && res.text?.trim()) {
+            const cur = draftRef.current;
+            setDraft(cur ? `${cur.trimEnd()} ${res.text.trim()}` : res.text.trim());
+            textareaRef.current?.focus();
+          } else {
+            showDictationError(res?.error || "Transcription failed. Configure an STT provider in Settings → Voice & Audio.");
+          }
+        } catch (err) {
+          showDictationError(err instanceof Error ? err.message : "Voice transcription failed.");
+        } finally {
+          setDictationTranscribing(false);
+        }
       };
       rec.start(250);
       setDictating(true);
@@ -815,14 +876,29 @@ export function HomeView({
       dictationTimerRef.current = setInterval(() => {
         setDictatingSeconds((s) => s + 1);
       }, 1000);
-    } catch {
+    } catch (err) {
       setDictating(false);
+      const name = (err as { name?: string })?.name || "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        showDictationError("Microphone permission denied. Allow mic access in OS Privacy settings.");
+      } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        showDictationError("No microphone detected.");
+      } else {
+        showDictationError(err instanceof Error ? err.message : "Could not access microphone.");
+      }
     }
-  }, [dictating, stopDictation, api, draft, setDraft]);
+  }, [dictating, dictationTranscribing, stopDictation, api, selectedProviderId, setDraft, showDictationError]);
 
   useEffect(() => {
     return () => {
+      dictationCancelledRef.current = true;
       if (dictationTimerRef.current) clearInterval(dictationTimerRef.current);
+      if (dictationErrorTimerRef.current) clearTimeout(dictationErrorTimerRef.current);
+      try {
+        if (dictationRecRef.current && dictationRecRef.current.state !== "inactive") {
+          dictationRecRef.current.stop();
+        }
+      } catch { /* ignore */ }
       if (dictationStreamRef.current) {
         dictationStreamRef.current.getTracks().forEach((t) => t.stop());
       }
@@ -865,7 +941,8 @@ export function HomeView({
       }
       if (e.key === "Enter" || e.key === "Tab") {
         e.preventDefault();
-        handleSlashSelect(matchingCommands[slashIndex]);
+        const cmd = matchingCommands[slashIndex] ?? matchingCommands[0];
+        if (cmd) handleSlashSelect(cmd);
         return;
       }
       if (e.key === "Escape") {
@@ -941,7 +1018,7 @@ export function HomeView({
     }
   };
 
-  const latestPlan = extractLatestPlan(liveEvents);
+  const latestPlan = extractLatestPlan(liveEvents, messages, running);
 
   return (
     <div className="home-container">
@@ -963,7 +1040,7 @@ export function HomeView({
               setRightSidebarOpen((prev) => {
                 const next = !prev;
                 if (next) {
-                  if (!inspectorTabOpen && !artifactsTabOpen && !terminalTabOpen && browserTabs.length === 0 && !agentBrowserTab.active && !selectedCanvasFile && !memoryTabOpen && appPanels.length === 0) {
+                  if (!inspectorTabOpen && !artifactsTabOpen && !terminalTabOpen && browserTabs.length === 0 && !agentBrowserTab.active && !selectedCanvasFile && !memoryTabOpen && !contextTabOpen && appPanels.length === 0) {
                     setInspectorTabOpen(true);
                     setArtifactsTabOpen(true);
                     setRightSidebarTab("artifacts");
@@ -1029,6 +1106,7 @@ export function HomeView({
                     running={false}
                     startedAt={block.startedAt}
                     finishedAt={block.finishedAt}
+                    artifactScope="home"
                     onOpenArtifact={(art) => {
                       setSelectedCanvasFile(art.path || art.filename || art.name);
                       setRightSidebarTab("artifact");
@@ -1053,6 +1131,7 @@ export function HomeView({
                         sessionId={activeSessionId}
                         artifacts={block.artifacts}
                         turnDurationMs={block.turnDurationMs}
+                        artifactScope="home"
                         onOpenAttachment={onOpenAttachment}
                         onOpenImage={onOpenImage}
                         onOpenArtifact={(art) => {
@@ -1066,16 +1145,18 @@ export function HomeView({
                         onEditAndSubmit={
                           onTruncateSession && block.message.role === "user" && !running
                             ? async (idx, newText) => {
-                                await onTruncateSession(idx);
+                                const truncated = await onTruncateSession(idx);
+                                if (!truncated) return;
                                 submit(newText, toolMode);
                               }
                             : undefined
                         }
                         onEditMessage={
                           onTruncateSession && block.message.role === "user" && !running
-                            ? (idx, newText) => {
+                            ? async (idx, newText) => {
+                                const truncated = await onTruncateSession(idx);
+                                if (!truncated) return;
                                 setDraft(newText);
-                                void onTruncateSession(idx);
                               }
                             : undefined
                         }
@@ -1093,7 +1174,8 @@ export function HomeView({
                                 while (userIdx >= 0 && messages[userIdx]?.role !== "user") userIdx--;
                                 if (userIdx >= 0 && messages[userIdx]?.role === "user") {
                                   const promptText = messages[userIdx].text || "";
-                                  await onTruncateSession(userIdx);
+                                  const truncated = await onTruncateSession(userIdx);
+                                  if (!truncated) return;
                                   submit(promptText, toolMode);
                                 }
                               }
@@ -1112,6 +1194,7 @@ export function HomeView({
                   running={true}
                   startedAt={activeRunStartedAt}
                   currentText={streamingText ? "Writing response…" : undefined}
+                  artifactScope="home"
                   onOpenArtifact={(art) => {
                     setSelectedCanvasFile(art.path || art.filename || art.name);
                     setRightSidebarTab("artifact");
@@ -1125,6 +1208,7 @@ export function HomeView({
               {running && Boolean(streamingText) && (
                 <StreamingAssistantMessage
                   text={streamingText}
+                  artifactScope="home"
                   onOpenArtifact={(art) => {
                     setSelectedCanvasFile(art.path || art.filename || art.name);
                     setRightSidebarTab("artifact");
@@ -1287,13 +1371,32 @@ export function HomeView({
                   setMentionQuery(null);
                 }
                 const slashMatch = beforeCursor.match(/(?:^|\s)\/([a-zA-Z0-9_-]*)$/);
-                if (slashMatch) setSlashQuery(slashMatch[1]);
-                else setSlashQuery(null);
+                if (slashMatch) {
+                  setSlashQuery(slashMatch[1]);
+                  setSlashIndex(0);
+                } else {
+                  setSlashQuery(null);
+                }
               }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               rows={1}
             />
+
+            {dictationError && (
+              <div className="voice-dictate-error" role="alert">
+                <span>{dictationError}</span>
+                <button
+                  type="button"
+                  className="voice-dictate-btn"
+                  onClick={() => setDictationError("")}
+                  title="Dismiss"
+                  aria-label="Dismiss dictation error"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            )}
 
             {/* Whisper-Clean 2-Row Bottom Toolbar: + Tools on Left, Mic + Voice + Send on Right */}
             <div className="home-composer-toolbar">
@@ -1381,6 +1484,7 @@ export function HomeView({
                   sessionUsage={sessionUsage}
                   contextUsage={contextUsage}
                   activeSessionId={activeSessionId}
+                  onCompacted={onRefreshActiveSession}
                   supervisorConfig={supervisorConfig}
                   onUpdateSupervisorConfig={onUpdateSupervisorConfig}
                   onOpenSupervisorSettings={onOpenSupervisorSettings}
@@ -1388,10 +1492,15 @@ export function HomeView({
               </div>
 
               <div className="home-composer-send-group">
-                {dictating ? (
+                {dictationTranscribing ? (
+                  <div className="voice-dictate-pill transcribing">
+                    <Loader2 size={12} className="spin" />
+                    <span>Transcribing…</span>
+                  </div>
+                ) : dictating ? (
                   <div className="voice-dictate-pill">
                     <span className="voice-dictate-dot" />
-                    <span>0:{String(dictatingSeconds).padStart(2, "0")}</span>
+                    <span>{Math.floor(dictatingSeconds / 60)}:{String(dictatingSeconds % 60).padStart(2, "0")}</span>
                     <button type="button" className="voice-dictate-btn" onClick={() => stopDictation(false)} title="Cancel dictation">
                       <X size={12} />
                     </button>
@@ -1678,6 +1787,33 @@ export function HomeView({
                 </div>
               )}
 
+              {contextTabOpen && (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  className={`sidebar-tab ${rightSidebarTab === "context" ? "active" : ""}`}
+                  onClick={() => setRightSidebarTab("context")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") setRightSidebarTab("context");
+                  }}
+                  title="Context window"
+                >
+                  <Gauge size={12} />
+                  <span className="sidebar-tab-text">Context</span>
+                  <button
+                    type="button"
+                    className="sidebar-tab-close-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closeSidebarTab("context");
+                    }}
+                    title="Close Context"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              )}
+
               {appPanels.map((panelAppId) => {
                 const meta = getAppPluginMeta(panelAppId);
                 if (!meta) return null;
@@ -1789,6 +1925,19 @@ export function HomeView({
                       <Brain size={13} />
                       <span>Memory</span>
                     </button>
+                    <button
+                      type="button"
+                      className="sidebar-tab-add-item"
+                      onClick={() => {
+                        setContextTabOpen(true);
+                        setRightSidebarTab("context");
+                        setRightSidebarOpen(true);
+                        setShowAddTabMenu(false);
+                      }}
+                    >
+                      <Gauge size={13} />
+                      <span>Context</span>
+                    </button>
                   </div>,
                   document.body
                 )}
@@ -1848,6 +1997,11 @@ export function HomeView({
                 onOpenArtifacts={() => {
                   setArtifactsTabOpen(true);
                   setRightSidebarTab("artifacts");
+                  setRightSidebarOpen(true);
+                }}
+                onOpenContext={() => {
+                  setContextTabOpen(true);
+                  setRightSidebarTab("context");
                   setRightSidebarOpen(true);
                 }}
                 artifactsCount={sessionArtifacts.length}
@@ -2027,6 +2181,34 @@ export function HomeView({
                   session={activeSession}
                   onRemoveFact={handleRemoveHomeFact}
                   onClearSessionMemory={() => onClearSessionMemory?.()}
+                />
+              </div>
+            )}
+
+            {/* Sidebar Tab: Context window */}
+            {contextTabOpen && (
+              <div
+                style={{
+                  display: rightSidebarTab === "context" ? "flex" : "none",
+                  flexDirection: "column",
+                  flex: 1,
+                  minHeight: 0,
+                  width: "100%",
+                  height: "100%",
+                  overflow: "hidden",
+                }}
+              >
+                <ContextPanel
+                  contextUsage={contextUsage}
+                  sessionUsage={sessionUsage}
+                  activeSession={activeSession}
+                  activeSessionId={activeSessionId || activeSession?.id}
+                  providerId={selectedProviderId}
+                  model={selectedModel}
+                  providers={providers}
+                  definitions={definitions}
+                  running={running}
+                  onCompacted={onRefreshActiveSession}
                 />
               </div>
             )}

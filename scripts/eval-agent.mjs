@@ -149,7 +149,7 @@ try {
         await fs.writeFile(target, content, 'utf8');
       }
 
-      const args = [path.join(repoRoot, 'scripts', 'agent-cli.mjs'), '--project', workspace, '--request', benchmark.request, '--mode', 'auto', '--task-kind', benchmark.taskKind || 'code'];
+      const args = [path.join(repoRoot, 'scripts', 'agent-cli.mjs'), '--project', workspace, '--request', benchmark.request, '--mode', 'auto', '--task-kind', benchmark.taskKind || 'code', '--json'];
       if (disabledPromptAssets.length) args.push('--without-assets', disabledPromptAssets.join(','));
       for (const [flag, value] of [['--model', values.model], ['--provider', values.provider], ['--base-url', values['base-url']]]) {
         if (value) args.push(flag, value);

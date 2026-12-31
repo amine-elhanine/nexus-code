@@ -96,4 +96,37 @@ assert.ok(
 );
 console.log("  ✓ javascript: URL in image is neutralized");
 
+// 8. C5: Code/KaTeX placeholders cannot break out of HTML attributes
+const attrBreakoutSrc = renderMarkdown("![x](`\\alpha`)");
+assert.ok(
+  !attrBreakoutSrc.includes("<img") && !attrBreakoutSrc.includes("src="),
+  `placeholder in image src must be rejected, got: ${attrBreakoutSrc}`
+);
+const attrBreakoutAlt = renderMarkdown("![`\\alpha`](https://example.com/img.png)");
+assert.ok(
+  !attrBreakoutAlt.includes('alt="<span') && !attrBreakoutAlt.includes("katex"),
+  `placeholder in image alt must not expand KaTeX HTML inside attribute, got: ${attrBreakoutAlt}`
+);
+console.log("  ✓ Code/KaTeX placeholder attribute breakout blocked");
+
+// 9. C5: Backtick math with comparison operators is unescaped before KaTeX
+const ineqMath = renderMarkdown("Condition: `x^2 > 0`");
+assert.ok(ineqMath.includes("katex"), `Expected KaTeX for backtick inequality, got: ${ineqMath}`);
+assert.ok(ineqMath.includes('<span class="mrel">&gt;</span>'), `Expected real relational '>' in KaTeX output, got: ${ineqMath}`);
+assert.ok(!ineqMath.includes("&amp;gt;") && !ineqMath.includes(">gt;<"), `Expected no double-escaped 'gt;' in KaTeX output, got: ${ineqMath}`);
+console.log("  ✓ Backtick math with '>' unescapes properly before KaTeX");
+
+// 10. C20: Safe #fragment links (e.g. Notebook inline citations) render as same-page anchors without target="_blank"
+const citeMd = "According to the report [S1](#cite-S1) and [docs](https://example.com/a).";
+const renderedCite = renderMarkdown(citeMd);
+assert.ok(
+  renderedCite.includes('<a href="#cite-S1" class="md-anchor-link">S1</a>'),
+  `Expected citation anchor link, got: ${renderedCite}`
+);
+assert.ok(
+  !renderedCite.includes('href="#cite-S1" target="_blank"'),
+  `Fragment anchor must not open in a new tab, got: ${renderedCite}`
+);
+console.log("  ✓ Safe #fragment citation links render cleanly without target='_blank'");
+
 console.log("\nAll markdown & math rendering tests passed successfully!");

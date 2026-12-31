@@ -1,8 +1,21 @@
 import { existsSync, promises as fs } from "node:fs";
+import { execFile } from "node:child_process";
 import path from "node:path";
 import { boundedExecFile } from "./shell-subprocess.js";
 import { ensureGitRepo, getHeadCommit, resetNexusCommitsOnly } from "./repo-service.js";
 import { writeFileAtomic } from "./atomic-write.js";
+
+function runGitApply(cwd: string, args: string[], patch: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const child = execFile("git", args, { cwd, maxBuffer: 4_000_000, timeout: 30_000, windowsHide: true }, (error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.write(patch);
+    child.stdin?.end();
+  });
+}
 
 const execFileAsync = boundedExecFile;
 export type WorkspaceDiffFile = { path: string; directory: string; name: string; additions: number; deletions: number; status: string; staged?: boolean; patch: string };
@@ -50,7 +63,7 @@ export function parseGitStatusPorcelain(stdout: string): WorkspaceGitStatusEntry
 
 export async function getWorkspaceGitStatus(projectRoot: string): Promise<WorkspaceGitStatusEntry[]> {
   try {
-    const { stdout } = await execFileAsync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: projectRoot, maxBuffer: 2_000_000 });
+    const { stdout } = await execFileAsync("git", ["--no-optional-locks", "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=all"], { cwd: projectRoot, maxBuffer: 2_000_000 });
     return parseGitStatusPorcelain(stdout);
   } catch {
     return [];
@@ -95,15 +108,15 @@ export async function getWorkspaceDiffFiles(projectRoot: string): Promise<Worksp
     let unified = "";
     try {
       [numstat, unified] = await Promise.all([
-        execFileAsync("git", ["diff", "HEAD", "--no-ext-diff", "--no-renames", "--numstat", "--", "."], { cwd: projectRoot, maxBuffer: 8_000_000 }).then((r) => r.stdout),
-        execFileAsync("git", ["diff", "HEAD", "--no-ext-diff", "--no-renames", "--unified=3", "--", "."], { cwd: projectRoot, maxBuffer: 16_000_000 }).then((r) => r.stdout),
+        execFileAsync("git", ["-c", "core.quotepath=false", "diff", "HEAD", "--no-ext-diff", "--no-renames", "--numstat", "--", "."], { cwd: projectRoot, maxBuffer: 8_000_000 }).then((r) => r.stdout),
+        execFileAsync("git", ["-c", "core.quotepath=false", "diff", "HEAD", "--no-ext-diff", "--no-renames", "--unified=3", "--", "."], { cwd: projectRoot, maxBuffer: 16_000_000 }).then((r) => r.stdout),
       ]);
     } catch {
       // No HEAD yet (repo without commits) — fall back to the index-less diff.
       try {
         [numstat, unified] = await Promise.all([
-          execFileAsync("git", ["diff", "--no-ext-diff", "--no-renames", "--numstat", "--", "."], { cwd: projectRoot, maxBuffer: 8_000_000 }).then((r) => r.stdout),
-          execFileAsync("git", ["diff", "--no-ext-diff", "--no-renames", "--unified=3", "--", "."], { cwd: projectRoot, maxBuffer: 16_000_000 }).then((r) => r.stdout),
+          execFileAsync("git", ["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-renames", "--numstat", "--", "."], { cwd: projectRoot, maxBuffer: 8_000_000 }).then((r) => r.stdout),
+          execFileAsync("git", ["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-renames", "--unified=3", "--", "."], { cwd: projectRoot, maxBuffer: 16_000_000 }).then((r) => r.stdout),
         ]);
       } catch {
         numstat = "";
@@ -117,14 +130,18 @@ export async function getWorkspaceDiffFiles(projectRoot: string): Promise<Worksp
     // not propagate.
     let statusOutput = "";
     try {
-      statusOutput = (await execFileAsync("git", ["status", "--porcelain=v1", "--untracked-files=all"], { cwd: projectRoot, maxBuffer: 8_000_000 })).stdout;
+      statusOutput = (await execFileAsync("git", ["-c", "core.quotepath=false", "status", "--porcelain=v1", "--untracked-files=all"], { cwd: projectRoot, maxBuffer: 8_000_000 })).stdout;
     } catch { /* non-git folder or git failure: no status info */ }
     const statusByPath = new Map<string, string>();
     const stagedByPath = new Map<string, boolean>();
     for (const line of statusOutput.split(/\r?\n/).filter(Boolean)) {
       const x = line[0] || " ";
       const code = line.slice(0, 2).trim() || "M";
-      const filePath = line.slice(3).replace(/^"|"$/g, "");
+      let rawPath = line.slice(3);
+      if ((x === "R" || x === "C") && rawPath.includes(" -> ")) {
+        rawPath = rawPath.split(" -> ").pop() || rawPath;
+      }
+      const filePath = rawPath.replace(/^"|"$/g, "");
       const normalizedPath = filePath.replace(/\\/g, "/");
       if (!isIgnoredPath(normalizedPath)) {
         statusByPath.set(normalizedPath, code);
@@ -167,8 +184,11 @@ export async function revertWorkspaceFile(projectRoot: string, relativePath: str
     throw new Error("Target file escapes project root.");
   }
   try {
-    const statusOutput = (await execFileAsync("git", ["status", "--porcelain=v1", "--", normalized], { cwd: root, maxBuffer: 100_000 })).stdout.trim();
-    if (statusOutput.startsWith("??") || statusOutput.startsWith("A ")) {
+    const statusOutput = (await execFileAsync("git", ["-c", "core.quotepath=false", "status", "--porcelain=v1", "--", normalized], { cwd: root, maxBuffer: 100_000 })).stdout.trim();
+    if (statusOutput.startsWith("??") || statusOutput.startsWith("A ") || statusOutput.startsWith("AM")) {
+      if (statusOutput.startsWith("A ") || statusOutput.startsWith("AM")) {
+        await execFileAsync("git", ["rm", "--cached", "-f", "--", normalized], { cwd: root, maxBuffer: 100_000 }).catch(() => {});
+      }
       await fs.rm(target, { recursive: true, force: true });
       return true;
     }
@@ -261,16 +281,7 @@ export async function revertWorkspaceHunk(projectRoot: string, relativePath: str
   const match = hunks.find((h) => h[0].trim() === wanted);
   if (!match) throw new Error("Hunk not found in current diff.");
   const singlePatch = [...fileHeader, ...match].join("\n") + "\n";
-  await new Promise<void>((resolve, reject) => {
-    import("node:child_process").then(({ execFile: ef }) => {
-      const child = ef("git", ["apply", "-R", "--unidiff-zero", "--whitespace=nowarn", "-"], { cwd: root, maxBuffer: 4_000_000 }, (error) => {
-        if (error) reject(error);
-        else resolve();
-      });
-      child.stdin?.write(singlePatch);
-      child.stdin?.end();
-    }).catch(reject);
-  });
+  await runGitApply(root, ["apply", "-R", "--unidiff-zero", "--whitespace=nowarn", "-"], singlePatch);
   return true;
 }
 
@@ -395,10 +406,7 @@ export async function unstageWorkspaceFile(projectRoot: string, relativePath: st
 
 export async function stageAllWorkspaceChanges(projectRoot: string): Promise<boolean> {
   const root = path.resolve(projectRoot);
-  await execFileAsync("git", ["add", "-A"], { cwd: root, maxBuffer: 500_000 });
-  for (const excluded of [".nexus", ".deepagents"]) {
-    await execFileAsync("git", ["reset", "-q", "HEAD", "--", excluded], { cwd: root, maxBuffer: 100_000 }).catch(() => {});
-  }
+  await execFileAsync("git", ["add", "-A", "--", ".", ":!.nexus", ":!.deepagents"], { cwd: root, maxBuffer: 500_000 });
   return true;
 }
 
@@ -453,16 +461,7 @@ export async function stageWorkspaceHunk(projectRoot: string, relativePath: stri
   const match = hunks.find((h) => h[0].trim() === wanted);
   if (!match) throw new Error("Hunk not found in unstaged diff.");
   const singlePatch = [...fileHeader, ...match].join("\n") + "\n";
-  await new Promise<void>((resolve, reject) => {
-    import("node:child_process").then(({ execFile: ef }) => {
-      const child = ef("git", ["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-"], { cwd: root, maxBuffer: 4_000_000 }, (error) => {
-        if (error) reject(error);
-        else resolve();
-      });
-      child.stdin?.write(singlePatch);
-      child.stdin?.end();
-    }).catch(reject);
-  });
+  await runGitApply(root, ["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-"], singlePatch);
   return true;
 }
 

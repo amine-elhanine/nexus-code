@@ -3,6 +3,17 @@
 // citation stripping.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { promises as fs } from "node:fs";
+import { mkdirScratch } from "./helpers/scratch.mjs";
+
+const prevAppData = process.env.APPDATA;
+const scratchAppData = await mkdirScratch("nexus-audio-tts-appdata-");
+process.env.APPDATA = scratchAppData;
+test.after(async () => {
+  if (prevAppData === undefined) delete process.env.APPDATA;
+  else process.env.APPDATA = prevAppData;
+  await fs.rm(scratchAppData, { recursive: true, force: true }).catch(() => {});
+});
 
 const { synthesizeAudioEpisode, mp3DurationMs, sanitizeAudioTurns } = await import("../dist-electron/notebook-audio.js");
 const { localEmbed, singularToken, cosine } = await import("../dist-electron/notebook-embeddings.js");

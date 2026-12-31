@@ -48,6 +48,12 @@
   --warning-subtle: rgba(229, 170, 100, 0.14);
   --danger: var(--red, #eb808a);
   --danger-subtle: rgba(235, 128, 138, 0.14);
+  --danger-bg: rgba(235, 128, 138, 0.14);
+  --success-bg: rgba(52, 211, 153, 0.14);
+  --diff-add-bg: rgba(52, 211, 153, 0.14);
+  --diff-add-text: var(--green, #34d399);
+  --diff-del-bg: rgba(235, 128, 138, 0.14);
+  --diff-del-text: var(--red, #eb808a);
   --info: var(--nexus-bright, #3ee695);
   --info-subtle: var(--accent-soft, rgba(52, 211, 153, 0.14));
 
@@ -119,6 +125,12 @@ html.theme-light,
   --accent-notebook-subtle: var(--accent-soft, rgba(217, 83, 15, 0.12));
   --accent: var(--nexus-green, #d9530f);
   --accent-strong: var(--nexus-bright, #ea580c);
+  --danger-bg: rgba(220, 38, 38, 0.12);
+  --success-bg: rgba(4, 120, 87, 0.12);
+  --diff-add-bg: rgba(4, 120, 87, 0.12);
+  --diff-add-text: #047857;
+  --diff-del-bg: rgba(220, 38, 38, 0.12);
+  --diff-del-text: #dc2626;
 
   --shadow-sm: 0 1px 2px rgba(40, 25, 10, 0.08);
   --shadow-md: 0 4px 12px rgba(40, 25, 10, 0.10);

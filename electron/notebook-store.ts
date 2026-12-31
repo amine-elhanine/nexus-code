@@ -307,6 +307,10 @@ export async function deleteNotebook(notebookId: string): Promise<NotebookMeta[]
   deletedNotebooks.add(notebookId);
   const all = await mutateJson<NotebookMeta[]>(metaPath(), [], (metas) => metas.filter((n) => n.id !== notebookId));
   try {
+    const { deleteSessionLibrary } = await import("./notebook-library.js");
+    await deleteSessionLibrary(nbDir(notebookId)).catch(() => {});
+  } catch { /* best effort */ }
+  try {
     await fs.rm(nbDir(notebookId), { recursive: true, force: true });
   } catch { /* best effort */ }
   return all;

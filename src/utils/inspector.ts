@@ -25,24 +25,54 @@ export function buildInspectorTasks(
     // model `toolCalls`, so read it through a loose shape.
     const loose = msg as unknown as { toolCalls?: Array<{ id?: string; name?: string; args?: Record<string, unknown> }> };
     if (msg.kind === "tool" || (loose.toolCalls && loose.toolCalls.length > 0)) {
-      for (const tc of loose.toolCalls || []) {
-        if (tc.name === "run_command" || tc.name === "bash") {
-          const cmd = (tc.args?.toolSummary as string) || (tc.args?.CommandLine as string) || (tc.args?.command as string);
-          if (cmd && !list.some((item) => item.name === cmd)) {
+      if (loose.toolCalls && loose.toolCalls.length > 0) {
+        for (const tc of loose.toolCalls) {
+          if (tc.name === "run_command" || tc.name === "bash") {
+            const cmd = (tc.args?.toolSummary as string) || (tc.args?.CommandLine as string) || (tc.args?.command as string);
+            if (cmd && !list.some((item) => item.name === cmd)) {
+              list.push({
+                id: `tool-${tc.id || list.length}`,
+                name: (tc.args?.toolSummary as string) || `Run ${cmd.slice(0, 30)}`,
+                status: "stopped",
+                command: cmd,
+              });
+            }
+          } else if (tc.name === "schedule") {
             list.push({
-              id: `tool-${tc.id || list.length}`,
-              name: (tc.args?.toolSummary as string) || `Run ${cmd.slice(0, 30)}`,
+              id: `sched-${tc.id || list.length}`,
+              name: (tc.args?.Prompt as string) || "10s timer",
+              status: "timer",
+              command: "schedule",
+            });
+          }
+        }
+      } else if (msg.kind === "tool" && msg.text) {
+        const text = msg.text.trim();
+        const cmdMatch = text.match(/^(?:execute|run_command|bash)\s*·\s*(.+)$/i);
+        if (cmdMatch) {
+          const cmd = cmdMatch[1].trim();
+          const name = `Run ${cmd.slice(0, 30)}`;
+          if (cmd && !list.some((item) => item.command === cmd || item.name === name)) {
+            list.push({
+              id: `tool-msg-${list.length}`,
+              name,
               status: "stopped",
               command: cmd,
             });
           }
-        } else if (tc.name === "schedule") {
-          list.push({
-            id: `sched-${tc.id || list.length}`,
-            name: (tc.args?.Prompt as string) || "10s timer",
-            status: "timer",
-            command: "schedule",
-          });
+        } else {
+          const schedMatch = text.match(/^(?:schedule|schedule_cronjob)\s*(?:·\s*(.+))?$/i);
+          if (schedMatch) {
+            const name = schedMatch[1]?.trim() || "10s timer";
+            if (!list.some((item) => item.command === "schedule" && item.name === name)) {
+              list.push({
+                id: `sched-msg-${list.length}`,
+                name,
+                status: "timer",
+                command: "schedule",
+              });
+            }
+          }
         }
       }
     }

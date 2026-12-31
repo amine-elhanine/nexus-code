@@ -35,6 +35,10 @@ function clampScale(scale: number): number {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
 }
 
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest("input, textarea, select, button, a, [contenteditable]"));
+}
+
 export function VisualFullscreenLayer() {
   const [detail, setDetail] = useState<VisualFullscreenDetail | null>(null);
   // Single state object so wheel zoom can update scale and pan atomically.
@@ -63,6 +67,7 @@ export function VisualFullscreenLayer() {
   useEffect(() => {
     if (!detail) return;
     const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" && isInteractiveTarget(event.target)) return;
       if (event.key === "Escape") close();
       else if (event.key === "+" || event.key === "=") zoomBy(1.25);
       else if (event.key === "-") zoomBy(1 / 1.25);
@@ -93,7 +98,7 @@ export function VisualFullscreenLayer() {
   }, [detail]);
 
   const onPointerDown = (event: React.PointerEvent) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || isInteractiveTarget(event.target)) return;
     (event.target as HTMLElement).setPointerCapture?.(event.pointerId);
     dragStateRef.current = {
       pointerId: event.pointerId,
@@ -139,24 +144,38 @@ export function VisualFullscreenLayer() {
         <div
           ref={frameRef}
           className="visual-fullscreen-frame"
-          style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`, cursor: view.scale > 1 ? "grab" : "default" }}
+          style={{ cursor: view.scale > 1 ? "grab" : "default" }}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
           onDoubleClick={resetView}
         >
-          {detail.kind === "svg" ? (
-            <div className="visual-fullscreen-svg" dangerouslySetInnerHTML={{ __html: detail.svg }} />
-          ) : detail.kind === "html" ? (
-            <div className="visual-fullscreen-html" onClick={(event) => event.stopPropagation()}>
-              <HtmlVisualBlock source={detail.source} fullscreen />
-            </div>
-          ) : (
-            <div className="visual-fullscreen-widget" onClick={(event) => event.stopPropagation()}>
-              <WidgetBlock source={detail.source} />
-            </div>
-          )}
+          <div
+            className="visual-fullscreen-content"
+            style={{
+              width: "100%",
+              height: "100%",
+              minWidth: 0,
+              minHeight: 0,
+              display: "grid",
+              placeItems: "center",
+              transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
+              transformOrigin: "center center",
+            }}
+          >
+            {detail.kind === "svg" ? (
+              <div className="visual-fullscreen-svg" dangerouslySetInnerHTML={{ __html: detail.svg }} />
+            ) : detail.kind === "html" ? (
+              <div className="visual-fullscreen-html" onClick={(event) => event.stopPropagation()}>
+                <HtmlVisualBlock source={detail.source} fullscreen />
+              </div>
+            ) : (
+              <div className="visual-fullscreen-widget" onClick={(event) => event.stopPropagation()}>
+                <WidgetBlock source={detail.source} />
+              </div>
+            )}
+          </div>
         </div>
         <div className="visual-fullscreen-hint">Scroll to zoom · drag to pan · double-click or 0 to reset · Esc to close</div>
       </div>

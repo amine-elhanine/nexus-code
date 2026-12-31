@@ -194,6 +194,13 @@ export function tokenizeShellStatements(command: string): ParsedShellCommands {
       continue;
     }
     if (ch === "\\" && !inSingle) {
+      const looksLikeWinPathBeforeQuote =
+        inDouble && next === '"' && (process.platform === "win32" || /(?:^|[\s"'=])[A-Za-z]:\\/.test(cur));
+      const winNonQuoteBackslash = process.platform === "win32" && !inDouble;
+      if (looksLikeWinPathBeforeQuote || winNonQuoteBackslash) {
+        cur += ch;
+        continue;
+      }
       escape = true;
       cur += ch;
       continue;
@@ -286,10 +293,11 @@ function classifyUnitHardDenyOrAsk(unit: string, depth: number, policy: CommandP
   if (FILE_MUTATOR_CMD_RE.test(s) && targetsProtectedNexusPath(s)) return "deny";
 
   if (depth < 4) {
-    // Unwrap `sh -c '...'`, `bash -lc "..."`, `pwsh -Command "..."`
+    // Unwrap `sh -c '...'`, `bash -lc "..."`, `pwsh -Command "..."`, `cmd /c "..."`
     const shMatch =
       s.match(/^\s*(?:env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?(?:sh|bash|zsh|dash|ksh)\s+(?:-[a-zA-Z]+\s+)*-c\s+([\s\S]+)$/i) ||
-      s.match(/^\s*(?:pwsh|powershell)(?:\.exe)?\s+(?:-[a-zA-Z]+\s+)*-(?:c|command)\s+([\s\S]+)$/i);
+      s.match(/^\s*(?:pwsh|powershell)(?:\.exe)?\s+(?:-[a-zA-Z]+\s+)*-(?:c|command)\s+([\s\S]+)$/i) ||
+      s.match(/^\s*cmd(?:\.exe)?\s+(?:\/[a-zA-Z0-9:]+\s+)*\/(?:c|k)\s+([\s\S]+)$/i);
     if (shMatch?.[1]) {
       const inner = unquoteShellArg(shMatch[1]);
       if (inner && inner !== s) {

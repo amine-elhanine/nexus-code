@@ -87,6 +87,18 @@ export function parseLspFrames(buffer: Buffer): { frames: any[]; rest: Buffer } 
   return { frames, rest: work };
 }
 
+export function normalizeLspUriKey(uri: string, platform: NodeJS.Platform = process.platform): string {
+  let decoded = String(uri ?? "");
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch { /* keep raw if malformed percent-encoding */ }
+  decoded = decoded.replace(/\\/g, "/");
+  if (platform === "win32") {
+    decoded = decoded.toLowerCase();
+  }
+  return decoded;
+}
+
 function toLspUri(filePath: string): string {
   return pathToFileURL(path.resolve(filePath)).href;
 }
@@ -141,11 +153,12 @@ class LspServer {
             stdio: ["pipe", "pipe", "pipe"],
           })
         : spawn(spec.command, spec.args, { env, stdio: ["pipe", "pipe", "pipe"] });
-      // Attach an error handler immediately so missing binaries (ENOENT) never
-      // crash the main process with an unhandled EventEmitter 'error' event.
+      // Attach error handlers immediately so missing binaries (ENOENT) or
+      // broken stdin pipes never crash the main process.
       proc.on("error", () => {
         this.closed = true;
       });
+      proc.stdin?.on("error", () => { /* server exited while writing */ });
       return proc;
     } catch {
       return null;
@@ -236,11 +249,11 @@ class LspServer {
     this.buffer = rest;
     for (const frame of frames) {
       if (frame?.method === "textDocument/publishDiagnostics") {
-        const uri = String(frame.params?.uri ?? "");
-        this.diagnostics.set(uri, this.parseDiagnostics(frame.params?.diagnostics));
-        const waiters = this.diagWaiters.get(uri);
+        const uriKey = normalizeLspUriKey(String(frame.params?.uri ?? ""));
+        this.diagnostics.set(uriKey, this.parseDiagnostics(frame.params?.diagnostics));
+        const waiters = this.diagWaiters.get(uriKey);
         if (waiters) {
-          this.diagWaiters.delete(uri);
+          this.diagWaiters.delete(uriKey);
           for (const wake of waiters) wake();
         }
         continue;
@@ -325,8 +338,17 @@ class LspServer {
       await this.notify("textDocument/didClose", { textDocument: { uri } });
       this.openedUris.delete(uri);
     }
+    const ext = path.extname(abs).toLowerCase();
+    const lspLanguageId =
+      ext === ".tsx" ? "typescriptreact"
+      : ext === ".ts" || ext === ".mts" || ext === ".cts" ? "typescript"
+      : ext === ".jsx" ? "javascriptreact"
+      : ext === ".js" || ext === ".mjs" || ext === ".cjs" ? "javascript"
+      : ext === ".c" || ext === ".h" ? "c"
+      : ext === ".cpp" || ext === ".cc" || ext === ".cxx" || ext === ".hpp" ? "cpp"
+      : this.language;
     await this.notify("textDocument/didOpen", {
-      textDocument: { uri, languageId: this.language === "typescript" ? "typescript" : this.language, version: Date.now() % 1_000_000, text },
+      textDocument: { uri, languageId: lspLanguageId, version: Date.now() % 1_000_000, text },
     });
     this.openedUris.add(uri);
     return uri;
@@ -413,28 +435,28 @@ class LspServer {
   }
 
   diagnosticsFor(filePath: string): DiagnosticItem[] {
-    const uri = toLspUri(path.resolve(filePath));
-    return (this.diagnostics.get(uri) ?? []).map((d) => ({ ...d, file: path.relative(this.projectRoot, filePath).replace(/\\/g, "/") }));
+    const uriKey = normalizeLspUriKey(toLspUri(path.resolve(filePath)));
+    return (this.diagnostics.get(uriKey) ?? []).map((d) => ({ ...d, file: path.relative(this.projectRoot, filePath).replace(/\\/g, "/") }));
   }
 
   /** didOpen + wait for publishDiagnostics (resolves early when diagnostics arrive). */
   async collectDiagnostics(filePath: string, waitMs = 1500): Promise<DiagnosticItem[]> {
     const abs = path.resolve(filePath);
-    const uri = toLspUri(abs);
-    this.diagnostics.delete(uri);
+    const uriKey = normalizeLspUriKey(toLspUri(abs));
+    this.diagnostics.delete(uriKey);
     let wake: (() => void) | null = null;
     const arrived = new Promise<void>((resolve) => {
       wake = resolve;
-      let set = this.diagWaiters.get(uri);
+      let set = this.diagWaiters.get(uriKey);
       if (!set) {
         set = new Set();
-        this.diagWaiters.set(uri, set);
+        this.diagWaiters.set(uriKey, set);
       }
       set.add(resolve);
     });
     const openedUri = await this.ensureOpened(filePath, true);
     if (!openedUri) {
-      if (wake) this.diagWaiters.get(uri)?.delete(wake);
+      if (wake) this.diagWaiters.get(uriKey)?.delete(wake);
       return [];
     }
     let timer: NodeJS.Timeout | undefined;
@@ -446,7 +468,7 @@ class LspServer {
       }),
     ]);
     if (timer) clearTimeout(timer);
-    if (wake) this.diagWaiters.get(uri)?.delete(wake);
+    if (wake) this.diagWaiters.get(uriKey)?.delete(wake);
     return this.diagnosticsFor(filePath);
   }
 
@@ -462,12 +484,12 @@ class LspServer {
 
   shutdown(): void {
     if (this.closed) return;
-    this.closed = true;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     try {
-      // exit notification is fire-and-forget; the tree kill is the guarantee.
+      // Send exit while this.closed is still false so notify() writes it.
       void this.notify("exit", {});
     } catch { /* best effort */ }
+    this.closed = true;
     const proc = this.proc;
     this.proc = null;
     if (!proc?.pid) return;
@@ -505,6 +527,7 @@ class LspServer {
 const servers = new Map<string, LspServer>();
 const unavailable = new Set<string>();
 const failedStarts = new Map<string, number>();
+const recordedFailures = new WeakSet<LspServer>();
 
 function serverKey(projectRoot: string, language: LspLanguage): string {
   return `${language}:${path.resolve(projectRoot).toLowerCase()}`;
@@ -513,7 +536,9 @@ function serverKey(projectRoot: string, language: LspLanguage): string {
 async function getLspServer(projectRoot: string, language: LspLanguage): Promise<LspServer | null> {
   const key = serverKey(projectRoot, language);
   if (unavailable.has(key)) return null;
-  const noteFailure = () => {
+  const noteFailure = (failed: LspServer) => {
+    if (recordedFailures.has(failed)) return;
+    recordedFailures.add(failed);
     const attempts = (failedStarts.get(key) ?? 0) + 1;
     failedStarts.set(key, attempts);
     // Two-strike: one slow cold start (AV scan, cold npx) must not disable a
@@ -526,16 +551,16 @@ async function getLspServer(projectRoot: string, language: LspLanguage): Promise
     servers.set(key, server);
     const ok = await server.whenReady;
     if (!ok) {
-      servers.delete(key);
-      noteFailure();
+      if (servers.get(key) === server) servers.delete(key);
+      noteFailure(server);
       return null;
     }
     failedStarts.delete(key);
   } else {
     const ok = await server.whenReady;
     if (!ok) {
-      servers.delete(key);
-      noteFailure();
+      if (servers.get(key) === server) servers.delete(key);
+      noteFailure(server);
       return null;
     }
     server.touch();
@@ -680,25 +705,37 @@ export async function lspRename(
     }
 
     const modifiedFiles: string[] = [];
+    const snapshots = new Map<string, string>();
     let totalEdits = 0;
 
-    for (const [absFile, edits] of Object.entries(editsByFile)) {
-      const resolvedFile = path.resolve(absFile);
-      const fileCmp = isWin ? resolvedFile.toLowerCase() : resolvedFile;
-      if (fileCmp !== rootCmp && !fileCmp.startsWith(`${rootCmp}${path.sep}`)) continue;
-      if (isLegacyStatePath(resolvedFile, resolvedRoot)) {
-        throw new Error(LEGACY_STATE_REJECTION);
+    try {
+      for (const [absFile, edits] of Object.entries(editsByFile)) {
+        const resolvedFile = path.resolve(absFile);
+        const fileCmp = isWin ? resolvedFile.toLowerCase() : resolvedFile;
+        if (fileCmp !== rootCmp && !fileCmp.startsWith(`${rootCmp}${path.sep}`)) continue;
+        if (isLegacyStatePath(resolvedFile, resolvedRoot)) {
+          throw new Error(LEGACY_STATE_REJECTION);
+        }
+        if (!fs.existsSync(resolvedFile)) continue;
+        const content = fs.readFileSync(resolvedFile, "utf8");
+        const next = applyTextDocumentEdits(content, edits);
+        if (next === content) continue;
+        snapshots.set(resolvedFile, content);
+        totalEdits += edits.length;
+        fs.writeFileSync(resolvedFile, next, "utf8");
+        modifiedFiles.push(path.relative(resolvedRoot, resolvedFile).replace(/\\/g, "/"));
+        // The server's cached buffer is now stale: drop it so follow-up
+        // diagnostics/renames re-open the file with the new contents.
+        await server.notifyFileChanged(resolvedFile).catch(() => undefined);
       }
-      if (!fs.existsSync(resolvedFile)) continue;
-      const content = fs.readFileSync(resolvedFile, "utf8");
-      const next = applyTextDocumentEdits(content, edits);
-      if (next === content) continue;
-      totalEdits++;
-      fs.writeFileSync(resolvedFile, next, "utf8");
-      modifiedFiles.push(path.relative(resolvedRoot, resolvedFile).replace(/\\/g, "/"));
-      // The server's cached buffer is now stale: drop it so follow-up
-      // diagnostics/renames re-open the file with the new contents.
-      await server.notifyFileChanged(resolvedFile).catch(() => undefined);
+    } catch (renameErr) {
+      for (const [fileToRestore, prevContent] of snapshots) {
+        try {
+          fs.writeFileSync(fileToRestore, prevContent, "utf8");
+          await server.notifyFileChanged(fileToRestore).catch(() => undefined);
+        } catch { /* best-effort rollback */ }
+      }
+      throw renameErr;
     }
 
     return { success: true, modifiedFiles, totalEdits };

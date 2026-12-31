@@ -10,12 +10,18 @@ import { CompositeAgentBackend, createSkillBackend, type AgentBackend } from "./
 import { createFilesystemTools } from "./agentcore/builtin-file-tools.js";
 import type { ChatClient } from "./agentcore/llm/types.js";
 import type { AgentMiddleware } from "./agentcore/middleware.js";
+import { runToolMiddleware } from "./agentcore/middleware.js";
 import { normalizeToolCallArgs } from "./loop-prevention.js";
 import { createChatModel, getProviderDefinition, resolveModelContextWindow, resolveModelMaxOutput, formatContextWindow, formatTokenCount } from "./providers.js";
 import { compactToolsForSmallModel, isCompactModelProfile, resolveOllamaContextWindow } from "./model-profile.js";
 import { createCodeIntelligenceTools, pickRuntimeCodeTools } from "./code-tools.js";
 import { createEditTools, createQuestionTool, createViewImageTool } from "./edit-tools.js";
 import { createBrowserTools } from "./browser-tool.js";
+import { createVaultTools, createVaultRedactionMiddleware } from "./vault/vault-tools.js";
+import { createScheduleTools } from "./agent/schedule-tools.js";
+import { createGatewayTools } from "./agent/gateway-tools.js";
+import { createExecuteCodeTool } from "./agent/execute-code-tool.js";
+import { createVoiceTool } from "./agent/voice-tool.js";
 import { createDesktopAppsTools } from "./desktop-apps-tool.js";
 import { createAppPluginMcpTools } from "./app-plugins-mcp.js";
 import { buildOpenResourcesPrompt, listAppResources } from "./app-resources-service.js";
@@ -32,9 +38,11 @@ import { expandSlashCommand } from "./custom-commands-service.js";
 import { createSubagentDelegationTool, executeSubagentTask, buildSubagentCatalog, type SubagentItem } from "./subagent-service.js";
 import { getWorkspaceDiffFiles } from "./diff-service.js";
 import { getMcpTools } from "./mcp-service.js";
-import { getAppPluginModes, getConnectedApps, getHooksConfig, getHomeMemory, getRulesConfig, getSkillsConfig, listProviders } from "./store.js";
+import { getAppPluginModes, getConnectedApps, getHooksConfig, getHomeMemory, getRulesConfig, getSkillsConfig, listMcpServers, listProviders } from "./store.js";
+import { promptMatchesEnabledMcp } from "./app-mcp-presets.js";
 import { createHooksMiddleware, dispatchHooks, discoverTrustedHooks } from "./hooks-service.js";
-import { GLOBAL_SKILLS_ROUTE, PROJECT_SKILLS_DIR, SKILL_SOURCE_PRIORITY, SYSTEM_SKILLS_ROUTE, buildSkillMounts, createSkillFilesTool, filterSkillsByMcp, formatSkillNote, globalSkillsDir, listSkills, listSystemSkills, recommendSkills, selectSkills, skillAppliesToMode, skillDirVirtualPath, systemSkillsDir, type SkillInfo, type SkillMode, type SkillSelection } from "./skills-service.js";
+import { GLOBAL_SKILLS_ROUTE, PLUGIN_SKILLS_ROUTE, PROJECT_SKILLS_DIR, SKILL_SOURCE_PRIORITY, SYSTEM_SKILLS_ROUTE, buildSkillMounts, createSkillFilesTool, filterSkillsByMcp, formatSkillNote, globalSkillsDir, listSkills, listSystemSkills, recommendSkills, selectSkills, skillAppliesToMode, skillDirVirtualPath, systemSkillsDir, type SkillInfo, type SkillMode, type SkillSelection } from "./skills-service.js";
+import { globalPluginsDir } from "./plugins-service.js";
 import { createPluginAgentTools } from "./tool-executor.js";
 import { collectDynamicPluginContext } from "./plugin-lifecycle.js";
 import { listCapabilities } from "./capability-registry.js";
@@ -56,6 +64,7 @@ import {
   buildSkillCandidatePrompt,
   buildSkillPatchPrompt,
   createLearnSkillTool,
+  createSkillManageTool,
   deriveDeterministicLessons,
   extractMemoryFacts,
   extractProofOfFixLesson,
@@ -76,6 +85,10 @@ import {
   upsertSkillPatchCandidate,
 } from "./agent/self-improvement.js";
 import { buildUserModel, formatUserModel } from "./user-model.js";
+import { buildPersonaPromptSection } from "./persona-service.js";
+import { createMemoryProvider } from "./memory-provider.js";
+import { activeProfileDir, getAppSettings } from "./store.js";
+import { isProtectedInstructionPath } from "./state-guard.js";
 import { recordRunOutcome } from "./agent/run-telemetry.js";
 import { createSessionSearchTool } from "./session-search.js";
 import { buildHomeTaskContextSummary, createHomeTaskJournal, finishHomeTaskJournal, isHomeTaskContinuation, loadHomeTaskJournal, recordHomeTaskAction, saveHomeTaskJournal, updateHomeTaskContextSummary, type HomeTaskJournal, type HomeTaskPhase } from "./home-task-service.js";
@@ -109,7 +122,7 @@ import { AgentContextRelaunch, MODE_LIMITS, SIMPLE_TASK_LIMIT, HOME_DELIVERABLE_
 import { cleanupHomeScratchFiles } from "./agent/home-files.js";
 import { snapshotHomeFiles, findFreshHomeFiles, SCRATCH_SCRIPT_PATTERN, type HomeFileSnapshot } from "./agent/home-files.js";
 import { appendEntryLog, PROJECT_MEMORY_RUN_LOG_CAP, SESSION_MEMORY_ENTRY_CAP, SESSION_MEMORY_CHAR_CAP } from "./agent/memory-log.js";
-import { prepareContextBudget } from "./agent/context-budget.js";
+import { computeOutputReserve, prepareContextBudget } from "./agent/context-budget.js";
 import { AutonomyBudget, defaultAutonomyBudgetOptions } from "./agent/autonomy-budget.js";
 import { formatTaskGraphSummary, loadTaskGraph, saveTaskGraph } from "./agent/task-graph.js";
 import { DiagnosticRepairMemory } from "./agent/repair-memory.js";
@@ -194,6 +207,13 @@ export async function runProjectAgent(options: {
    * are not in the current context.
    */
   searchSessionHistory?: (query: string, limit?: number) => Promise<string>;
+  /** Optional messaging-gateway context when the run originates from Telegram/Discord/Slack. */
+  gatewayContext?: {
+    channelId: string;
+    chatId: string;
+    kind: string;
+    onFileSent?: (absPath: string) => void;
+  };
   /** Controlled evaluation only: omit selected prompt assets from this run. */
   disabledPromptAssets?: AgentPromptAsset[];
 }) {
@@ -358,6 +378,7 @@ export async function runProjectAgent(options: {
   // needs the full budget, todo tracking and delegation to finish the job.
   const hasResume = Boolean((resumeMessages && resumeMessages.length) || resumeNote);
   const isInChatVisualLane =
+    !options.gatewayContext &&
     profile.contract === "home" &&
     !isGreetingRun &&
     !homeEditReq &&
@@ -389,15 +410,21 @@ export async function runProjectAgent(options: {
   const isNewProject = isNewProjectTask(request);
   const activePluginMode: PluginMode = (skillsMode as PluginMode) || profile.skillsMode;
   const hasPluginMcp = listCapabilities({ kind: "mcp", mode: activePluginMode }).length > 0;
+  const allMcpServers = await listMcpServers().catch(() => []);
+  const enabledMcpServers = allMcpServers.filter((server) => server.enabled);
+  const promptWithResume = `${request} ${resumeNote || ""}`;
+  const matchesEnabledMcp = promptMatchesEnabledMcp(promptWithResume, enabledMcpServers);
+  const externalServicePattern = /\b(github|repository|repositories|issue|pull request|\bprs?\b|slack|notion|jira|linear|drive|gmail|calendar|mcp|database|postgres|sqlite|external|figma|discord|docker|postman|zotero|blender)\b/i;
   const homeNeedsExternalMcp =
     hasPluginMcp ||
-    /\b(github|repository|repositories|issue|pull request|\bprs?\b|slack|notion|jira|linear|drive|gmail|calendar|mcp|database|postgres|sqlite|external)\b/i.test(`${request} ${resumeNote || ""}`);
+    matchesEnabledMcp ||
+    externalServicePattern.test(promptWithResume);
   const skipMcpSetup =
-    shouldSkipMcpForTask(request) ||
+    (shouldSkipMcpForTask(request) && !matchesEnabledMcp) ||
     isGreetingRun ||
     isInChatNoResearchVisual ||
     (profile.scope === "home" && !homeNeedsExternalMcp) ||
-    (taskKind === "code" && !hasPluginMcp && !/\b(github|repository|repositories|issue|pull request|slack|notion|web search|latest|research|external)\b/i.test(`${request} ${resumeNote || ""}`));
+    (taskKind === "code" && !hasPluginMcp && !matchesEnabledMcp && !/\b(github|repository|repositories|issue|pull request|slack|notion|web search|latest|research|external|figma|discord|docker|postman|zotero|blender|linear|mcp)\b/i.test(promptWithResume));
   // Setup I/O (MCP servers, project rules, skills config, repo map) is
   // independent — fetch in parallel instead of serially.
   const [mcpResult, rulesResult, skillsConfig, repoMapSection, projectInstructions] = await Promise.all([
@@ -561,9 +588,10 @@ export async function runProjectAgent(options: {
     }
   };
 
-  const skills = skillsConfig.enabled ? [PROJECT_SKILLS_DIR, GLOBAL_SKILLS_ROUTE, SYSTEM_SKILLS_ROUTE] : [];
+  const skills = skillsConfig.enabled ? [PROJECT_SKILLS_DIR, GLOBAL_SKILLS_ROUTE, SYSTEM_SKILLS_ROUTE, PLUGIN_SKILLS_ROUTE] : [];
   let globalSkillsBackend: AgentBackend | null = null;
   let systemBackend: AgentBackend | null = null;
+  let pluginSkillsBackend: AgentBackend | null = null;
   if (skills.length) {
     globalSkillsBackend = createSkillBackend({
       rootDir: globalSkillsDir(),
@@ -580,6 +608,15 @@ export async function runProjectAgent(options: {
         readOnlyReason: "System skills are read-only",
       });
     } catch { /* no system skills shipped */ }
+    // Global marketplace plugin skills: mounted read-only under /plugin-skills.
+    try {
+      pluginSkillsBackend = createSkillBackend({
+        rootDir: globalPluginsDir(),
+        id: "plugin-skills",
+        readOnly: true,
+        readOnlyReason: "Plugin skills are read-only",
+      });
+    } catch { /* no global plugins installed */ }
   }
   let compositeBackend: AgentBackend = agentBackend as AgentBackend;
   if (skills.length) {
@@ -590,12 +627,16 @@ export async function runProjectAgent(options: {
     // replacement composite would silently drop every gate — plan mode would
     // become writable and the execute tool would lose its approval pipeline.
     if (agentBackend instanceof CompositeAgentBackend) {
-      for (const [prefix, mountBackend] of Object.entries(buildSkillMounts(globalSkillsBackend, systemBackend))) {
+      for (const [prefix, mountBackend] of Object.entries(buildSkillMounts(globalSkillsBackend, systemBackend, pluginSkillsBackend))) {
         agentBackend.mount(prefix, mountBackend);
       }
     } else {
-      const composite = new CompositeAgentBackend({ rootDir: projectRoot, id: `workspace-composite-${sessionId || "run"}` });
-      for (const [prefix, mountBackend] of Object.entries(buildSkillMounts(globalSkillsBackend, systemBackend))) {
+      const composite = new CompositeAgentBackend({
+        rootDir: projectRoot,
+        id: `workspace-composite-${sessionId || "run"}`,
+        primary: agentBackend as AgentBackend,
+      });
+      for (const [prefix, mountBackend] of Object.entries(buildSkillMounts(globalSkillsBackend, systemBackend, pluginSkillsBackend))) {
         composite.mount(prefix, mountBackend);
       }
       compositeBackend = composite;
@@ -711,14 +752,21 @@ export async function runProjectAgent(options: {
   // getAgentBackend), apply_patch, and materialize_skill_files. Full Access
   // mode never asks: mutations run like any other command (guardrail deny
   // lists still apply).
-  const editGate = options.editPolicy === "ask" && !fullAccess
+  // Protected instruction/identity files (AGENTS.md, CLAUDE.md, SOUL.md,
+  // .nexus/MEMORY.md, .nexus/skills/**) always ask for confirmation even in
+  // Auto mode (unless Full Access is explicitly enabled).
+  const editGate = !fullAccess
     ? async (info: { tool: string; files: string[] }) => {
+        const hitsProtected = info.files.some((f) => isProtectedInstructionPath(f, projectRoot));
+        if (options.editPolicy !== "ask" && !hitsProtected) return null;
         const decision = await requestCommandApproval({
           runId: sessionId,
-          approvalKey: "file-edit",
+          approvalKey: hitsProtected ? "protected-instruction-edit" : "file-edit",
           command: `${info.tool} ${info.files.slice(0, 5).join(", ")}${info.files.length > 5 ? ` (+${info.files.length - 5} more)` : ""}`,
           cwd: projectRoot,
-          reason: "Edit approval is on: file changes wait for your confirmation.",
+          reason: hitsProtected
+            ? "Protected instruction or skill file edit requires explicit approval (prompt-injection defense)."
+            : "Edit approval is on: file changes wait for your confirmation.",
         });
         return decision === "deny"
           ? `Edit denied by the user: ${info.tool} on ${info.files.join(", ")} was not approved. Do not retry the same change; explain what you intended instead.`
@@ -780,6 +828,10 @@ export async function runProjectAgent(options: {
   const editTools = mode === "plan" ? [] : createEditTools(projectRoot, { attachedImages: attachments, attachedFiles: importableAttachments ?? attachments, beforeEdit: editGate }).filter((t: any) => profile.applyPatch || t?.name !== "apply_patch");
   // Skill helper scripts run through the workspace: plan mode stays read-only.
   const skillFilesTools = mode === "plan" || !skillsConfig.enabled ? [] : [createSkillFilesTool(eligibleSkillCatalog, projectRoot, { beforeEdit: editGate })];
+  // Secure Vault + human handoff tools: metadata-only vault listing, exact-
+  // origin deterministic vault_fill, and browser_handoff for 2FA/CAPTCHA/
+  // Cloudflare/email-phone checks. Never exposed in plan mode (no mutations).
+  const vaultTools = mode === "plan" ? [] : createVaultTools({ sessionId, scope: profile.scope });
   const questionTool = createQuestionTool(async (questions) => {
     emit("status", `Clarifying questions: ${questions.map((q) => q.header).join(", ")}`);
     if (trajectory) {
@@ -857,7 +909,13 @@ export async function runProjectAgent(options: {
     mode: activePluginMode,
     extraTools: profile.contract === "home" ? [...webSearchTools, ...webFetchTools] : undefined,
     onEvent: (subEvent) => {
-      usage.addSubagent(subEvent.subagent.usage);
+      if (subEvent.type === "subagent_finish" && subEvent.subagent.usage) {
+        if (subEvent.subagent.model && subEvent.subagent.model !== modelName) {
+          usage.addModelUsage(subEvent.subagent.usage, "subagent", subEvent.subagent.model);
+        } else {
+          usage.addSubagent(subEvent.subagent.usage);
+        }
+      }
       const statusLabel = subEvent.subagent.status === "failed" ? "failed" : "completed";
       emit("subagent", subEvent.type === "subagent_start" ? `Delegated task to ${subEvent.subagent.role} subagent` : subEvent.type === "subagent_finish" ? `Subagent [${subEvent.subagent.role}] ${statusLabel}` : `Subagent working...`, undefined, undefined, subEvent.subagent);
     },
@@ -1044,6 +1102,7 @@ export async function runProjectAgent(options: {
   const connectedAppStatuses = await listDesktopAppsStatus({
     connected: await getConnectedApps().catch(() => ({})),
     appPluginModes: await getAppPluginModes().catch(() => ({})),
+    mcpServers: allMcpServers,
   }).catch(() => []);
   const appAllowedInCurrentMode = (app: (typeof connectedAppStatuses)[number]) =>
     !app.mcpServer || appAllowsMode(app.modes, activePluginMode);
@@ -1057,11 +1116,33 @@ export async function runProjectAgent(options: {
   const appResourceSessionId = sessionId || "default";
   const openAppResources = (await listAppResources(appResourceSessionId).catch(() => []))
     .filter((record) => connectedAppIds.includes(record.appId));
+  const activeMcpToolsByServer: Record<string, string[]> = {};
+  for (const tool of mcpTools) {
+    const name = typeof tool?.name === "string" ? tool.name : "";
+    const match = /^mcp__([^_](?:.*?)?)__(.+)$/.exec(name);
+    if (!match) continue;
+    const serverKey = match[1].toLowerCase();
+    if (!activeMcpToolsByServer[serverKey]) activeMcpToolsByServer[serverKey] = [];
+    activeMcpToolsByServer[serverKey].push(name);
+  }
   const connectedAppsContext = [
-    buildConnectedAppsPrompt(modeVisibleAppStatuses),
+    buildConnectedAppsPrompt(modeVisibleAppStatuses, {
+      activeMcpServers: mcpResult.ok ? mcpResult.serverNames : [],
+      activeMcpToolsByServer,
+      mcpWarnings: mcpResult.ok ? mcpResult.warnings : undefined,
+    }),
     buildOpenResourcesPrompt(openAppResources, modeVisibleAppStatuses),
   ].filter(Boolean).join("\n\n");
-  const dynamicContextForPrompt = [dynamicPluginContext, connectedAppsContext].filter(Boolean).join("\n\n");
+  const personaSection = await buildPersonaPromptSection(activeProfileDir(), projectRoot).catch(() => "");
+  const runAppSettings = await getAppSettings().catch(() => ({} as { memoryProvider?: { kind: "builtin" | "honcho" | "mem0"; baseUrl?: string; apiKey?: string; workspaceId?: string; userId?: string } }));
+  const memoryProvider = createMemoryProvider(runAppSettings.memoryProvider, { profileDir: activeProfileDir() });
+  const externalMemoryContext = await memoryProvider
+    .prefetch({ query: request, sessionId, mode: profile.contract === "home" ? "home" : "code" })
+    .catch(() => "");
+  const externalMemorySection = externalMemoryContext.trim()
+    ? `\n\n## External Memory (${memoryProvider.name})\n${externalMemoryContext.trim()}`
+    : "";
+  const dynamicContextForPrompt = [dynamicPluginContext, connectedAppsContext, personaSection, externalMemorySection].filter(Boolean).join("\n\n");
 
   // Resolve model window + compact-model profile BEFORE prompt & tool assembly
   // so small/local models get compact schemas, concise prompts, and tighter caps
@@ -1118,14 +1199,15 @@ export async function runProjectAgent(options: {
       ? await selectRelevantHomeMemorySemantic(memory.projectMemory, request, compactModel ? 1500 : 4000)
       : "";
   // Structured local user model (usage-ranked view of Home memory) injected
-  // into Home prompts under a fixed budget.
+  // into Home prompts (and compactly into Code mode too).
   let userModelText = "";
-  if (profile.memory === "home" && memory.projectMemory) {
+  const userModelSource = profile.memory === "home" ? memory.projectMemory : await getHomeMemory().catch(() => "");
+  if (userModelSource) {
     try {
       const memoryStats = targetTelemetryRoot ? await loadMemoryStats(targetTelemetryRoot) : [];
       userModelText = formatUserModel(
-        buildUserModel(memory.projectMemory, { stats: memoryStats }),
-        compactModel ? 700 : 1400
+        buildUserModel(userModelSource, { stats: memoryStats }),
+        profile.memory === "home" ? (compactModel ? 700 : 1400) : 600
       );
     } catch {
       userModelText = "";
@@ -1142,6 +1224,7 @@ export async function runProjectAgent(options: {
       : {
           ...memory,
           facts: enrichedFacts,
+          ...(userModelText ? { userModel: userModelText } : {}),
         };
   // Memory bullets actually injected into this run's prompt → stable ids for
   // outcome tracking (closed loop: run result updates each fact's pass/fail).
@@ -1182,9 +1265,15 @@ export async function runProjectAgent(options: {
   // blocking the turn; the model collects results via job_status. Same
   // policy/approval pipeline as the foreground execute tool. Not in plan mode
   // (read-only).
+  const pinnedPolicy = (agentBackend as any)?.pinnedCommandPolicy;
   const backgroundTools = mode === "plan"
     ? []
-    : createBackgroundTools({ projectRoot, runId: sessionId, fullAccess });
+    : createBackgroundTools({
+        projectRoot,
+        runId: sessionId,
+        fullAccess,
+        ...(pinnedPolicy ? { policy: pinnedPolicy.policy, policyTrusted: pinnedPolicy.trustedAllow } : {}),
+      });
 
   // Deterministic deliverable engine (Home): standard document formats render
   // from the model's Markdown CONTENT — no model-authored Python, no pip, no
@@ -1213,7 +1302,15 @@ export async function runProjectAgent(options: {
   const imageGenTool = (() => {
     if (mode === "plan" || profile.scope !== "home") return [];
     try {
-      const genTool = createImageGenTool({ projectRoot, provider, beforeEdit: editGate ? (info) => editGate(info) : undefined });
+      const genTool = createImageGenTool({
+        projectRoot,
+        provider,
+        runId: sessionId,
+        beforeEdit: editGate ? (info) => editGate(info) : undefined,
+        onArtifact: (art) => {
+          emit("artifact", `Generated image ${art.filename}`, undefined, undefined, undefined, art);
+        },
+      });
       return genTool ? [genTool] : [];
     } catch {
       return [];
@@ -1230,6 +1327,11 @@ export async function runProjectAgent(options: {
             onLearned: ({ skill, updated }) => {
               emit("status", `${updated ? "Updated" : "Learned"} reusable skill: ${skill.name} (${skill.source})`);
             },
+          }),
+          createSkillManageTool({
+            projectRoot,
+            taskKind: profile.contract === "home" ? "general" : "code",
+            beforeEdit: editGate ? (info) => editGate(info) : undefined,
           }),
         ];
   const sessionSearchTool =
@@ -1271,7 +1373,54 @@ export async function runProjectAgent(options: {
         }),
       ]
     : [];
-  const builtinTools = [...codeTools, ...editTools, ...skillFilesTools, questionTool, ...safeBrowserTools, ...webFetchTools, ...webSearchTools, ...webImageSearchTools, ...webVideoSearchTools, ...homeResearchTool, ...writeMemoryTools, ...learnSkillTool, ...sessionSearchTool, ...backgroundTools, ...homeDeliverableTool, ...inspectArtifactTool, ...imageGenTool, ...viewImageTool, ...dataSandboxTool, ...desktopAppTools];
+  const gatewayContext = options.gatewayContext;
+  const alwaysOnTools = mode === "plan" || compactModel
+    ? (mode !== "plan" && gatewayContext
+        ? createGatewayTools({
+            projectRoot,
+            defaultChannelId: gatewayContext.channelId,
+            defaultChatId: gatewayContext.chatId,
+            onFileSent: gatewayContext.onFileSent,
+          })
+        : [])
+    : [
+        ...createScheduleTools({
+          defaultTarget: profile.contract === "home" ? "home" : "code",
+          defaultProjectRoot: profile.contract === "code" ? projectRoot : undefined,
+        }),
+        ...createGatewayTools({
+          projectRoot,
+          ...(gatewayContext ? {
+            defaultChannelId: gatewayContext.channelId,
+            defaultChatId: gatewayContext.chatId,
+            onFileSent: gatewayContext.onFileSent,
+          } : {}),
+        }),
+        createVoiceTool({ projectRoot, beforeEdit: editGate ? (info) => editGate(info) : undefined }),
+      ];
+  const executeCodePool: any[] = [];
+  let executeCodeMiddlewares: AgentMiddleware[] = [];
+  const executeCodeTool = mode === "plan" || compactModel
+    ? []
+    : [createExecuteCodeTool({
+        projectRoot,
+        getTools: () => executeCodePool,
+        invokeTool: async (target, rawArgs, rpcSignal) => {
+          if (rpcSignal?.aborted) throw rpcSignal.reason instanceof Error ? rpcSignal.reason : new Error("Tool execution cancelled.");
+          const call = { id: `rpc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, name: target.name, args: rawArgs };
+          return runToolMiddleware(
+            executeCodeMiddlewares,
+            { call, tool: target, toolCallId: call.id, runId: sessionId },
+            async (req) => {
+              if (rpcSignal?.aborted) throw rpcSignal.reason instanceof Error ? rpcSignal.reason : new Error("Tool execution cancelled.");
+              return (req.tool ?? target).execute(req.call.args);
+            }
+          );
+        },
+        beforeEdit: editGate ? (info) => editGate(info) : undefined,
+        signal,
+      })];
+  const builtinTools = [...codeTools, ...editTools, ...skillFilesTools, questionTool, ...safeBrowserTools, ...vaultTools, ...webFetchTools, ...webSearchTools, ...webImageSearchTools, ...webVideoSearchTools, ...homeResearchTool, ...writeMemoryTools, ...learnSkillTool, ...sessionSearchTool, ...backgroundTools, ...alwaysOnTools, ...executeCodeTool, ...homeDeliverableTool, ...inspectArtifactTool, ...imageGenTool, ...viewImageTool, ...dataSandboxTool, ...desktopAppTools];
   if (homeDeliverableTool.length) {
     emit("status", "Loaded create_deliverable · deterministic docx/pptx/xlsx/pdf/tex rendering from Markdown content");
   }
@@ -1296,7 +1445,10 @@ export async function runProjectAgent(options: {
     };
     return rules[tm] ? `\n\n${rules[tm]}` : "";
   })();
-  const loopSystemPrompt = `${systemPromptText}${buildSkillsSection(promptSkills, promptSkills.length && skills.length ? [PROJECT_SKILLS_DIR, GLOBAL_SKILLS_ROUTE, SYSTEM_SKILLS_ROUTE] : undefined)}${toolModeDirective}`;
+  const gatewayDirective = gatewayContext
+    ? `\n\n[Messaging Channel Context: ${gatewayContext.kind}] You are replying inside a messaging app (${gatewayContext.kind}), NOT the desktop UI. Write clean, concise, well-structured responses — do NOT emit \`nexus-widget\` blocks or raw HTML UI widgets. Any generated images or deliverable files you save to the workspace are automatically sent to the user as attachments, and you can also call \`send_message({ text, attachment_paths })\` to deliver any workspace image or file immediately.`
+    : "";
+  const loopSystemPrompt = `${systemPromptText}${buildSkillsSection(promptSkills, promptSkills.length && skills.length ? [PROJECT_SKILLS_DIR, GLOBAL_SKILLS_ROUTE, SYSTEM_SKILLS_ROUTE] : undefined)}${toolModeDirective}${gatewayDirective}`;
   const HOME_CHAT_HIDDEN_TOOLS = new Set([
     "execute",
     "run_background",
@@ -1332,6 +1484,7 @@ export async function runProjectAgent(options: {
   const boundTools = compactModel
     ? compactToolsForSmallModel(rawBoundTools, { taskKind, isSimple, requiresPlanGate })
     : rawBoundTools;
+  executeCodePool.push(...boundTools);
 
   // Agent construction is a closure so mid-run provider failover can rebuild
   // the graph around a new chat model — everything else (backend, tools,
@@ -1341,6 +1494,7 @@ export async function runProjectAgent(options: {
   // todo plan is a plain write_todos tool (todoListMiddleware parity); hooks
   // enforcement rides wrapToolCall too.
   const agentMiddlewares: AgentMiddleware[] = [
+    createVaultRedactionMiddleware(),
     loopPreventionMiddleware({
       general: profile.contract === "home",
       outputRequired: Boolean(homeTaskContract?.expectsOutput),
@@ -1352,6 +1506,7 @@ export async function runProjectAgent(options: {
     }),
     ...(hooksMiddleware ? [hooksMiddleware] : []),
   ];
+  executeCodeMiddlewares = agentMiddlewares;
 
   // Context budget + auto-compaction: computed in agent/context-budget.ts
   // (extracted verbatim; no behavior change). All downstream budget/breakdown
@@ -1443,8 +1598,8 @@ export async function runProjectAgent(options: {
     },
     sessionId,
   });
-  const { compactedHistory, promptOverheadTokens, outputReserve } = contextBudget;
-  let { compactionThreshold } = contextBudget;
+  const { compactedHistory, promptOverheadTokens } = contextBudget;
+  let { compactionThreshold, outputReserve } = contextBudget;
   const { systemPromptTokens, mcpToolsTokens, pluginToolsTokens, systemToolsTokens, skillsTokens, metaContextTokens } = contextBudget;
   const { targetBudget, estimatedHistoryTokens, historyBudget, projectedHistoryTokens } = contextBudget;
   const priorMessages: ChatMessage[] = compactedHistory.map((turn) =>
@@ -1572,13 +1727,13 @@ export async function runProjectAgent(options: {
   // Message objects are immutable and reused across supersteps, so a WeakMap
   // estimate makes the repeated scans O(n) total. A recreated object simply
   // misses the cache and is estimated as before.
-  const messageTokensMemo = new WeakMap<object, number>();
+  const messageTokensMemo = new WeakMap<object, { content: unknown; tokens: number }>();
   const estimateMessageTokensMemo = (message: any): number => {
     if (message && typeof message === "object") {
       const hit = messageTokensMemo.get(message);
-      if (hit !== undefined) return hit;
+      if (hit && hit.content === message.content) return hit.tokens;
       const tokens = estimateMessageTokens(message);
-      messageTokensMemo.set(message, tokens);
+      messageTokensMemo.set(message, { content: message.content, tokens });
       return tokens;
     }
     return estimateMessageTokens(message);
@@ -1898,7 +2053,7 @@ export async function runProjectAgent(options: {
           // OR the projected next request crosses the threshold, the next call
           // is expected to fail. Stop at this consistent step boundary,
           // condense, and relaunch — tool results already committed are kept.
-          if (event.messages.length > 2) {
+          if (!event.isFinal && event.messages.length > 2) {
             const projectedTokens = promptOverheadTokens + estimateMessagesTokensMemo(event.messages);
             const measuredTokens = usage.observedInputTokens;
             if (measuredTokens >= compactionThreshold || projectedTokens >= compactionThreshold) {
@@ -1955,7 +2110,10 @@ function formatCallArgsDetail(name: string, args: unknown): string {
   }
   if (name === "read_file" || name === "read_file_range") {
     const p = a.file_path || a.filePath || a.file || a.path || "";
-    const range = a.start_line != null ? ` (lines ${a.start_line}-${a.end_line || ""})` : "";
+    const parts: string[] = [];
+    if (a.start_line != null) parts.push(`lines ${a.start_line}-${a.end_line || ""}`);
+    if (a.offset != null || a.limit != null) parts.push(`offset=${a.offset ?? 0}, limit=${a.limit ?? ""}`);
+    const range = parts.length ? ` (${parts.join("; ")})` : "";
     return p ? `Path: ${p}${range}` : "";
   }
   if (name === "write_file") {
@@ -2173,7 +2331,7 @@ function formatCallArgsDetail(name: string, args: unknown): string {
       emit("status", budgetCheck.reason);
     } else if (budgetCheck.status === "pause") {
       if (budgetCheck.reason) emit("status", budgetCheck.reason);
-      throw new StepBudgetExceededError(autonomyBudget.snapshot().stepsUsed, true);
+      throw new StepBudgetExceededError(autonomyBudget.snapshot().stepsUsed, true, budgetCheck.reason);
     }
     if (sessionId) {
       const now = Date.now();
@@ -2260,8 +2418,14 @@ function formatCallArgsDetail(name: string, args: unknown): string {
               provider.modelContextWindows?.[modelName] ??
               provider.modelContextWindows?.[nextBasename] ??
               resolveModelContextWindow(provider.id, modelName, provider);
+            const nextMaxOutput =
+              settings.maxOutput ??
+              provider.modelMaxOutputs?.[modelName] ??
+              provider.modelMaxOutputs?.[nextBasename] ??
+              resolveModelMaxOutput(provider.id, modelName, provider);
             modelContextWindow = nextWindow;
-            compactionThreshold = computeCompactionThreshold(nextWindow, outputReserve);
+            outputReserve = computeOutputReserve(nextWindow, nextMaxOutput, compactModel);
+            compactionThreshold = computeCompactionThreshold(nextWindow, nextMaxOutput);
             contextMessageBudget = Math.max(1500, compactionThreshold - promptOverheadTokens - outputReserve);
             swapped = true;
           } catch (swapError) {
@@ -2638,13 +2802,26 @@ function formatCallArgsDetail(name: string, args: unknown): string {
         ? `\n\nWorking plan so far:\n${lastPlanItems.map((p) => `- [${p.status === "completed" ? "x" : " "}] ${p.content} (${p.status})`).join("\n")}`
         : "";
       const doomTool = retryIsDoom ? (runError as DoomLoopError).toolName || "tool" : null;
+      const hardPauseReason =
+        runError instanceof StepBudgetExceededError && runError.isHardPause && runError.reason
+          ? runError.reason
+          : null;
       const budgetNote = budgetExtensions > 0
         ? ` I extended the step budget ${budgetExtensions} time${budgetExtensions === 1 ? "" : "s"} automatically before pausing.`
         : "";
       const partial = retryIsDoom
         ? `I got stuck repeating the same ${doomTool} call without making progress, so I stopped instead of looping forever. Progress is checkpointed — say "continue" and I will resume with a different approach.${planSummary}`
-        : `I paused because this run used its entire step budget${budgetNote}. Progress is checkpointed — say "continue" and I will resume from where I stopped instead of restarting.${planSummary}`;
-      emit("error", retryIsDoom ? `Stuck repeating ${doomTool} — stopped to avoid an infinite loop after ${toolCallCount} tool calls. Say "continue" to resume differently.` : `Step budget exhausted after ${budgetExtensions} automatic extension${budgetExtensions === 1 ? "" : "s"} (${outerLimit} graph steps; ${toolCallCount} tool calls). Progress saved — say "continue" to resume.`);
+        : hardPauseReason
+          ? `I paused because ${hardPauseReason} Progress is checkpointed — say "continue" and I will resume from where I stopped instead of restarting.${planSummary}`
+          : `I paused because this run used its entire step budget${budgetNote}. Progress is checkpointed — say "continue" and I will resume from where I stopped instead of restarting.${planSummary}`;
+      emit(
+        "error",
+        retryIsDoom
+          ? `Stuck repeating ${doomTool} — stopped to avoid an infinite loop after ${toolCallCount} tool calls. Say "continue" to resume differently.`
+          : hardPauseReason
+            ? `Run paused: ${hardPauseReason} (${toolCallCount} tool calls). Progress saved — say "continue" to resume.`
+            : `Step budget exhausted after ${budgetExtensions} automatic extension${budgetExtensions === 1 ? "" : "s"} (${outerLimit} graph steps; ${toolCallCount} tool calls). Progress saved — say "continue" to resume.`,
+      );
       if (trajectory) await trajectory.log({ source: "SYSTEM", type: "STATUS", content: retryIsDoom ? `Doom-loop breaker fired on ${doomTool}; checkpoint saved for resume.` : `Recursion limit hit at ${outerLimit} after ${budgetExtensions} extensions; checkpoint saved for resume.` });
       const partialUsage = usage.finalize(modelName, estimatedFallbackInputTokens, 0);
       void dispatchHooks(projectRoot, hooks, "run:end", { request, mode, projectRoot, runId: sessionId, verification: "interrupted" }).catch(() => undefined);
@@ -2844,7 +3021,7 @@ function formatCallArgsDetail(name: string, args: unknown): string {
           name: "Implementation Plan",
         });
         emit("artifact", `Generated Implementation Plan`, undefined, undefined, undefined, artifact);
-      } else if (mode === "auto") {
+      } else if (mode === "auto" && profile.contract !== "home") {
         const diffFiles = lastDiffFiles ?? await getWorkspaceDiffFiles(projectRoot);
         if (diffFiles.length > 0) {
           const changedSummary = `### Files Modified (${diffFiles.length})\n` + diffFiles.map((d) => `- \`${d.path}\` (+${d.additions} / -${d.deletions})`).join("\n");
@@ -3148,6 +3325,15 @@ function formatCallArgsDetail(name: string, args: unknown): string {
       })();
     }
   }
+
+  void memoryProvider
+    .syncTurn({
+      userMessage: String(request || ""),
+      assistantMessage: String(result.response || ""),
+      sessionId,
+      mode: profile.contract === "home" ? "home" : "code",
+    })
+    .catch(() => undefined);
 
   return {
     // Session memory is a compact pointer, NOT a transcript copy: the full

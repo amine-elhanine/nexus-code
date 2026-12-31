@@ -192,7 +192,7 @@ function summaryToMarkdown(summary: NotebookSummary): string {
 }
 
 /** Right-panel Studio: output-type tiles on top, generation composer, outputs below. */
-function StudioPanel({ generating, generatingQuiz, generatingFlashcards, generatingMindmap, generatingSummary, generatingAudio, hasSources, docSteps, quizSteps, fichesSteps, mapSteps, summarySteps, onGenerate, onCancelGeneration, onGenerateQuiz, onGenerateFlashcards, onGenerateMindmap, onGenerateSummary, onGenerateAudio }: {
+function StudioPanel({ generating, generatingQuiz, generatingFlashcards, generatingMindmap, generatingSummary, generatingAudio, hasSources, docSteps, quizSteps, fichesSteps, mapSteps, summarySteps, audioSteps = [], onGenerate, onCancelGeneration, onGenerateQuiz, onGenerateFlashcards, onGenerateMindmap, onGenerateSummary, onGenerateAudio }: {
   generating: boolean;
   generatingQuiz: boolean;
   generatingFlashcards: boolean;
@@ -205,6 +205,7 @@ function StudioPanel({ generating, generatingQuiz, generatingFlashcards, generat
   fichesSteps: string[];
   mapSteps: string[];
   summarySteps: string[];
+  audioSteps?: string[];
   onGenerate: (kind: NotebookDocument["kind"], format: NotebookDocument["format"], prompt: string) => void;
   onCancelGeneration: (kind: "document" | "quiz" | "flashcards" | "mindmap" | "summary" | "audio") => void;
   onGenerateQuiz: (topic: string, count: number, quizType: NotebookQuizType) => void;
@@ -236,7 +237,7 @@ function StudioPanel({ generating, generatingQuiz, generatingFlashcards, generat
   ] as const;
 
   const busy = kind === "quiz" ? generatingQuiz : kind === "fiches" ? generatingFlashcards : kind === "mindmap" ? generatingMindmap : kind === "summary" ? generatingSummary : kind === "audio" ? generatingAudio : generating;
-  const steps = kind === "quiz" ? quizSteps : kind === "fiches" ? fichesSteps : kind === "mindmap" ? mapSteps : kind === "summary" ? summarySteps : docSteps;
+  const steps = kind === "quiz" ? quizSteps : kind === "fiches" ? fichesSteps : kind === "mindmap" ? mapSteps : kind === "summary" ? summarySteps : kind === "audio" ? audioSteps : docSteps;
   const activeGenerations: Array<{ kind: "document" | "quiz" | "flashcards" | "mindmap" | "summary" | "audio"; label: string; running: boolean }> = [
     { kind: "document", label: "document", running: generating },
     { kind: "audio", label: "audio overview", running: generatingAudio },
@@ -449,6 +450,7 @@ export function NotebookView({
   fichesSteps,
   mapSteps,
   summarySteps,
+  audioSteps = [],
   onGenerateDocument,
   onCancelGeneration,
   onGenerateQuiz,
@@ -539,6 +541,7 @@ export function NotebookView({
   fichesSteps: string[];
   mapSteps: string[];
   summarySteps: string[];
+  audioSteps?: string[];
   onGenerateDocument: (kind: NotebookDocument["kind"], format: NotebookDocument["format"], prompt: string) => void;
   onCancelGeneration: (kind: "document" | "quiz" | "flashcards" | "mindmap" | "summary" | "audio") => void;
   onGenerateQuiz: (topic: string, count: number, quizType: NotebookQuizType) => void;
@@ -1755,6 +1758,7 @@ export function NotebookView({
                     sessionUsage={notebookSessionUsage}
                     contextUsage={notebookContextUsage}
                     activeSessionId={activeChat?.id}
+                    canCompact={false}
                   />
                 </div>
                 <button className={`send-button${asking ? " stop" : ""}`} disabled={(!asking && !draft.trim()) || (!hasProvider && !asking)} onClick={asking ? onStop : onAsk} title={asking ? "Stop" : "Ask notebook"}>
@@ -1794,6 +1798,7 @@ export function NotebookView({
                 fichesSteps={fichesSteps}
                 mapSteps={mapSteps}
                 summarySteps={summarySteps}
+                audioSteps={audioSteps}
                 onGenerate={onGenerateDocument}
                 onCancelGeneration={onCancelGeneration}
                 onGenerateQuiz={onGenerateQuiz}
@@ -1818,7 +1823,7 @@ export function NotebookView({
                   </div>
                 ))}
                 {summaries.map((summary) => (
-                  <div className="nb-output-row clickable" key={summary.id} onClick={() => { setViewDocId(null); setViewNoteId(null); setViewQuizId(null); setViewFichesId(null); setViewMapId(null); setViewSummaryId(summary.id); }} title="Read this summary">
+                  <div className="nb-output-row clickable" key={summary.id} onClick={() => { setViewDocId(null); setViewNoteId(null); setViewQuizId(null); setViewFichesId(null); setViewMapId(null); setViewAudioId(null); setViewSummaryId(summary.id); }} title="Read this summary">
                     <span className="nb-output-icon tone-summary"><Sparkles size={13} /></span>
                     <div className="nb-output-main">
                       <strong className="nb-output-title">{summary.title}</strong>
@@ -1828,7 +1833,7 @@ export function NotebookView({
                   </div>
                 ))}
                 {mindmaps.map((map) => (
-                  <div className="nb-output-row clickable" key={map.id} onClick={() => { setViewDocId(null); setViewNoteId(null); setViewQuizId(null); setViewFichesId(null); setViewSummaryId(null); setViewMapId(map.id); }} title="Open this mind map">
+                  <div className="nb-output-row clickable" key={map.id} onClick={() => { setViewDocId(null); setViewNoteId(null); setViewQuizId(null); setViewFichesId(null); setViewSummaryId(null); setViewAudioId(null); setViewMapId(map.id); }} title="Open this mind map">
                     <span className="nb-output-icon tone-mindmap"><Network size={13} /></span>
                     <div className="nb-output-main">
                       <strong className="nb-output-title">{map.title}</strong>
@@ -1838,7 +1843,7 @@ export function NotebookView({
                   </div>
                 ))}
                 {flashcards.map((set) => (
-                  <div className="nb-output-row clickable" key={set.id} onClick={() => { setViewDocId(null); setViewNoteId(null); setViewQuizId(null); setViewMapId(null); setViewSummaryId(null); setViewFichesId(set.id); }} title="Study these flashcards">
+                  <div className="nb-output-row clickable" key={set.id} onClick={() => { setViewDocId(null); setViewNoteId(null); setViewQuizId(null); setViewMapId(null); setViewSummaryId(null); setViewAudioId(null); setViewFichesId(set.id); }} title="Study these flashcards">
                     <span className="nb-output-icon tone-flashcards"><Layers size={13} /></span>
                     <div className="nb-output-main">
                       <strong className="nb-output-title">{set.title}</strong>
@@ -1848,7 +1853,7 @@ export function NotebookView({
                   </div>
                 ))}
                 {quizzes.map((quiz) => (
-                  <div className="nb-output-row clickable" key={quiz.id} onClick={() => { setViewDocId(null); setViewNoteId(null); setViewFichesId(null); setViewMapId(null); setViewSummaryId(null); setViewQuizId(quiz.id); }} title="Take this quiz">
+                  <div className="nb-output-row clickable" key={quiz.id} onClick={() => { setViewDocId(null); setViewNoteId(null); setViewFichesId(null); setViewMapId(null); setViewSummaryId(null); setViewAudioId(null); setViewQuizId(quiz.id); }} title="Take this quiz">
                     <span className="nb-output-icon tone-quiz"><HelpCircle size={13} /></span>
                     <div className="nb-output-main">
                       <strong className="nb-output-title">{quiz.title}</strong>
@@ -1858,7 +1863,7 @@ export function NotebookView({
                   </div>
                 ))}
                 {documents.map((doc) => (
-                  <div className="nb-output-row clickable" key={doc.id} onClick={() => { setViewNoteId(null); setViewQuizId(null); setViewFichesId(null); setViewMapId(null); setViewSummaryId(null); setViewDocId(doc.id); }} title="Open in window">
+                  <div className="nb-output-row clickable" key={doc.id} onClick={() => { setViewNoteId(null); setViewQuizId(null); setViewFichesId(null); setViewMapId(null); setViewSummaryId(null); setViewAudioId(null); setViewDocId(doc.id); }} title="Open in window">
                     <span className="nb-output-icon tone-doc"><FileText size={13} /></span>
                     <div className="nb-output-main">
                       <strong className="nb-output-title">{doc.title}</strong>
@@ -1869,7 +1874,7 @@ export function NotebookView({
                   </div>
                 ))}
                 {notes.map((note) => (
-                  <div className="nb-output-row clickable" key={note.id} onClick={() => { setViewDocId(null); setViewQuizId(null); setViewFichesId(null); setViewMapId(null); setViewSummaryId(null); setViewNoteId(note.id); }} title="Open in window">
+                  <div className="nb-output-row clickable" key={note.id} onClick={() => { setViewDocId(null); setViewQuizId(null); setViewFichesId(null); setViewMapId(null); setViewSummaryId(null); setViewAudioId(null); setViewNoteId(note.id); }} title="Open in window">
                     <span className="nb-output-icon tone-note"><FileText size={13} /></span>
                     <div className="nb-output-main">
                       <strong className="nb-output-title">{note.title}</strong>
@@ -1878,7 +1883,7 @@ export function NotebookView({
                     <button className="nb-output-menu" onClick={(e) => { e.stopPropagation(); onDeleteNote(note); }} title="Delete note"><MoreVertical size={13} /></button>
                   </div>
                 ))}
-                {!documents.length && !notes.length && !quizzes.length && !flashcards.length && !mindmaps.length && !summaries.length && (
+                {!audioOverviews.length && !documents.length && !notes.length && !quizzes.length && !flashcards.length && !mindmaps.length && !summaries.length && (
                   <div className="notebook-empty-box" style={{ padding: '16px 12px' }}>
                     <Sparkles size={20} />
                     <p>No outputs yet</p>

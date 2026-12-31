@@ -1,37 +1,71 @@
-// Verifies the CSS split kept all content: original (minus standalone
-// chapter-comment lines, which were consumed as file titles) must equal the
-// concatenation of the part files, ignoring whitespace.
+// Forward integrity check for the split CSS cascade:
+//   1. Every @import in src/styles-additions.css points to an existing non-empty file.
+//   2. Every *.css file in src/styles/additions/ is imported (zero orphans).
+//   3. Zero duplicate @import entries in src/styles-additions.css.
+//   4. Every @import in src/styles/app-cascade.css resolves to an existing file.
 import fs from "node:fs";
-import { execSync } from "node:child_process";
 import path from "node:path";
 
 const root = process.cwd();
-const outDir = path.join(root, "src", "styles", "additions");
-const orig = execSync("git show 1f494b7:src/styles-additions.css", { cwd: root, maxBuffer: 64e6 }).toString("utf8");
+const additionsDir = path.join(root, "src", "styles", "additions");
+const additionsEntry = path.join(root, "src", "styles-additions.css");
+const cascadeEntry = path.join(root, "src", "styles", "app-cascade.css");
 
-const isStandaloneComment = (l) => {
-  // Exactly the splitter's marker rule (incl. the @/digit lookaheads):
-  return /^\/\*\s*(?!\@)(?!\d)([^\n*]{3,70}?)\s*\*\/\s*$/.test(l);
-};
-const kept = [];
-for (const line of orig.split(/\r?\n/)) {
-  if (isStandaloneComment(line)) continue; // consumed as section titles
-  kept.push(line);
+const errors = [];
+
+function parseImports(filePath) {
+  const content = fs.readFileSync(filePath, "utf8");
+  const imports = [];
+  for (const match of content.matchAll(/@import\s+["']([^"']+)["']\s*;/g)) {
+    imports.push(match[1]);
+  }
+  return imports;
 }
-const a = kept.join("\n").replace(/\s+/g, "");
 
-const parts = fs.readdirSync(outDir).filter((f) => f.endsWith(".css")).sort().map((f) =>
-  fs.readFileSync(path.join(outDir, f), "utf8"));
-const b = parts.join("\n").replace(/\s+/g, "");
-
-console.log(`orig(minus headers)=${a.length} parts=${b.length}`);
-if (a === b) {
-  console.log("MATCH: split preserved all rule content (headers consumed as titles).");
-  process.exit(0);
+const additionImports = parseImports(additionsEntry);
+const seen = new Set();
+const importedNames = new Set();
+for (const spec of additionImports) {
+  if (seen.has(spec)) {
+    errors.push(`Duplicate @import in src/styles-additions.css: ${spec}`);
+  }
+  seen.add(spec);
+  const resolved = path.resolve(path.dirname(additionsEntry), spec);
+  if (!fs.existsSync(resolved)) {
+    errors.push(`Missing file imported by src/styles-additions.css: ${spec}`);
+    continue;
+  }
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile() || stat.size === 0) {
+    errors.push(`Empty or invalid CSS file imported by src/styles-additions.css: ${spec}`);
+  }
+  if (path.dirname(resolved) === additionsDir) {
+    importedNames.add(path.basename(resolved));
+  }
 }
-let i = 0;
-while (i < Math.min(a.length, b.length) && a[i] === b[i]) i++;
-console.log(`MISMATCH at stripped-index ${i}`);
-console.log("orig context:", JSON.stringify(a.slice(Math.max(0, i - 90), i + 90)));
-console.log("part context:", JSON.stringify(b.slice(Math.max(0, i - 90), i + 90)));
-process.exit(1);
+
+const diskFiles = fs.readdirSync(additionsDir).filter((f) => f.endsWith(".css")).sort();
+for (const file of diskFiles) {
+  if (!importedNames.has(file)) {
+    errors.push(`Orphaned CSS file not imported in src/styles-additions.css: src/styles/additions/${file}`);
+  }
+}
+
+const cascadeImports = parseImports(cascadeEntry);
+for (const spec of cascadeImports) {
+  const resolved = path.resolve(path.dirname(cascadeEntry), spec);
+  if (!fs.existsSync(resolved)) {
+    errors.push(`Missing file imported by src/styles/app-cascade.css: ${spec}`);
+  }
+}
+
+if (errors.length > 0) {
+  console.error(`CSS integrity check failed (${errors.length} issue${errors.length === 1 ? "" : "s"}):`);
+  for (const err of errors) console.error(`  - ${err}`);
+  process.exit(1);
+}
+
+console.log(
+  `CSS OK: ${diskFiles.length} split files in src/styles/additions/ imported cleanly, ` +
+  `${cascadeImports.length} cascade imports verified.`
+);

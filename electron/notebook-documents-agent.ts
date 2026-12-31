@@ -11,7 +11,7 @@ import {
   type NotebookDocument,
   type RankedPassage,
 } from "./notebook-documents.js";
-import type { NotebookSourceCitation } from "./notebook-store.js";
+import { ensureNotebookAlive, type NotebookSourceCitation } from "./notebook-store.js";
 
 // Skill-based generation WITH the Home-style tool-calling agent loop
 // (runProjectAgent, taskKind "general"): the model reads EVIDENCE.md plus the
@@ -174,14 +174,23 @@ export async function generateNotebookDocumentViaAgent(
     throw new Error(`${lib} install failed: ${installed.output.slice(-400)}`);
   }
 
+  ensureNotebookAlive(notebookId);
   const root = docsDir(notebookId);
   const workDir = path.join(root, ".work", workId);
   await fs.mkdir(workDir, { recursive: true });
   const evidenceText = evidenceMarkdown(evidence);
   await fs.writeFile(path.join(workDir, "EVIDENCE.md"), evidenceText, "utf8");
 
-  const outFile = `${isSlides ? "presentation" : "report"}_${workId}.${ext}`;
-  const artifact = isSlides ? "presentation (.pptx)" : ext === "pdf" ? "PDF report (.pdf)" : "Word report (.docx)";
+  const outFile = `${isSlides ? "presentation" : ext === "xlsx" ? "spreadsheet" : "report"}_${workId}.${ext}`;
+  const artifact = isSlides
+    ? "presentation (.pptx)"
+    : ext === "pdf"
+      ? "PDF report (.pdf)"
+      : ext === "xlsx"
+        ? "Excel spreadsheet (.xlsx)"
+        : ext === "md"
+          ? "Markdown report (.md)"
+          : "Word report (.docx)";
 
   // Test seam (mirrors the old single-shot path): deterministic callers can
   // inject `generate` to skip the LLM agent loop entirely.
@@ -282,14 +291,15 @@ async function finishDeliverable(
   ctx: { root: string; workDir: string; workId: string; outFile: string; ext: string; isSlides: boolean; py: string; t0: number; title: string; status: (t: string) => void }
 ): Promise<NotebookDocument> {
   const { root, workDir, workId, outFile, ext, isSlides, py, t0, title, status } = ctx;
-  const produced = await findDeliverable([root, workDir], path.join(root, outFile), ext, t0);
+  const produced = await findDeliverable([workDir], path.join(workDir, outFile), ext, t0);
   if (!produced) {
     throw new Error(`Agent ran but no .${ext} file appeared.`);
   }
   const buffer = await fs.readFile(produced);
 
-  const finalName = `${safeStem(title, isSlides ? "presentation" : "report")}_${workId.slice(-6)}.${ext}`;
+  const finalName = `${safeStem(title, isSlides ? "presentation" : ext === "xlsx" ? "spreadsheet" : "report")}_${workId.slice(-6)}.${ext}`;
   const finalAbs = path.join(root, finalName);
+  ensureNotebookAlive(notebookId);
   if (produced !== finalAbs) {
     await fs.rename(produced, finalAbs);
   }

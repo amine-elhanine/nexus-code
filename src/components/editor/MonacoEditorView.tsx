@@ -1,11 +1,11 @@
 import React, { useState, useRef, useEffect } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import {
-  FileCode2, Save, X, Eye, Code2, GitBranch, WrapText, Map,
-  FileJson, FileText, Sparkles
+  FileCode2, Save, X, Code2, WrapText, Map
 } from "lucide-react";
 import "../../utils/monaco-setup.js";
 import { getStoredThemeId, isThemeLight } from "../../state/theme.js";
+import { fileIcon } from "../../utils/format.js";
 
 interface MonacoEditorViewProps {
   activeFile: string;
@@ -15,7 +15,11 @@ interface MonacoEditorViewProps {
   content: string;
   setContent: (content: string) => void;
   dirty: boolean;
+  dirtyFiles?: Record<string, boolean>;
   save: () => void;
+  onSelectFile?: (filePath: string) => void;
+  onCloseFile?: (filePath: string) => void;
+  leadingControl?: React.ReactNode;
   revealLocation?: { path: string; line: number; column?: number; nonce: number } | null;
 }
 
@@ -74,13 +78,17 @@ function detectLanguage(filePath: string): string {
 
 export const MonacoEditorView: React.FC<MonacoEditorViewProps> = ({
   activeFile,
-  openFiles: _openFiles,
-  setActiveFile: _setActiveFile,
+  openFiles,
+  setActiveFile,
   setOpenFiles: _setOpenFiles,
   content,
   setContent,
   dirty,
+  dirtyFiles,
   save,
+  onSelectFile,
+  onCloseFile,
+  leadingControl,
   revealLocation,
 }) => {
   const [wordWrap, setWordWrap] = useState<"on" | "off">("on");
@@ -88,6 +96,7 @@ export const MonacoEditorView: React.FC<MonacoEditorViewProps> = ({
   const [isLight, setIsLight] = useState(() => isThemeLight(getStoredThemeId()));
   const editorRef = useRef<any>(null);
   const monacoRef = useRef<any>(null);
+  const tabsScrollRef = useRef<HTMLDivElement | null>(null);
   // Ctrl+S is registered once at mount; a plain closure would capture the
   // FIRST render's save/fileContent and silently write stale buffer content.
   const saveRef = useRef(save);
@@ -181,25 +190,91 @@ export const MonacoEditorView: React.FC<MonacoEditorViewProps> = ({
     });
   };
 
+  const handleTabsWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY !== 0 && tabsScrollRef.current) {
+      tabsScrollRef.current.scrollLeft += e.deltaY;
+    }
+  };
+
+  const renderOpenTabsBar = () => {
+    if (openFiles.length === 0 && !leadingControl) return null;
+    return (
+      <div className="monaco-open-tabs-bar">
+        {leadingControl && <div className="monaco-open-tabs-leading">{leadingControl}</div>}
+        <div
+          className="monaco-open-tabs-scroll"
+          ref={tabsScrollRef}
+          onWheel={handleTabsWheel}
+        >
+          {openFiles.map((filePath) => {
+            const base = filePath.split("/").pop() || filePath;
+            const isActive = filePath === activeFile;
+            const isTabDirty = Boolean(dirtyFiles?.[filePath] || (isActive && dirty));
+            return (
+              <div
+                key={filePath}
+                role="button"
+                tabIndex={0}
+                className={`monaco-open-tab ${isActive ? "active" : ""}`}
+                onClick={() => (onSelectFile ? onSelectFile(filePath) : setActiveFile(filePath))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    if (onSelectFile) onSelectFile(filePath);
+                    else setActiveFile(filePath);
+                  }
+                }}
+                title={filePath}
+              >
+                <span className="monaco-open-tab-icon">{fileIcon(base) || <FileCode2 size={12} />}</span>
+                <span className="monaco-open-tab-name">{base}</span>
+                {isTabDirty && (
+                  <span className="monaco-dirty-dot" title="Unsaved changes">●</span>
+                )}
+                {onCloseFile && (
+                  <button
+                    type="button"
+                    className="monaco-open-tab-close"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseFile(filePath);
+                    }}
+                    title={`Close ${base}`}
+                    aria-label={`Close ${base}`}
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
   if (!activeFile) {
     return (
-      <div className="monaco-empty-state">
-        <Code2 size={32} className="monaco-empty-icon" />
-        <h3>No file open</h3>
-        <p>Select a file from the explorer on the left to view or edit code.</p>
+      <div className="monaco-editor-container">
+        {renderOpenTabsBar()}
+        <div className="monaco-empty-state">
+          <Code2 size={32} className="monaco-empty-icon" />
+          <h3>No file open</h3>
+          <p>Select a file from the explorer to view or edit code.</p>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="monaco-editor-container">
-      {/* Compact active file breadcrumb + toolbar (tabs live in the right sidebar strip) */}
+      {renderOpenTabsBar()}
+
+      {/* Compact active file breadcrumb + toolbar */}
       <div className="monaco-tab-bar">
-        <div className="monaco-tab-list" style={{ alignItems: "center", gap: 6, paddingLeft: 10 }}>
-          <FileCode2 size={13} className="monaco-tab-icon" />
-          <span className="monaco-tab-title" title={activeFile} style={{ fontSize: 12, opacity: 0.88 }}>
-            {activeFile}
-          </span>
+        <div className="monaco-breadcrumb" title={activeFile}>
+          <FileCode2 size={12} className="monaco-tab-icon" />
+          <span className="monaco-tab-title">{activeFile}</span>
           {dirty && <span className="monaco-dirty-dot" title="Unsaved changes">●</span>}
         </div>
 

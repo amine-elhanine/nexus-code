@@ -51,12 +51,25 @@ function parseOriginalAndModified(patch: string, currentContent: string): { orig
   if (!patch) return { original: currentContent, modified: currentContent };
 
   const lines = patch.split("\n");
-  const isNewFile = lines.some((l) => l.startsWith("--- /dev/null"));
+  let isNewFile = false;
+  let inHunk = false;
   const origLines: string[] = [];
   const modLines: string[] = [];
 
   for (const line of lines) {
-    if (line.startsWith("---") || line.startsWith("+++") || line.startsWith("@@")) continue;
+    if (line.startsWith("diff --git ")) {
+      inHunk = false;
+      continue;
+    }
+    if (line.startsWith("@@")) {
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk) {
+      if (line.startsWith("--- /dev/null")) isNewFile = true;
+      continue;
+    }
+    if (line.startsWith("\\ No newline at end of file")) continue;
     if (line.startsWith("-")) {
       origLines.push(line.slice(1));
     } else if (line.startsWith("+")) {
@@ -102,6 +115,9 @@ export const MonacoDiffModal: React.FC<MonacoDiffModalProps> = ({
 
   useEffect(() => {
     let active = true;
+    setLoading(true);
+    setOriginalCode("");
+    setModifiedCode("");
     async function loadCurrent() {
       try {
         const api = window.nexus;
@@ -143,10 +159,10 @@ export const MonacoDiffModal: React.FC<MonacoDiffModalProps> = ({
         {/* Header */}
         <div className="modal-card-head monaco-diff-card-head">
           <div className="daemons-title-row">
-            <GitBranch size={16} className="text-purple-400" />
+            <GitBranch size={16} style={{ color: "var(--purple, #c084fc)" }} />
             <h3 style={{ margin: 0, fontSize: "15px" }}>{fileName}</h3>
             <span className="diff-stats-pill">
-              <b className="text-emerald-400">+{additions}</b> / <em className="text-rose-400">−{deletions}</em>
+              <b style={{ color: "var(--diff-add-text, #34d399)" }}>+{additions}</b> / <em style={{ color: "var(--diff-del-text, #eb808a)", fontStyle: "normal" }}>−{deletions}</em>
             </span>
             <span className="monaco-lang-badge">{language}</span>
           </div>
@@ -220,7 +236,7 @@ export const MonacoDiffModal: React.FC<MonacoDiffModalProps> = ({
             />
           ) : (
             <div className="monaco-empty-state">
-              <FileCode size={28} className="spin text-purple-400" />
+              <FileCode size={28} className="spin" style={{ color: "var(--purple, #c084fc)" }} />
               <span>Loading visual diff...</span>
             </div>
           )}

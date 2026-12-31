@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { writeFileAtomic } from "../atomic-write.js";
+import { vaultService } from "../vault/vault-service.js";
 
 export type RunFeedback = "none" | "undone" | "accepted" | "positive" | "negative";
 
@@ -87,7 +88,7 @@ export function redactSecrets(text: string): string {
     /\b([A-Z0-9_]*(?:API_KEY|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|ACCESS_TOKEN|REFRESH_TOKEN|AUTH_TOKEN|PASSWORD|PASSWD|DATABASE_URL))\b(\s*[:=]\s*)(?:"[^"\r\n]{4,}"|'[^'\r\n]{4,}'|[^\s"'`,;]{6,})/gi,
     "$1$2[REDACTED]"
   );
-  return out;
+  return vaultService.redactSecrets(out);
 }
 
 export function telemetryOutcomesPath(projectRoot: string): string {

@@ -179,9 +179,9 @@ export class DaemonService {
     });
   }
 
-  // True while something accepts TCP connections on the port.
+  // True while something accepts TCP connections on the port (IPv4 or IPv6 loopback).
   private static isPortInUse(port: number, timeoutMs = 600): Promise<boolean> {
-    return new Promise((resolve) => {
+    const probe = (host: string) => new Promise<boolean>((resolve) => {
       let done = false;
       const finish = (inUse: boolean) => {
         if (done) return;
@@ -203,8 +203,9 @@ export class DaemonService {
         socket.destroy();
         finish(false);
       });
-      socket.connect(port, "127.0.0.1");
+      socket.connect(port, host);
     });
+    return Promise.all([probe("127.0.0.1"), probe("::1")]).then(([v4, v6]) => v4 || v6);
   }
 
   private static async waitForPortFree(port: number, timeoutMs: number): Promise<boolean> {
@@ -436,7 +437,7 @@ export class DaemonService {
   public async removeDaemon(id: string): Promise<boolean> {
     const active = this.daemons.get(id);
     if (!active) return false;
-    if (active.process?.pid) {
+    if (active.process?.pid || active.info.port) {
       await this.stopDaemon(id);
     }
     active.listeners.clear();

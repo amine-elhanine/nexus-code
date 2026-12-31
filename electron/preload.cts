@@ -8,6 +8,11 @@ type AgentEvent = { type: "status" | "tool" | "token" | "assistant" | "plan" | "
 // main-owned state and cannot be written from the renderer.
 type SessionPatch = { title?: string; model?: { providerId?: string; model?: string; effort?: string } | undefined };
 const invoke = (channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, ...args);
+const subscribe = <T,>(channel: string, listener: (payload: T) => void) => {
+  const handler = (_event: IpcRendererEvent, payload: T) => listener(payload);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+};
 
 const nexusApi = {
   listProjects: () => invoke("projects:list"),
@@ -16,6 +21,7 @@ const nexusApi = {
   createProject: (name: string, root: string) => invoke("project:create", { name, root }),
   activateProject: (id: string) => invoke("project:activate", id),
   deleteProject: (id: string) => invoke("project:delete", id),
+  openProjectFolder: (projectId: string) => invoke("project:openFolder", projectId),
   getActive: () => invoke("project:get-active"),
   listSessions: (projectId: string) => invoke("sessions:list", projectId),
   createSession: (projectId: string, title?: string) => invoke("session:create", projectId, title),
@@ -61,7 +67,8 @@ const nexusApi = {
   listSkills: () => invoke("skills:list"),
   listHubSkills: () => invoke("skills:hub:list"),
   installHubSkill: (input: { hubSkillId: string; scope?: "global" | "project" }) => invoke("skills:hub:install", input),
-  installHubSkillFromUrl: (input: { url: string; scope?: "global" | "project" }) => invoke("skills:hub:install-url", input),
+  installHubSkillFromUrl: (input: { url: string; scope?: "global" | "project"; force?: boolean }) => invoke("skills:hub:install-url", input),
+  searchRemoteHubSkills: (query: string) => invoke("skills:hub:search", query),
   scanMigration: () => invoke("migration:scan"),
   applyMigration: (input: { source: "claude" | "cursor" | "codex" | "openclaw"; itemIds?: string[]; importKeys?: boolean }) => invoke("migration:apply", input),
   readSkillContent: (skillPath: string) => invoke("skills:read", skillPath),
@@ -82,12 +89,17 @@ const nexusApi = {
   openDesktopAppInstall: (id: string) => invoke("desktop-apps:open-install", id),
   launchDesktopApp: (id: string) => invoke("desktop-apps:launch", id),
   setDesktopAppModes: (id: string, modes: string[]) => invoke("desktop-apps:set-modes", id, modes),
+  getDesktopAppMcpConfig: (appId: string) => invoke("desktop-apps:get-mcp-config", appId),
+  saveDesktopAppMcpConfig: (payload: unknown) => invoke("desktop-apps:save-mcp-config", payload),
+  testDesktopAppMcpConfig: (payload: unknown) => invoke("desktop-apps:test-mcp-config", payload),
   // App plugin sidebar workspaces (documents opened per session)
   listAppResources: (sessionId: string) => invoke("app-resources:list", sessionId),
   pickAppResource: (appId: string, sessionId: string, mode?: string) => invoke("app-resources:pick", appId, sessionId, mode),
   openAppResource: (input: { appId: string; sessionId: string; path: string; mode?: string }) => invoke("app-resources:open", input),
   setActiveAppResource: (sessionId: string, appId: string, resourceId: string) => invoke("app-resources:set-active", sessionId, appId, resourceId),
   readAppResource: (sessionId: string, resourceId: string) => invoke("app-resources:read", sessionId, resourceId),
+  createDesignResource: (sessionId: string, name?: string, mode?: string) => invoke("app-resources:create-design", sessionId, name, mode),
+  writeAppResource: (sessionId: string, resourceId: string, content: string) => invoke("app-resources:write", sessionId, resourceId, content),
   deleteAppResource: (sessionId: string, resourceId: string) => invoke("app-resources:delete", sessionId, resourceId),
   openAppResourceExternal: (sessionId: string, resourceId: string) => invoke("app-resources:open-external", sessionId, resourceId),
   listObsidianVaultNotes: () => invoke("app-resources:vault-notes"),
@@ -128,10 +140,13 @@ const nexusApi = {
   getNotebookParser: () => invoke("notebook:parser:get"),
   saveNotebookParser: (config: unknown) => invoke("notebook:parser:save", config),
   listWorkspace: () => invoke("workspace:list"),
+  watchWorkspace: () => invoke("workspace:watch"),
+  onWorkspaceChanged: (listener: (payload: { root: string; reason: "fs" | "root-changed"; paths: string[]; timestamp: number }) => void) => subscribe("workspace:changed", listener),
   readFile: (file: string) => invoke("workspace:read", file),
   getWorkspaceGitStatus: () => invoke("workspace:gitStatus"),
   readWorkspaceFileBase64: (file: string) => invoke("workspace:readBase64", file),
   downloadWorkspaceFile: (file: string) => invoke("workspace:downloadFile", file),
+  openWorkspaceFile: (file: string) => invoke("workspace:openFile", file),
   readHead: (file: string) => invoke("workspace:readHead", file),
   writeFile: (file: string, content: string) => invoke("workspace:write", file, content),
   saveAttachment: (data: string, filename?: string) => invoke("attachments:save", { data, filename }),
@@ -202,8 +217,8 @@ const nexusApi = {
   // Agent browser bridge: the main process asks the hidden in-app webview to
   // load pages / run scripts / press keys / screenshot, and awaits the reply.
   // The agent never owns a window — it drives the built-in browser session.
-  onAgentBrowserRequest: (handler: (request: { id: string; scope?: string; kind: string; url?: string; js?: string; keyCode?: string }) => Promise<unknown>) => {
-    const listener = (_event: IpcRendererEvent, request: { id: string; scope?: string; kind: string; url?: string; js?: string; keyCode?: string }) => {
+  onAgentBrowserRequest: (handler: (request: { id: string; scope?: string; kind: string; url?: string; js?: string; keyCode?: string; plan?: unknown }) => Promise<unknown>) => {
+    const listener = (_event: IpcRendererEvent, request: { id: string; scope?: string; kind: string; url?: string; js?: string; keyCode?: string; plan?: unknown }) => {
       void Promise.resolve()
         .then(() => handler(request))
         .then(
@@ -214,6 +229,37 @@ const nexusApi = {
     ipcRenderer.on("browser:agent-request", listener);
     return () => ipcRenderer.removeListener("browser:agent-request", listener);
   },
+
+  // Secure Vault (secrets stay in main; renderer only manages entries and
+  // answers metadata-only prompts)
+  vaultStatus: () => invoke("vault:status"),
+  vaultInitialize: (payload: { passphrase?: string }) => invoke("vault:initialize", payload),
+  vaultUnlock: (payload: { passphrase?: string }) => invoke("vault:unlock", payload),
+  vaultSetPassphrase: (payload: { passphrase: string }) => invoke("vault:set-passphrase", payload),
+  vaultLock: () => invoke("vault:lock"),
+  vaultListEntries: (payload?: { type?: string }) => invoke("vault:list-entries", payload ?? {}),
+  vaultGetEntry: (id: string) => invoke("vault:get-entry", id),
+  vaultCreateEntry: (entry: unknown) => invoke("vault:create-entry", entry),
+  vaultUpdateEntry: (payload: { id: string; entry: unknown }) => invoke("vault:update-entry", payload),
+  vaultDeleteEntry: (id: string) => invoke("vault:delete-entry", id),
+  vaultSetSettings: (patch: unknown) => invoke("vault:set-settings", patch),
+  vaultGetAudit: (payload?: { limit?: number }) => invoke("vault:get-audit", payload ?? {}),
+  vaultResolveFill: (id: string, decision: "allow_once" | "allow_session" | "deny") => invoke("vault:resolve-fill", { id, decision }),
+  vaultCancelUnlock: (id: string) => invoke("vault:cancel-unlock", { id }),
+  vaultPending: () => invoke("vault:pending"),
+  vaultExportBackup: () => invoke("vault:export-backup"),
+  vaultImportBackup: () => invoke("vault:import-backup"),
+  onVaultStatus: (listener: (status: any) => void) => subscribe("vault:status", listener),
+  onVaultUnlockRequest: (listener: (request: any) => void) => subscribe("vault:unlock-request", listener),
+  onVaultUnlockResolved: (listener: (payload: { id: string; sessionId?: string; unlocked: boolean }) => void) => subscribe("vault:unlock-resolved", listener),
+  onVaultFillConfirmation: (listener: (request: any) => void) => subscribe("vault:fill-confirmation", listener),
+  onVaultFillConfirmationResolved: (listener: (payload: { id: string }) => void) => subscribe("vault:fill-confirmation-resolved", listener),
+
+  // Human takeover handoffs (2FA/CAPTCHA/Cloudflare/email-phone verification)
+  getPendingHandoffs: () => invoke("handoff:pending"),
+  resolveHandoff: (id: string, decision: "done" | "cancel") => invoke("handoff:resolve", { id, decision }),
+  onHandoffRequest: (listener: (request: any) => void) => subscribe("handoff:request", listener),
+  onHandoffResolved: (listener: (payload: { id: string; decision: string }) => void) => subscribe("handoff:resolved", listener),
 
   // Interactive Terminal
   createTerminal: (id: string, cwd?: string, cols?: number, rows?: number) => invoke("terminal:create", { id, cwd, cols, rows }),
@@ -279,8 +325,9 @@ const nexusApi = {
   readArtifactVersion: (relativePath: string, version: number, scope?: "home" | "code") => invoke("home:artifact:readVersion", relativePath, version, scope),
   restoreArtifactVersion: (relativePath: string, version: number, scope?: "home" | "code") => invoke("home:artifact:restoreVersion", relativePath, version, scope),
   snapshotArtifactVersion: (relativePath: string, scope?: "home" | "code") => invoke("home:artifact:snapshot", relativePath, scope),
-  transcribeAudio: (payload: { audioBase64: string; mimeType?: string; providerId?: string; language?: string }) => invoke("voice:transcribe", payload),
-  synthesizeSpeech: (payload: { text: string; providerId?: string; voice?: string }) => invoke("voice:speak", payload),
+  getVoiceStatus: () => invoke("voice:status"),
+  transcribeAudio: (payload: { audioBase64: string; mimeType?: string; providerId?: string; model?: string; language?: string }) => invoke("voice:transcribe", payload),
+  synthesizeSpeech: (payload: { text: string; providerId?: string; model?: string; voice?: string }) => invoke("voice:speak", payload),
 
   // Notebook (isolated agentic RAG per notebook)
   listNotebooks: () => invoke("notebook:list"),
@@ -326,7 +373,7 @@ const nexusApi = {
   notebookGenerationJobs: (notebookId?: string) => invoke("notebook:generation-jobs:list", notebookId),
   notebookCreateChat: (notebookId: string, title?: string) => invoke("notebook:createChat", notebookId, title),
   notebookDeleteChat: (notebookId: string, chatId: string) => invoke("notebook:deleteChat", notebookId, chatId),
-  notebookRetrieve: (notebookId: string, query: string, topK?: number) => invoke("notebook:retrieve", notebookId, query, topK),
+  notebookRetrieve: (notebookId: string, query: string, topK?: number, fileIds?: string[]) => invoke("notebook:retrieve", notebookId, query, topK, fileIds),
   notebookAsk: (payload: { notebookId: string; chatId: string; question: string; fileIds?: string[]; providerId?: string; model?: string; effort?: string; topK?: number }) => invoke("notebook:ask", payload),
   getNotebookEmbedding: () => invoke("notebook:embedding:get"),
   saveNotebookEmbedding: (config: { providerId: string; model: string }) => invoke("notebook:embedding:save", config),
@@ -352,6 +399,7 @@ const nexusApi = {
   applySkillPatchCandidate: (id: string) => invoke("self-improve:skill-candidates:apply", { id }),
   dismissSkillPatchCandidate: (id: string) => invoke("self-improve:skill-candidates:dismiss", { id }),
   registerVisualDocument: (html: string) => invoke("visual:register", html),
+  registerVisualPreview: (payload: { scope: "code" | "home"; filePath: string; html?: string }) => invoke("visual:registerPreview", payload),
   unregisterVisualDocument: (id: string) => invoke("visual:unregister", id),
 
   // Scheduled (cron) tasks
@@ -379,7 +427,16 @@ const nexusApi = {
   listChannels: () => invoke("channels:list"),
   saveChannel: (payload: Record<string, unknown>) => invoke("channels:save", payload),
   deleteChannel: (id: string) => invoke("channels:delete", id),
-  testChannel: (payload: { id?: string; token?: string }) => invoke("channels:test", payload),
+  // Profiles & Persona (Phase 8)
+  listProfiles: () => invoke("profiles:list"),
+  createProfile: (input: { name: string; id?: string; description?: string }) => invoke("profiles:create", input),
+  switchProfile: (id: string) => invoke("profiles:switch", id),
+  deleteProfile: (id: string) => invoke("profiles:delete", id),
+  getPersona: () => invoke("persona:get"),
+  setPersona: (id: string) => invoke("persona:set", id),
+  saveSoulFile: (content: string) => invoke("persona:save-soul", content),
+
+  testChannel: (payload: { id?: string; kind?: "telegram" | "discord" | "slack"; token?: string; appToken?: string }) => invoke("channels:test", payload),
   getGatewayStatus: () => invoke("channels:status"),
   onGatewayStatus: (listener: (status: any) => void) => {
     const handler = (_event: IpcRendererEvent, status: any) => listener(status);

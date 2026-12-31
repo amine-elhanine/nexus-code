@@ -102,6 +102,9 @@ export async function renderSpreadsheetToSheets(
     const rows = parseDelimitedText(text, delimiter);
     return [{ name: fileName, html: rowsToHtmlTable(rows) }];
   }
+  if (ext === "xls") {
+    throw new Error("Legacy .xls spreadsheets cannot be previewed in-app. Convert to .xlsx or download to open it.");
+  }
 
   const zip = await JSZip.loadAsync(bytes);
   const parser = new DOMParser();

@@ -2,7 +2,7 @@
 // Kept separate from store.ts / gateway-service.ts so both can import them
 // without cycles.
 
-export type ChannelKind = "telegram";
+export type ChannelKind = "telegram" | "discord" | "slack";
 export type ChannelMode = "plan" | "ask" | "auto" | "full";
 /** Assistant area a channel/chat talks to: "home" = general assistant
  *  (no code project required, the default); "code" = a local code workspace. */
@@ -16,6 +16,8 @@ export type ChannelConfig = {
   /** Bot token. Plaintext in memory (main/daemon only); encrypted at rest by
    *  store.ts using safeStorage. Never returned raw to the renderer. */
   token?: string;
+  /** Optional App-level token (Slack Socket Mode `xapp-...`). Encrypted at rest. */
+  appToken?: string;
   /** Chat/user IDs allowed to talk to this channel. Empty = nobody paired. */
   allowedChatIds: string[];
   /** Default assistant area for new chats ("home" unless a project is set). */
@@ -74,8 +76,11 @@ export function gatewayBindingKey(channelId: string, chatId: string): string {
 }
 
 /** Renderer-facing view of a channel: token is masked, never raw. */
-export type ChannelPublicView = Omit<ChannelConfig, "token"> & {
+export type ChannelPublicView = Omit<ChannelConfig, "token" | "appToken"> & {
   hasToken: boolean;
   /** Always "********" when a token is stored, "" otherwise. */
   token: string;
+  hasAppToken?: boolean;
+  /** Always "********" when an app token is stored, "" otherwise. */
+  appToken?: string;
 };

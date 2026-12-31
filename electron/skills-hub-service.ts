@@ -13,13 +13,15 @@
 // The hub is read-only over the registry: publishing a skill is just pointing
 // the marketplace at a plugin folder (existing `publishLocalPlugin` flow).
 
+import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { listMarketplace } from "./plugins-service.js";
-import { importSkill, listSkills, normalizeSkillModes, type SkillInfo, type SkillMode } from "./skills-service.js";
+import { globalSkillsDir, importSkill, listSkills, normalizeSkillModes, projectSkillsDir, type SkillInfo, type SkillMode } from "./skills-service.js";
 import { extractSkillArchive } from "./skill-archive.js";
 import { safePublicFetch } from "./net-guard.js";
+import { scanUntrustedMarkdown, type SecurityScanResult } from "./skill-security.js";
 
 const MAX_HUB_SKILL_BYTES = 25 * 1024 * 1024;
 
@@ -200,10 +202,11 @@ export async function installHubSkillFromUrl(
   input: {
     url: string;
     scope?: "global" | "project";
+    force?: boolean;
     /** Test seam: replaces the network fetch. */
     fetchImpl?: (url: string, options: { timeoutMs: number }) => Promise<Response>;
   }
-): Promise<SkillInfo> {
+): Promise<SkillInfo & { scan?: SecurityScanResult }> {
   const scope = input.scope === "project" ? "project" : "global";
   const root = projectRoot || "";
   if (scope === "project" && !root) {
@@ -228,11 +231,48 @@ export async function installHubSkillFromUrl(
   const buffer = await readResponseBuffer(response, MAX_HUB_SKILL_BYTES);
   if (!buffer.length) throw new Error("Skill download was empty.");
 
+  const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+  const recordLock = async (skill: SkillInfo, scanSeverity: string) => {
+    try {
+      const targetRoot = scope === "global" ? globalSkillsDir() : projectSkillsDir(root);
+      const lockPath = path.join(targetRoot, "skills-lock.json");
+      let lock: Record<string, unknown> = {};
+      try { lock = JSON.parse(await fs.readFile(lockPath, "utf8")); } catch { lock = {}; }
+      lock[skill.name] = { source: parsedUrl.toString(), sha256, installedAt: new Date().toISOString(), scanSeverity };
+      await fs.mkdir(targetRoot, { recursive: true });
+      await fs.writeFile(lockPath, `${JSON.stringify(lock, null, 2)}\n`, "utf8");
+    } catch { /* lockfile is best-effort */ }
+  };
+
   const looksLikeZip = parsedUrl.pathname.toLowerCase().endsWith(".zip") || (buffer[0] === 0x50 && buffer[1] === 0x4b);
   if (looksLikeZip) {
     const extracted = await extractSkillArchive(buffer);
     try {
-      return await importSkill(root, extracted.dir, scope);
+      const findSkillEntry = async (dir: string): Promise<string | null> => {
+        const direct = path.join(dir, "SKILL.md");
+        if (await fs.stat(direct).then((s) => s.isFile()).catch(() => false)) return direct;
+        const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+        for (const e of entries) {
+          if (e.isDirectory()) {
+            const nested = path.join(dir, e.name, "SKILL.md");
+            if (await fs.stat(nested).then((s) => s.isFile()).catch(() => false)) return nested;
+          }
+        }
+        const mdFile = entries.find((e) => e.isFile() && /\.(?:md|markdown)$/i.test(e.name));
+        return mdFile ? path.join(dir, mdFile.name) : null;
+      };
+      const entryFile = await findSkillEntry(extracted.dir);
+      const skillMd = entryFile ? await fs.readFile(entryFile, "utf8").catch(() => "") : "";
+      const scan = scanUntrustedMarkdown(skillMd, parsedUrl.toString());
+      if (scan.severity === "block" && !input.force) {
+        throw new Error(`Skill blocked by security scan: ${scan.findings.map((f) => f.message).join(" | ")}`);
+      }
+      if (entryFile && scan.sanitized !== skillMd) {
+        await fs.writeFile(entryFile, scan.sanitized, "utf8");
+      }
+      const installed = await importSkill(root, extracted.dir, scope);
+      await recordLock(installed, scan.severity);
+      return { ...installed, scan };
     } finally {
       await extracted.cleanup();
     }
@@ -240,15 +280,75 @@ export async function installHubSkillFromUrl(
   // Raw markdown skill file
   const text = buffer.toString("utf8");
   if (/\.(?:md|markdown|txt)$/i.test(parsedUrl.pathname) || /^---\r?\n/.test(text) || text.trim().startsWith("#")) {
+    const scan = scanUntrustedMarkdown(text, parsedUrl.toString());
+    if (scan.severity === "block" && !input.force) {
+      throw new Error(`Skill blocked by security scan: ${scan.findings.map((f) => f.message).join(" | ")}`);
+    }
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "nexus-hub-skill-"));
     try {
       const fileName = path.basename(parsedUrl.pathname) || "SKILL.md";
       const tmpFile = path.join(tmpDir, /\.(md|markdown|txt)$/i.test(fileName) ? fileName : "SKILL.md");
-      await fs.writeFile(tmpFile, text, "utf8");
-      return await importSkill(root, tmpFile, scope);
+      await fs.writeFile(tmpFile, scan.sanitized, "utf8");
+      const installed = await importSkill(root, tmpFile, scope);
+      await recordLock(installed, scan.severity);
+      return { ...installed, scan };
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
   throw new Error("Unsupported skill URL: expected a .zip archive or a markdown SKILL.md file.");
+}
+
+export interface RemoteHubSkillResult {
+  id: string;
+  name: string;
+  description: string;
+  version?: string;
+  author?: string;
+  sourceUrl: string;
+  registryUrl: string;
+}
+
+/**
+ * Search remote JSON skill registries (e.g. agentskills.io-compatible feeds)
+ * through the SSRF-safe public fetch guard.
+ */
+export async function searchRemoteHubSkills(
+  query: string,
+  options: {
+    registryUrls?: string[];
+    fetchImpl?: (url: string, options: { timeoutMs: number }) => Promise<Response>;
+  } = {},
+): Promise<RemoteHubSkillResult[]> {
+  const needle = String(query || "").trim().toLowerCase();
+  const urls = options.registryUrls?.length
+    ? options.registryUrls
+    : ["https://raw.githubusercontent.com/amine-elhanine/nexus-code/main/registry.json"];
+  const fetchImpl = options.fetchImpl ?? ((url: string, opts: { timeoutMs: number }) => safePublicFetch(url, { timeoutMs: opts.timeoutMs }));
+  const out: RemoteHubSkillResult[] = [];
+  for (const regUrl of urls) {
+    try {
+      const res = await fetchImpl(regUrl, { timeoutMs: 10_000 });
+      if (!res?.ok) continue;
+      const json = (await res.json()) as { plugins?: any[]; skills?: any[] } | any[];
+      const items = Array.isArray(json) ? json : [...(json.skills || []), ...(json.plugins || [])];
+      for (const item of items) {
+        const name = String(item?.name || item?.id || "").trim();
+        const desc = String(item?.description || "").trim();
+        const sourceUrl = String(item?.source || item?.url || "").trim();
+        if (!name || !/^https:\/\//i.test(sourceUrl)) continue;
+        if (needle && !name.toLowerCase().includes(needle) && !desc.toLowerCase().includes(needle)) continue;
+        out.push({
+          id: String(item?.id || name),
+          name,
+          description: desc,
+          version: item?.version ? String(item.version) : undefined,
+          author: item?.author ? String(item.author) : undefined,
+          sourceUrl,
+          registryUrl: regUrl,
+        });
+      }
+    } catch { /* skip unreachable registry */ }
+  }
+  return out.slice(0, 50);
 }

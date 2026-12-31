@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { mkdirScratch } from "./helpers/scratch.mjs";
 import {
   isVisualHtmlFence,
   clampVisualHeight,
@@ -15,8 +18,10 @@ const { responseHasVisualBlocks, hasChartFences, matchChartFences } = await impo
 );
 const {
   VISUAL_SANDBOX_CSP,
+  VISUAL_PREVIEW_CSP,
   VISUAL_SANDBOX_MAX_BYTES,
   registerVisualDocument,
+  registerVisualPreview,
   unregisterVisualDocument,
   resolveVisualDocument,
   handleVisualProtocolRequest,
@@ -113,4 +118,51 @@ test("verify-home recognizes ```visual, ```html-visual, ```interactive, and ```w
   assert.equal(responseHasVisualBlocks("```interactive\n<div>x</div>\n```"), true);
   assert.equal(responseHasVisualBlocks("```html-visual\n<div>x</div>\n```"), true);
   assert.equal(responseHasVisualBlocks("```widget\ntitle \"Test\"\n```"), true);
+});
+
+test("visual-sandbox registerVisualPreview serves relative sibling CSS/JS assets and blocks traversal", async (t) => {
+  const scratch = await mkdirScratch("nexus-visual-preview-");
+  const root = path.join(scratch, "project");
+  const lpDir = path.join(root, "landing_page");
+  await fs.mkdir(lpDir, { recursive: true });
+  await fs.mkdir(path.join(root, ".git"), { recursive: true });
+  await fs.writeFile(path.join(lpDir, "index.html"), "<!doctype html><link rel='stylesheet' href='styles.css'>", "utf8");
+  await fs.writeFile(path.join(lpDir, "styles.css"), "body { color: #10b981; }", "utf8");
+  await fs.writeFile(path.join(lpDir, "script.js"), "console.log('ready');", "utf8");
+  await fs.writeFile(path.join(root, ".git", "config"), "[core]\n", "utf8");
+  await fs.writeFile(path.join(scratch, "outside.txt"), "secret", "utf8");
+  t.after(() => fs.rm(scratch, { recursive: true, force: true }).catch(() => {}));
+
+  const overrideHtml = "<!doctype html><html><head><link rel='stylesheet' href='styles.css'><script src='script.js'></script></head><body><h1>Hi</h1></body></html>";
+  const reg = registerVisualPreview({
+    rootDir: root,
+    entryRelPath: "landing_page/index.html",
+    html: overrideHtml,
+  });
+
+  assert.equal(reg.url, `nexus-visual://preview/${reg.id}/landing_page/index.html`);
+
+  const htmlResp = handleVisualProtocolRequest(new Request(reg.url));
+  assert.equal(htmlResp.status, 200);
+  assert.equal(htmlResp.headers.get("content-type"), "text/html; charset=utf-8");
+  assert.equal(htmlResp.headers.get("content-security-policy"), VISUAL_PREVIEW_CSP);
+  assert.equal(await htmlResp.text(), overrideHtml);
+
+  const cssResp = handleVisualProtocolRequest(new Request(new URL("styles.css", reg.url).href));
+  assert.equal(cssResp.status, 200);
+  assert.equal(cssResp.headers.get("content-type"), "text/css; charset=utf-8");
+  assert.equal(await cssResp.text(), "body { color: #10b981; }");
+
+  const jsResp = handleVisualProtocolRequest(new Request(new URL("script.js", reg.url).href));
+  assert.equal(jsResp.status, 200);
+  assert.equal(jsResp.headers.get("content-type"), "application/javascript; charset=utf-8");
+  assert.equal(await jsResp.text(), "console.log('ready');");
+
+  assert.equal(handleVisualProtocolRequest(new Request(`nexus-visual://preview/${reg.id}/../outside.txt`)).status, 404);
+  assert.equal(handleVisualProtocolRequest(new Request(`nexus-visual://preview/${reg.id}/%2e%2e/outside.txt`)).status, 404);
+  assert.equal(handleVisualProtocolRequest(new Request(`nexus-visual://preview/${reg.id}/.git/config`)).status, 404);
+
+  assert.equal(unregisterVisualDocument(reg.id), true);
+  assert.equal(handleVisualProtocolRequest(new Request(reg.url)).status, 404);
+  assert.equal(handleVisualProtocolRequest(new Request(new URL("styles.css", reg.url).href)).status, 404);
 });

@@ -7,6 +7,7 @@
 
 import crypto from "node:crypto";
 import { promises as fs, existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { z } from "zod";
 import { tool, type AgentTool } from "./agentcore/tools.js";
@@ -459,8 +460,9 @@ export function createDataSandboxTool(options: {
           }
           mode = "python";
         } else {
-          // auto: use Python only if Python exists AND code looks Pythonic (or doesn't use JS export/prelude syntax)
-          const looksJs = /\b(?:const|let|async|await|loadCsv|loadXlsx|saveSvgChart|console\.log)\b/.test(code);
+          // auto: use Python only if Python exists AND code looks Pythonic (or doesn't use JS prelude syntax)
+          const looksPython = /^\s*(?:import\s+\w|from\s+\w+\s+import|def\s+\w|async\s+def\s+\w)/m.test(code);
+          const looksJs = !looksPython && /\b(?:const|let|loadCsv|loadXlsx|saveSvgChart|console\.log)\b/.test(code);
           mode = !looksJs && runtime.kind !== "none" ? "python" : "javascript";
         }
 
@@ -492,7 +494,11 @@ export function createDataSandboxTool(options: {
         let execResult: { stdout: string; stderr: string; code: number | null; timedOut?: boolean };
 
         if (mode === "javascript") {
-          const excelEntry = path.join(process.cwd(), "node_modules", "exceljs", "excel.js");
+          let excelEntry = path.join(process.cwd(), "node_modules", "exceljs", "excel.js");
+          try {
+            const req = createRequire(import.meta.url);
+            excelEntry = req.resolve("exceljs");
+          } catch { /* fallback to cwd path */ }
           const preludePath = path.join(runDir, "nexus-data-prelude.mjs");
           const scriptPath = path.join(runDir, "analysis.mjs");
           await fs.writeFile(
@@ -519,13 +525,13 @@ export function createDataSandboxTool(options: {
             : "";
           const pyCode = `${headerDeps}import os\nos.environ.setdefault("MPLBACKEND", "Agg")\n${code}\n`;
           await fs.writeFile(scriptPath, pyCode, "utf8");
-          const pyEnv = { ...scrubSecretEnv(), MPLBACKEND: "Agg", NEXUS_WORKSPACE: root, NEXUS_OUTPUT_DIR: outDir };
+          const pyEnv = { ...scrubSecretEnv(), MPLBACKEND: "Agg", NEXUS_WORKSPACE: root, NEXUS_OUTPUT_DIR: outDir, NEXUS_OUT_DIR: outDir };
           if (runtime.kind === "uv") {
             const args = ["run", "--quiet", ...(packages?.length ? packages.flatMap((pkg) => ["--with", pkg]) : []), scriptPath];
-            execResult = await runInSandbox(runtime.bin, args, { cwd: outDir, timeout: EXEC_TIMEOUT_MS, maxBuffer: 1_000_000, env: pyEnv });
+            execResult = await runInSandbox(runtime.bin, args, { cwd: root, timeout: EXEC_TIMEOUT_MS, maxBuffer: 1_000_000, env: pyEnv });
           } else if (runtime.kind === "python") {
             execResult = await runInSandbox(runtime.bin, [...runtime.prefixArgs, scriptPath], {
-              cwd: outDir,
+              cwd: root,
               timeout: EXEC_TIMEOUT_MS,
               maxBuffer: 1_000_000,
               env: pyEnv,

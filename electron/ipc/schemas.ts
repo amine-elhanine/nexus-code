@@ -110,9 +110,22 @@ export const McpSaveSchema = z.looseObject({
   headers: z.record(z.string(), z.string().max(16_384)).optional(),
 });
 
-export const McpTestSchema = McpSaveSchema.omit({ id: true, enabled: true });
+export const McpTestSchema = McpSaveSchema.omit({ enabled: true });
 
 export const McpRemoveSchema = z.tuple([IdString]);
+
+export const DesktopAppMcpConfigPayloadSchema = z.looseObject({
+  appId: IdString,
+  presetId: z.string().max(80).optional(),
+  fieldValues: z.record(z.string(), z.string().max(16_384)).optional(),
+  transport: z.enum(["stdio", "http", "sse"]).optional(),
+  command: z.string().max(1_024).optional(),
+  args: z.array(z.string().max(4_096)).max(100).optional(),
+  url: z.string().max(2_048).optional(),
+  env: z.record(z.string(), z.string().max(16_384)).optional(),
+  headers: z.record(z.string(), z.string().max(16_384)).optional(),
+  enabled: z.boolean().optional(),
+});
 
 // ------------------------------------------------------------------- skills
 
@@ -187,12 +200,13 @@ export const NotebookAskSchema = z.looseObject({
 
 export const NotebookEmbeddingProviderSchema = z.looseObject({
   id: IdString.optional(),
-  label: z.string().max(200),
-  baseUrl: z.string().min(1).max(2_048),
-  apiKey: z.string().max(4_096),
-  model: NonEmptyString,
+  name: NonEmptyString,
+  kind: z.enum(["openai", "ollama", "gemini", "cohere"]),
+  baseUrl: z.string().max(2_048).optional(),
+  apiKey: z.string().max(4_096).optional().default(""),
+  models: z.array(z.string().max(200)).max(500).optional().default([]),
   dims: z.number().int().min(1).max(10_000).optional(),
-}).loose();
+});
 
 export const NotebookEmbeddingSaveSchema = z.looseObject({
   providerId: IdString,
@@ -262,13 +276,15 @@ export const VoiceTranscribeSchema = z.looseObject({
   audioBase64: z.string().min(1).max(34_000_000),
   mimeType: z.string().max(100).optional(),
   providerId: OptionalId,
+  model: z.string().max(120).optional(),
   language: z.string().max(24).optional(),
 });
 
 export const VoiceSpeakSchema = z.looseObject({
   text: z.string().min(1).max(20_000),
   providerId: OptionalId,
-  voice: z.string().max(40).optional(),
+  model: z.string().max(120).optional(),
+  voice: z.string().max(80).optional(),
 });
 
 // --------------------------------------------------------------- settings
@@ -302,12 +318,43 @@ export const AppSettingsSaveSchema = z.object({
   notebookVisionModel: NonEmptyString.optional(),
   theme: z.string().max(40).optional(),
   runInBackground: z.boolean().optional(),
+  browserCdpUrl: z.string().max(300).optional(),
+  apiServerEnabled: z.boolean().optional(),
+  apiServerPort: z.number().int().min(1024).max(65535).optional(),
+  approvalMode: z.enum(["manual", "smart"]).optional(),
+  defaultProviderId: z.string().max(120).optional(),
+  defaultModel: z.string().max(200).optional(),
+  defaultEffort: z.string().max(40).optional(),
+  voiceSttProviderId: z.string().max(120).optional(),
+  voiceSttModel: z.string().max(120).optional(),
+  voiceTtsProviderId: z.string().max(120).optional(),
+  voiceTtsModel: z.string().max(120).optional(),
+  voiceTtsVoice: z.string().max(80).optional(),
+  voiceLanguage: z.string().max(24).optional(),
+  voiceAutoSend: z.boolean().optional(),
+  memoryProvider: z.object({
+    kind: z.enum(["builtin", "honcho", "mem0"]),
+    baseUrl: z.string().max(300).optional(),
+    apiKey: z.string().max(512).optional(),
+    workspaceId: z.string().max(120).optional(),
+    userId: z.string().max(120).optional(),
+  }).strict().optional(),
   executionBackend: z.object({
-    kind: z.enum(["local", "docker", "ssh"]),
+    kind: z.enum(["local", "docker", "ssh", "singularity", "modal", "daytona"]),
     dockerImage: z.string().max(200).optional(),
+    dockerHardened: z.boolean().optional(),
+    dockerMemory: z.string().max(40).optional(),
+    dockerCpus: z.string().max(20).optional(),
+    dockerPidsLimit: z.number().int().min(16).max(65536).optional(),
+    dockerNetwork: z.enum(["bridge", "none"]).optional(),
+    dockerReadOnlyRoot: z.boolean().optional(),
     sshTarget: z.string().max(200).optional(),
     sshPort: z.number().int().min(1).max(65535).optional(),
     sshRoot: z.string().max(500).optional(),
+    sshRemoteFiles: z.boolean().optional(),
+    singularityImage: z.string().max(300).optional(),
+    modalApp: z.string().max(200).optional(),
+    daytonaWorkspace: z.string().max(200).optional(),
   }).strict().optional(),
 }).strict();
 
@@ -316,11 +363,21 @@ export const SandboxConfigSaveSchema = z.object({
 }).strict();
 
 export const ExecutionBackendSaveSchema = z.object({
-  kind: z.enum(["local", "docker", "ssh"]),
+  kind: z.enum(["local", "docker", "ssh", "singularity", "modal", "daytona"]),
   dockerImage: z.string().max(200).optional(),
+  dockerHardened: z.boolean().optional(),
+  dockerMemory: z.string().max(40).optional(),
+  dockerCpus: z.string().max(20).optional(),
+  dockerPidsLimit: z.number().int().min(16).max(65536).optional(),
+  dockerNetwork: z.enum(["bridge", "none"]).optional(),
+  dockerReadOnlyRoot: z.boolean().optional(),
   sshTarget: z.string().max(200).optional(),
   sshPort: z.number().int().min(1).max(65535).optional(),
   sshRoot: z.string().max(500).optional(),
+  sshRemoteFiles: z.boolean().optional(),
+  singularityImage: z.string().max(300).optional(),
+  modalApp: z.string().max(200).optional(),
+  daytonaWorkspace: z.string().max(200).optional(),
 }).strict();
 
 export const EmbeddingProviderUpsertSchema = NotebookEmbeddingProviderSchema;
@@ -459,6 +516,7 @@ export const SkillsHubInstallSchema = z.object({
 export const SkillsHubInstallUrlSchema = z.object({
   url: z.string().min(8).max(2048),
   scope: z.enum(["global", "project"]).optional(),
+  force: z.boolean().optional(),
 }).strict();
 
 export const MigrationApplySchema = z.object({
@@ -473,17 +531,32 @@ export const TrajectoryExportSchema = z.object({
 }).strict();
 
 export const VisualRegisterSchema = z.string().min(1).max(512_000);
+export const VisualPreviewRegisterSchema = z.object({
+  scope: z.enum(["code", "home"]),
+  filePath: z.string().trim().min(1).max(1024),
+  html: z.string().max(2 * 1024 * 1024).optional(),
+}).strict();
 export const VisualUnregisterSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 
 // ------------------------------------------------------------ scheduled jobs
 
 const ScheduledJobModeSchema = z.enum(["plan", "ask", "auto", "full"]);
+const ScheduledJobDeliverToSchema = z.object({
+  channelId: IdString,
+  chatId: z.string().trim().min(1).max(128),
+}).strict();
 
 export const ScheduledJobCreateSchema = z.looseObject({
   name: z.string().trim().min(1).max(120),
   prompt: z.string().trim().min(1).max(20_000),
-  cron: z.string().trim().min(1).max(120),
+  cron: z.string().trim().max(120).optional(),
+  timezone: z.string().trim().max(80).optional(),
+  oneShot: z.boolean().optional(),
+  runAt: z.string().trim().max(80).optional(),
+  deliverTo: ScheduledJobDeliverToSchema.optional(),
+  skills: z.array(z.string().trim().min(1).max(120)).max(12).optional(),
   enabled: z.boolean().optional(),
+  target: z.enum(["home", "code"]).optional(),
   mode: ScheduledJobModeSchema.optional(),
   projectId: OptionalId,
   projectRoot: z.string().max(2_048).optional(),
@@ -496,8 +569,14 @@ export const ScheduledJobUpdateSchema = z.tuple([
   z.looseObject({
     name: z.string().trim().min(1).max(120).optional(),
     prompt: z.string().trim().min(1).max(20_000).optional(),
-    cron: z.string().trim().min(1).max(120).optional(),
+    cron: z.string().trim().max(120).optional(),
+    timezone: z.string().trim().max(80).optional(),
+    oneShot: z.boolean().optional(),
+    runAt: z.string().trim().max(80).optional(),
+    deliverTo: ScheduledJobDeliverToSchema.optional(),
+    skills: z.array(z.string().trim().min(1).max(120)).max(12).optional(),
     enabled: z.boolean().optional(),
+    target: z.enum(["home", "code"]).optional(),
     mode: ScheduledJobModeSchema.optional(),
     projectId: OptionalId,
     projectRoot: z.string().max(2_048).optional(),
@@ -514,10 +593,11 @@ export const BackgroundModeSchema = z.boolean();
 
 export const ChannelSaveSchema = z.looseObject({
   id: IdString.optional(),
-  kind: z.enum(["telegram"]),
+  kind: z.enum(["telegram", "discord", "slack"]),
   name: z.string().trim().min(1).max(80),
   enabled: z.boolean().optional(),
   token: z.string().max(512).optional(),
+  appToken: z.string().max(512).optional(),
   allowedChatIds: z.array(z.string().trim().min(1).max(128)).max(200).optional(),
   agentMode: z.enum(["home", "code"]).optional(),
   sessionId: OptionalId,
@@ -532,5 +612,101 @@ export const ChannelIdSchema = z.tuple([IdString]);
 
 export const ChannelTestSchema = z.looseObject({
   id: OptionalId,
+  kind: z.enum(["telegram", "discord", "slack"]).optional(),
   token: z.string().max(512).optional(),
+  appToken: z.string().max(512).optional(),
+});
+
+// ---------------------------------------------------------------- vault
+
+// Vault payloads are deliberately strict: unknown keys are rejected fail-closed
+// before they reach the secret store. Service-side validation still owns
+// origin normalization, field limits, and all crypto.
+export const VaultInitializeSchema = z.strictObject({
+  passphrase: z.string().max(256).optional(),
+});
+
+export const VaultUnlockSchema = z.strictObject({
+  passphrase: z.string().max(256).optional(),
+});
+
+export const VaultSetPassphraseSchema = z.strictObject({
+  passphrase: z.string().min(8).max(256),
+});
+
+export const VaultEntryTypeSchema = z.enum(["login", "card", "api_key", "identity"]);
+
+export const VaultEntryInputSchema = z.strictObject({
+  type: VaultEntryTypeSchema,
+  name: z.string().trim().min(1).max(160),
+  origins: z.array(z.string().max(2_048)).max(20),
+  fields: z.record(z.string().max(64), z.string().max(16_384)),
+  notes: z.string().max(20_000).optional(),
+  favorite: z.boolean().optional(),
+  tags: z.array(z.string().max(40)).max(20).optional(),
+});
+
+export const VaultListEntriesSchema = z.strictObject({
+  type: VaultEntryTypeSchema.optional(),
+});
+
+export const VaultEntryIdSchema = z.tuple([IdString]);
+
+export const VaultUpdateEntrySchema = z.strictObject({
+  id: IdString,
+  entry: VaultEntryInputSchema,
+});
+
+export const VaultSettingsPatchSchema = z.strictObject({
+  autoLockMinutes: z.number().int().min(1).max(120).optional(),
+  requireConfirmation: z.enum(["once_per_session", "every_fill"]).optional(),
+  allowUnattended: z.boolean().optional(),
+  allowedOrigins: z.array(z.string().max(2_048)).max(100).optional(),
+});
+
+export const VaultAuditQuerySchema = z.strictObject({
+  limit: z.number().int().min(1).max(500).optional(),
+});
+
+export const VaultResolveFillSchema = z.strictObject({
+  id: IdString,
+  decision: z.enum(["allow_once", "allow_session", "deny"]),
+});
+
+export const VaultCancelUnlockSchema = z.strictObject({
+  id: IdString,
+});
+
+export const HandoffResolveSchema = z.strictObject({
+  id: IdString,
+  decision: z.enum(["done", "cancel"]),
+});
+
+// -------------------------------------------- Phase 7 boundary validation schemas
+
+export const SearchConfigSaveSchema = z.looseObject({
+  backend: z.enum(["auto", "tavily", "brave", "exa", "searxng", "ddg"]).optional(),
+  tavilyKey: z.string().max(4_096).nullable().optional(),
+  braveKey: z.string().max(4_096).nullable().optional(),
+  exaKey: z.string().max(4_096).nullable().optional(),
+  searxngBaseUrl: z.string().max(2_048).nullable().optional(),
+});
+
+export const CommandApprovalSchema = z.strictObject({
+  id: IdString,
+  decision: z.enum(["once", "session", "deny"]),
+});
+
+export const QuestionResolveSchema = z.strictObject({
+  id: IdString,
+  answers: z.record(z.string().max(200), z.string().max(20_000)).nullable().optional(),
+  cancelled: z.boolean().optional(),
+});
+
+export const SessionFeedbackSchema = z.strictObject({
+  scope: z.enum(["home", "code"]),
+  projectId: OptionalId,
+  sessionId: IdString,
+  messageIndex: z.number().int().min(0).max(100_000),
+  feedback: z.enum(["up", "down"]).nullable(),
 });

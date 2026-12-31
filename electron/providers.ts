@@ -196,7 +196,7 @@ export const PROVIDERS: ProviderDefinition[] = [
   { id: "together", label: "Together AI", packageName: "builtin", envKey: "TOGETHER_AI_API_KEY", defaultBaseUrl: "https://api.together.xyz/v1", models: ["Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8"] },
   { id: "fireworks", label: "Fireworks", packageName: "builtin", envKey: "FIREWORKS_API_KEY", defaultBaseUrl: "https://api.fireworks.ai/inference/v1", models: ["accounts/fireworks/models/glm-5p2", "accounts/fireworks/models/qwen3-coder"] },
   { id: "cerebras", label: "Cerebras", packageName: "builtin", envKey: "CEREBRAS_API_KEY", defaultBaseUrl: "https://api.cerebras.ai/v1", models: ["gpt-oss-120b", "qwen-3-32b", "llama-3.3-70b"] },
-  { id: "ollama", label: "Ollama", packageName: "builtin", envKey: "OLLAMA_BASE_URL", defaultBaseUrl: "http://127.0.0.1:11434", models: ["qwen3-coder", "devstral", "llama3.3"] },
+  { id: "ollama", label: "Ollama", packageName: "builtin", envKey: "", defaultBaseUrl: "http://127.0.0.1:11434", models: ["qwen3-coder", "devstral", "llama3.3"] },
   {
     id: "azure",
     label: "Azure OpenAI",
@@ -333,7 +333,9 @@ export function formatEffortLabel(effort: string): string {
 }
 
 export async function createChatModel(config: ProviderConfig, modelName: string, options?: ModelChatOptions): Promise<ChatClient> {
-  const key = config.apiKey || process.env[getProviderDefinition(config.provider).envKey] || "";
+  const known = PROVIDERS.find((provider) => provider.id === config.provider);
+  const envKey = known?.envKey || "";
+  const key = config.apiKey || (envKey ? process.env[envKey] : "") || "";
   const withKey: ProviderConfig = { ...config, apiKey: key };
   return createChatClient(withKey, modelName, { reasoningEffort: options?.reasoningEffort });
 }

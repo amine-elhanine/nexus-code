@@ -177,31 +177,29 @@ export function pickVerificationCommand(projectRoot: string): string | null {
 export function pickVerificationCommands(projectRoot: string): string[] {
   try {
     const root = path.resolve(projectRoot);
-    const candidates = [path.join(root, ".nexus", "verification.json")];
+    const fileCandidate = path.join(root, ".nexus", "verification.json");
     const pkg = readPackageJsonCached(root);
-    if (pkg) {
-      if (pkg?.nexus?.verification) candidates.push("package.json:nexus.verification");
-      for (const candidate of candidates) {
-        const rawText = candidate === "package.json:nexus.verification"
-          ? JSON.stringify(pkg.nexus.verification)
-          : readFileSync(candidate, "utf8");
+    const candidates: Array<{ kind: "file"; filePath: string } | { kind: "pkg"; value: any }> = [];
+    if (existsSync(fileCandidate)) candidates.push({ kind: "file", filePath: fileCandidate });
+    if (pkg?.nexus?.verification) candidates.push({ kind: "pkg", value: pkg.nexus.verification });
+    for (const candidate of candidates) {
+      try {
+        const rawText = candidate.kind === "pkg"
+          ? JSON.stringify(candidate.value)
+          : readFileSync(candidate.filePath, "utf8");
         // Repo-local verification overrides execute arbitrary commands — only
         // honor them once the user has SHA-256 trusted this config for the repo.
         if (!isTrustedWorkspaceConfigSync(root, "verification", rawText)) continue;
-        const raw = candidate === "package.json:nexus.verification" ? pkg.nexus.verification : JSON.parse(rawText);
+        const raw = candidate.kind === "pkg" ? candidate.value : JSON.parse(rawText);
         const commands = Array.isArray(raw) ? raw : raw?.commands;
         if (Array.isArray(commands)) {
-          const valid = commands.filter((command: unknown): command is string => typeof command === "string" && Boolean(command.trim())).map((command) => command.trim()).slice(0, 8);
+          const valid = commands
+            .filter((command: unknown): command is string => typeof command === "string" && Boolean(command.trim()))
+            .map((command) => command.trim())
+            .slice(0, 8);
           if (valid.length) return valid;
         }
-      }
-    } else if (existsSync(candidates[0])) {
-      const rawText = readFileSync(candidates[0], "utf8");
-      if (isTrustedWorkspaceConfigSync(root, "verification", rawText)) {
-        const raw = JSON.parse(rawText);
-        const commands = Array.isArray(raw) ? raw : raw?.commands;
-        if (Array.isArray(commands)) return commands.filter((command: unknown): command is string => typeof command === "string" && Boolean(command.trim())).map((command) => command.trim()).slice(0, 8);
-      }
+      } catch { /* try next candidate */ }
     }
   } catch { /* invalid configuration falls back to detection */ }
   const fallback = pickVerificationCommand(projectRoot);
@@ -274,13 +272,15 @@ export function pickFileScopedVerification(projectRoot: string, modifiedFiles: s
     const safeFiles = modifiedFiles.filter(isSafeShellArgPath);
     if (!safeFiles.length) return null;
     const quoted = safeFiles.map((f) => `"${f}"`).join(" ");
+    const jsFiles = safeFiles.filter((f) => /\.(?:[cm]?[jt]sx?)$/i.test(f));
     const pkgPath = path.join(root, "package.json");
-    if (existsSync(pkgPath)) {
+    if (existsSync(pkgPath) && jsFiles.length > 0) {
       const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
       const devDeps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
-      const hasEslint = Boolean(devDeps.eslint || typeof pkg.scripts?.lint === "string");
-      if (hasEslint) return `${pm.exec} eslint ${quoted}`;
-      return null;
+      if (Boolean(devDeps.eslint)) {
+        const quotedJs = jsFiles.map((f) => `"${f}"`).join(" ");
+        return `${pm.exec} eslint ${quotedJs}`;
+      }
     }
     // Python-only change with a ruff config: lint just the touched files.
     if (
@@ -406,7 +406,7 @@ export function shouldSkipMcpForTask(request: string): boolean {
   const text = request || "";
   const isBuild = DOC_BUILD_PATTERN.test(text) || DOC_WRITE_PATTERN.test(text) || BUILD_TASK_PATTERN.test(text) || LANDING_PAGE_BUILD_PATTERN.test(text);
   if (!isBuild) return false;
-  if (/\b(research|search(ing)?|find|latest|compare|gather|lookup|investigate|github|repos?|issues?|pull request|prs?|gists?|jira|notion|slack|drive|gmail)\b/i.test(text)) return false;
+  if (/\b(research|search(ing)?|find|latest|compare|gather|lookup|investigate|github|repos?|issues?|pull request|prs?|gists?|jira|notion|slack|drive|gmail|figma|discord|docker|postman|zotero|blender|linear|mcp)\b/i.test(text)) return false;
   return true;
 }
 const WEB_TASK_PATTERN = /\b(localhost|127\.0\.0\.1|https?:\/\/|web ?(app|page|server)|browser|api .*(health|endpoint)|dev server)\b|\b(?:run|start|launch|open|preview|show)\b.{0,35}\b(?:the\s+)?(?:project|app(?:lication)?|website|site|frontend|web\s*app)\b/i;

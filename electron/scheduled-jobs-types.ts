@@ -24,12 +24,28 @@ export type ScheduledJobRun = {
   error?: string;
 };
 
+export type ScheduledJobDeliveryTarget = {
+  channelId: string;
+  chatId: string;
+};
+
 export type ScheduledJobRecord = {
   id: string;
   name: string;
   prompt: string;
-  /** 5-field cron expression (local time) or a @daily/@hourly/... macro. */
+  /** 5-field cron expression (local time or `timezone`) or a @daily/@hourly/... macro.
+   *  For one-shot tasks, may be empty or hold the original time expression. */
   cron: string;
+  /** Optional IANA timezone for cron evaluation (e.g. "America/New_York", "UTC"). */
+  timezone?: string;
+  /** True for one-time reminders/timers that auto-disable after running once. */
+  oneShot?: boolean;
+  /** ISO-8601 fire timestamp for one-shot tasks. */
+  runAt?: string;
+  /** Optional chat channel destination to push the run result to. */
+  deliverTo?: ScheduledJobDeliveryTarget;
+  /** Optional skill names to hint/pin for this scheduled run. */
+  skills?: string[];
   enabled: boolean;
   /** Default "home" (general assistant). "code" requires a workspace. */
   target?: ScheduledJobTarget;
@@ -56,7 +72,12 @@ export type ScheduledJobRecord = {
 export type ScheduledJobInput = {
   name: string;
   prompt: string;
-  cron: string;
+  cron?: string;
+  timezone?: string;
+  oneShot?: boolean;
+  runAt?: string;
+  deliverTo?: ScheduledJobDeliveryTarget;
+  skills?: string[];
   enabled?: boolean;
   target?: ScheduledJobTarget;
   mode?: ScheduledJobMode;

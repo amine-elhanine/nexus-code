@@ -158,7 +158,13 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<{ 
   return { text: Buffer.concat(chunks, total).toString("utf8"), truncatedBytes };
 }
 
-export function createWebFetchTool(opts?: { beforeRead?: (toolName: string) => string | null }): AgentTool {
+export function createWebFetchTool(opts?: {
+  beforeRead?: (toolName: string) => string | null;
+  assertUrl?: (url: string) => Promise<void>;
+  fetchImpl?: typeof fetch;
+}): AgentTool {
+  const assertUrl = opts?.assertUrl ?? assertPublicHttpUrl;
+  const fetchImpl = opts?.fetchImpl ?? globalThis.fetch;
   return tool(
     async ({ url, maxChars }: { url: string; maxChars?: number }) => {
       const guard = opts?.beforeRead?.("fetch_url");
@@ -174,10 +180,13 @@ export function createWebFetchTool(opts?: { beforeRead?: (toolName: string) => s
       }
 
       const cap = Math.min(Math.max(maxChars ?? MAX_MARKDOWN_CHARS, 500), 24_000);
+      const initialLoopback = isLoopbackHostname(current.hostname);
       const cacheKey = `${current.toString()}::${cap}`;
-      const cached = fetchResultCache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now()) {
-        return cached.output;
+      if (!initialLoopback) {
+        const cached = fetchResultCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+          return cached.output;
+        }
       }
 
       const controller = new AbortController();
@@ -185,11 +194,10 @@ export function createWebFetchTool(opts?: { beforeRead?: (toolName: string) => s
 
       try {
         const initialOrigin = current.origin;
-        const initialLoopback = isLoopbackHostname(current.hostname);
         let response: Response | null = null;
         for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
           if (!isLoopbackHostname(current.hostname)) {
-            await assertPublicHttpUrl(current.toString());
+            await assertUrl(current.toString());
           } else if (hop > 0 && !initialLoopback) {
             throw new Error("Redirect from a public host to a loopback address is refused.");
           }
@@ -201,7 +209,7 @@ export function createWebFetchTool(opts?: { beforeRead?: (toolName: string) => s
             delete (headers as any).authorization;
             delete (headers as any).cookie;
           }
-          const res = await fetch(current.toString(), {
+          const res = await fetchImpl(current.toString(), {
             method: "GET",
             headers,
             redirect: "manual",
@@ -255,11 +263,13 @@ export function createWebFetchTool(opts?: { beforeRead?: (toolName: string) => s
           sliced || "(empty content)",
         ];
         const output = lines.join("\n");
-        if (fetchResultCache.size >= FETCH_CACHE_MAX) {
-          const oldest = fetchResultCache.keys().next().value;
-          if (oldest) fetchResultCache.delete(oldest);
+        if (!initialLoopback && !isLoopbackHostname(current.hostname)) {
+          if (fetchResultCache.size >= FETCH_CACHE_MAX) {
+            const oldest = fetchResultCache.keys().next().value;
+            if (oldest) fetchResultCache.delete(oldest);
+          }
+          fetchResultCache.set(cacheKey, { expiresAt: Date.now() + FETCH_CACHE_TTL_MS, output });
         }
-        fetchResultCache.set(cacheKey, { expiresAt: Date.now() + FETCH_CACHE_TTL_MS, output });
         return output;
       } catch (error: any) {
         if (error?.name === "AbortError") {

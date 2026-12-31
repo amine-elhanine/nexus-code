@@ -50,11 +50,15 @@ export function useNotebookController(enabled: boolean) {
   const [isUploading, setIsUploading] = useState(false);
   // Current ingestion sub-step (vision image analysis, page OCR) for the card.
   const [ingestDetail, setIngestDetail] = useState("");
+  const activeNotebookIdRef = useRef<string | null>(null);
+  activeNotebookIdRef.current = activeNotebook?.id ?? null;
+  const chatsRef = useRef<NotebookChat[]>([]);
+  chatsRef.current = chats;
   const activeChatRef = useRef<NotebookChat | null>(null);
   activeChatRef.current = activeChat;
   // Guards the one-chat-per-session ensure below against parallel creates
-  // (detail refresh + polling + ask can overlap).
-  const ensuringChatRef = useRef<Promise<NotebookChat | null> | null>(null);
+  // (detail refresh + polling + ask can overlap), keyed per notebookId.
+  const ensuringChatRef = useRef<Map<string, Promise<NotebookChat | null>>>(new Map());
 
   const refreshNotebooks = useCallback(async () => {
     const typed = api as unknown as { listNotebooks?: () => Promise<NotebookMeta[]> };
@@ -90,7 +94,8 @@ export function useNotebookController(enabled: boolean) {
   // One chat per session: the session IS the conversation. Ensures exactly
   // one chat exists (creating it on first enter) and returns it.
   const ensureSingleChat = useCallback(async (notebookId: string): Promise<NotebookChat | null> => {
-    if (ensuringChatRef.current) return ensuringChatRef.current;
+    const existingRun = ensuringChatRef.current.get(notebookId);
+    if (existingRun) return existingRun;
     const run = (async () => {
       const typed = api as unknown as {
         notebookChats: (id: string) => Promise<NotebookChat[]>;
@@ -101,19 +106,19 @@ export function useNotebookController(enabled: boolean) {
         // Legacy sessions may hold several conversations — the session's
         // single chat is the first; extras are left alone, never surfaced.
         if (existing.length) {
-          setChats(existing);
+          if (activeNotebookIdRef.current === notebookId) setChats(existing);
           return existing[0];
         }
         const chat = await typed.notebookCreateChat(notebookId);
-        setChats([chat]);
+        if (activeNotebookIdRef.current === notebookId) setChats([chat]);
         return chat;
       } catch {
         return null;
       } finally {
-        ensuringChatRef.current = null;
+        ensuringChatRef.current.delete(notebookId);
       }
     })();
-    ensuringChatRef.current = run;
+    ensuringChatRef.current.set(notebookId, run);
     return run;
   }, []);
 
@@ -128,6 +133,7 @@ export function useNotebookController(enabled: boolean) {
       };
       try {
         const [s, c, st, config, savedNotes, savedDocs, savedQuizzes, savedFlashcards] = await Promise.all([typed.notebookSources(notebookId), typed.notebookChats(notebookId), typed.notebookStats(notebookId), typed.notebookSettings(notebookId), typed.notebookNotes(notebookId), (typed as unknown as { notebookDocuments?: (id: string) => Promise<NotebookDocument[]> }).notebookDocuments ? (typed as unknown as { notebookDocuments: (id: string) => Promise<NotebookDocument[]> }).notebookDocuments(notebookId).catch(() => [] as NotebookDocument[]) : Promise.resolve([] as NotebookDocument[]), (typed as unknown as { notebookQuizzes?: (id: string) => Promise<NotebookQuiz[]> }).notebookQuizzes ? (typed as unknown as { notebookQuizzes: (id: string) => Promise<NotebookQuiz[]> }).notebookQuizzes(notebookId).catch(() => [] as NotebookQuiz[]) : Promise.resolve([] as NotebookQuiz[]), (typed as unknown as { notebookFlashcards?: (id: string) => Promise<NotebookFlashcardSet[]> }).notebookFlashcards ? (typed as unknown as { notebookFlashcards: (id: string) => Promise<NotebookFlashcardSet[]> }).notebookFlashcards(notebookId).catch(() => [] as NotebookFlashcardSet[]) : Promise.resolve([] as NotebookFlashcardSet[])]);
+        if (activeNotebookIdRef.current !== notebookId) return;
         setSources(s);
         setStats(st);
         setSettings(config);
@@ -137,17 +143,28 @@ export function useNotebookController(enabled: boolean) {
         setFlashcards(savedFlashcards);
         try {
           const typedMaps = api as unknown as { notebookMindmaps?: (id: string) => Promise<NotebookMindmap[]> };
-          if (typeof typedMaps.notebookMindmaps === "function") setMindmaps(await typedMaps.notebookMindmaps(notebookId).catch(() => [] as NotebookMindmap[]));
+          if (typeof typedMaps.notebookMindmaps === "function") {
+            const loaded = await typedMaps.notebookMindmaps(notebookId).catch(() => [] as NotebookMindmap[]);
+            if (activeNotebookIdRef.current !== notebookId) return;
+            setMindmaps(loaded);
+          }
         } catch { /* mindmaps unavailable */ }
         try {
           const typedSums = api as unknown as { notebookSummaries?: (id: string) => Promise<NotebookSummary[]> };
-          if (typeof typedSums.notebookSummaries === "function") setSummaries(await typedSums.notebookSummaries(notebookId).catch(() => [] as NotebookSummary[]));
+          if (typeof typedSums.notebookSummaries === "function") {
+            const loaded = await typedSums.notebookSummaries(notebookId).catch(() => [] as NotebookSummary[]);
+            if (activeNotebookIdRef.current !== notebookId) return;
+            setSummaries(loaded);
+          }
         } catch { /* summaries unavailable */ }
         try {
           if (typeof api?.notebookAudioList === "function") {
-            setAudioOverviews(await api.notebookAudioList(notebookId).catch(() => [] as NotebookAudioOverview[]));
+            const loaded = await api.notebookAudioList(notebookId).catch(() => [] as NotebookAudioOverview[]);
+            if (activeNotebookIdRef.current !== notebookId) return;
+            setAudioOverviews(loaded);
           }
         } catch { /* audio unavailable */ }
+        if (activeNotebookIdRef.current !== notebookId) return;
         if (c.length) {
           setChats(c);
           setActiveChat((prev) => {
@@ -159,6 +176,7 @@ export function useNotebookController(enabled: boolean) {
         } else {
           // First enter: the session gets its one and only chat.
           const chat = await ensureSingleChat(notebookId);
+          if (activeNotebookIdRef.current !== notebookId) return;
           setActiveChat(chat);
         }
       } catch {
@@ -246,6 +264,12 @@ export function useNotebookController(enabled: boolean) {
     return typed.onAgentEvent((event) => {
       if (!event.sessionId) return;
       const id = event.sessionId;
+      const activeNbId = activeNotebookIdRef.current;
+      const isKnownChat = id === activeChatRef.current?.id || chatsRef.current.some((c) => c.id === id);
+      const isKnownGenRun =
+        Object.values(generationRunIds.current).includes(id) ||
+        (Boolean(activeNbId) && /^nb(?:doc|quiz|fiches|map|sum|audio):/.test(id) && id.endsWith(`:${activeNbId}`));
+      if (!isKnownChat && !isKnownGenRun) return;
       if (event.type === "thinking") {
         // Reasoning deltas accumulate into one live thinking block per chat —
         // shared fold rule (tail cap) from the agentEventPipeline, same as
@@ -355,12 +379,16 @@ export function useNotebookController(enabled: boolean) {
 
   async function openPassage(chunkId: string) {
     if (!activeNotebook) return;
+    const targetNotebookId = activeNotebook.id;
     try {
       const typed = api as unknown as { notebookPassage: (a: string, b: string) => Promise<NotebookPassage | null> };
-      const result = await typed.notebookPassage(activeNotebook.id, chunkId);
+      const result = await typed.notebookPassage(targetNotebookId, chunkId);
+      if (activeNotebookIdRef.current !== targetNotebookId) return;
       if (result) setPassage(result);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not load the passage.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Could not load the passage.");
+      }
     }
   }
 
@@ -370,32 +398,43 @@ export function useNotebookController(enabled: boolean) {
 
   async function saveInstructions(instructions: string) {
     if (!activeNotebook) return;
+    const targetNotebookId = activeNotebook.id;
     try {
       const typed = api as unknown as { saveNotebookSettings: (id: string, value: string) => Promise<NotebookSettings> };
-      setSettings(await typed.saveNotebookSettings(activeNotebook.id, instructions));
+      const next = await typed.saveNotebookSettings(targetNotebookId, instructions);
+      if (activeNotebookIdRef.current !== targetNotebookId) return;
+      setSettings(next);
       setNotice("Notebook instructions saved.");
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not save notebook instructions.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Could not save notebook instructions.");
+      }
     }
   }
 
   async function saveNote(note: { id?: string; title: string; content: string; citations: NotebookNote["citations"] }) {
     if (!activeNotebook) return;
+    const targetNotebookId = activeNotebook.id;
     const typed = api as unknown as { saveNotebookNote: (input: { id?: string; notebookId: string; title: string; content: string; citations: NotebookNote["citations"] }) => Promise<NotebookNote> };
-    const saved = await typed.saveNotebookNote({ ...note, notebookId: activeNotebook.id });
+    const saved = await typed.saveNotebookNote({ ...note, notebookId: targetNotebookId });
+    if (activeNotebookIdRef.current !== targetNotebookId) return;
     setNotes((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)]);
     setNotice("Note saved with source citations.");
   }
 
   async function removeNote(noteId: string) {
     if (!activeNotebook) return;
+    const targetNotebookId = activeNotebook.id;
     const typed = api as unknown as { deleteNotebookNote: (id: string, noteId: string) => Promise<NotebookNote[]> };
-    setNotes(await typed.deleteNotebookNote(activeNotebook.id, noteId));
+    const next = await typed.deleteNotebookNote(targetNotebookId, noteId);
+    if (activeNotebookIdRef.current !== targetNotebookId) return;
+    setNotes(next);
   }
 
   async function generateDocument(kind: NotebookDocument["kind"], format: NotebookDocument["format"], prompt: string, providerId?: string, model?: string) {
     if (!activeNotebook || generatingDoc) return null;
-    const statusKey = `nbdoc:${activeNotebook.id}`;
+    const targetNotebookId = activeNotebook.id;
+    const statusKey = `nbdoc:${targetNotebookId}`;
     generationRunIds.current.document = statusKey;
     setGeneratingDoc(true);
     // Reset the agent activity feed for this run so live tool steps render.
@@ -412,18 +451,24 @@ export function useNotebookController(enabled: boolean) {
         notebookDocuments: (id: string) => Promise<NotebookDocument[]>;
       };
       const scope = scopedIds.length === sources.length ? undefined : scopedIds;
-      const { doc, fallbackReason } = await typed.notebookGenerateDocument({ notebookId: activeNotebook.id, kind, format, prompt, fileIds: scope, providerId, model });
+      const { doc, fallbackReason } = await typed.notebookGenerateDocument({ notebookId: targetNotebookId, kind, format, prompt, fileIds: scope, providerId, model });
+      if (activeNotebookIdRef.current !== targetNotebookId) return doc;
       try {
-        setDocuments(await typed.notebookDocuments(activeNotebook.id));
+        const nextDocs = await typed.notebookDocuments(targetNotebookId);
+        if (activeNotebookIdRef.current === targetNotebookId) setDocuments(nextDocs);
       } catch {
-        setDocuments((prev) => [doc, ...prev]);
+        if (activeNotebookIdRef.current === targetNotebookId) setDocuments((prev) => [doc, ...prev]);
       }
-      const engineLabel = doc.engine === "skill-agent" ? "designed with document skill" : `built-in renderer${fallbackReason ? ` — skill path failed: ${fallbackReason.slice(0, 220)}` : ""}`;
-      const fileCount = new Set(doc.citations.map((c) => c.sourceName)).size;
-      setNotice(`Saved ${doc.filename} (${Math.round(doc.size / 1024)} KB, ${doc.citations.length} cited passages from ${fileCount} file${fileCount === 1 ? "" : "s"} · ${engineLabel}).`);
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        const engineLabel = doc.engine === "skill-agent" ? "designed with document skill" : `built-in renderer${fallbackReason ? ` — skill path failed: ${fallbackReason.slice(0, 220)}` : ""}`;
+        const fileCount = new Set(doc.citations.map((c) => c.sourceName)).size;
+        setNotice(`Saved ${doc.filename} (${Math.round(doc.size / 1024)} KB, ${doc.citations.length} cited passages from ${fileCount} file${fileCount === 1 ? "" : "s"} · ${engineLabel}).`);
+      }
       return doc;
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Document generation failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Document generation failed.");
+      }
       return null;
     } finally {
       if (generationRunIds.current.document === statusKey) delete generationRunIds.current.document;
@@ -445,7 +490,8 @@ export function useNotebookController(enabled: boolean) {
 
   async function generateQuiz(topic: string, count: number, quizType: NotebookQuizType, providerId?: string, model?: string) {
     if (!activeNotebook || generatingQuiz) return null;
-    const statusKey = `nbquiz:${activeNotebook.id}`;
+    const targetNotebookId = activeNotebook.id;
+    const statusKey = `nbquiz:${targetNotebookId}`;
     generationRunIds.current.quiz = statusKey;
     setGeneratingQuiz(true);
     setStepsByChat((prev) => ({ ...prev, [statusKey]: ["Starting the quiz agent…"] }));
@@ -456,16 +502,22 @@ export function useNotebookController(enabled: boolean) {
         notebookQuizzes: (id: string) => Promise<NotebookQuiz[]>;
       };
       const scope = scopedIds.length === sources.length ? undefined : scopedIds;
-      const { quiz } = await typed.notebookGenerateQuiz({ notebookId: activeNotebook.id, topic, count, quizType, fileIds: scope, providerId, model });
+      const { quiz } = await typed.notebookGenerateQuiz({ notebookId: targetNotebookId, topic, count, quizType, fileIds: scope, providerId, model });
+      if (activeNotebookIdRef.current !== targetNotebookId) return quiz;
       try {
-        setQuizzes(await typed.notebookQuizzes(activeNotebook.id));
+        const nextQuizzes = await typed.notebookQuizzes(targetNotebookId);
+        if (activeNotebookIdRef.current === targetNotebookId) setQuizzes(nextQuizzes);
       } catch {
-        setQuizzes((prev) => [quiz, ...prev]);
+        if (activeNotebookIdRef.current === targetNotebookId) setQuizzes((prev) => [quiz, ...prev]);
       }
-      setNotice(`Saved quiz “${quiz.title}” (${quiz.questions.length} questions from ${quiz.citations.length} cited passages).`);
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(`Saved quiz “${quiz.title}” (${quiz.questions.length} questions from ${quiz.citations.length} cited passages).`);
+      }
       return quiz;
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Quiz generation failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Quiz generation failed.");
+      }
       return null;
     } finally {
       if (generationRunIds.current.quiz === statusKey) delete generationRunIds.current.quiz;
@@ -475,17 +527,22 @@ export function useNotebookController(enabled: boolean) {
 
   async function removeQuiz(quizId: string) {
     if (!activeNotebook) return;
+    const targetNotebookId = activeNotebook.id;
     try {
       const typed = api as unknown as { notebookDeleteQuiz: (id: string, quiz: string) => Promise<NotebookQuiz[]> };
-      setQuizzes(await typed.notebookDeleteQuiz(activeNotebook.id, quizId));
+      const next = await typed.notebookDeleteQuiz(targetNotebookId, quizId);
+      if (activeNotebookIdRef.current === targetNotebookId) setQuizzes(next);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Delete failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Delete failed.");
+      }
     }
   }
 
   async function generateFlashcards(topic: string, count: number, providerId?: string, model?: string) {
     if (!activeNotebook || generatingFlashcards) return null;
-    const statusKey = `nbfiches:${activeNotebook.id}`;
+    const targetNotebookId = activeNotebook.id;
+    const statusKey = `nbfiches:${targetNotebookId}`;
     generationRunIds.current.flashcards = statusKey;
     setGeneratingFlashcards(true);
     setStepsByChat((prev) => ({ ...prev, [statusKey]: ["Starting the flashcard agent…"] }));
@@ -496,16 +553,22 @@ export function useNotebookController(enabled: boolean) {
         notebookFlashcards: (id: string) => Promise<NotebookFlashcardSet[]>;
       };
       const scope = scopedIds.length === sources.length ? undefined : scopedIds;
-      const { set } = await typed.notebookGenerateFlashcards({ notebookId: activeNotebook.id, topic, count, fileIds: scope, providerId, model });
+      const { set } = await typed.notebookGenerateFlashcards({ notebookId: targetNotebookId, topic, count, fileIds: scope, providerId, model });
+      if (activeNotebookIdRef.current !== targetNotebookId) return set;
       try {
-        setFlashcards(await typed.notebookFlashcards(activeNotebook.id));
+        const nextSets = await typed.notebookFlashcards(targetNotebookId);
+        if (activeNotebookIdRef.current === targetNotebookId) setFlashcards(nextSets);
       } catch {
-        setFlashcards((prev) => [set, ...prev]);
+        if (activeNotebookIdRef.current === targetNotebookId) setFlashcards((prev) => [set, ...prev]);
       }
-      setNotice(`Saved flashcards “${set.title}” (${set.cards.length} cards from ${set.citations.length} cited passages).`);
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(`Saved flashcards “${set.title}” (${set.cards.length} cards from ${set.citations.length} cited passages).`);
+      }
       return set;
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Flashcard generation failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Flashcard generation failed.");
+      }
       return null;
     } finally {
       if (generationRunIds.current.flashcards === statusKey) delete generationRunIds.current.flashcards;
@@ -515,17 +578,22 @@ export function useNotebookController(enabled: boolean) {
 
   async function removeFlashcards(setId: string) {
     if (!activeNotebook) return;
+    const targetNotebookId = activeNotebook.id;
     try {
       const typed = api as unknown as { notebookDeleteFlashcards: (id: string, set: string) => Promise<NotebookFlashcardSet[]> };
-      setFlashcards(await typed.notebookDeleteFlashcards(activeNotebook.id, setId));
+      const next = await typed.notebookDeleteFlashcards(targetNotebookId, setId);
+      if (activeNotebookIdRef.current === targetNotebookId) setFlashcards(next);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Delete failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Delete failed.");
+      }
     }
   }
 
   async function generateMindmap(topic: string, providerId?: string, model?: string) {
     if (!activeNotebook || generatingMindmap) return null;
-    const statusKey = `nbmap:${activeNotebook.id}`;
+    const targetNotebookId = activeNotebook.id;
+    const statusKey = `nbmap:${targetNotebookId}`;
     generationRunIds.current.mindmap = statusKey;
     setGeneratingMindmap(true);
     setStepsByChat((prev) => ({ ...prev, [statusKey]: ["Starting the mind-map agent…"] }));
@@ -536,16 +604,22 @@ export function useNotebookController(enabled: boolean) {
         notebookMindmaps: (id: string) => Promise<NotebookMindmap[]>;
       };
       const scope = scopedIds.length === sources.length ? undefined : scopedIds;
-      const { map } = await typed.notebookGenerateMindmap({ notebookId: activeNotebook.id, topic, fileIds: scope, providerId, model });
+      const { map } = await typed.notebookGenerateMindmap({ notebookId: targetNotebookId, topic, fileIds: scope, providerId, model });
+      if (activeNotebookIdRef.current !== targetNotebookId) return map;
       try {
-        setMindmaps(await typed.notebookMindmaps(activeNotebook.id));
+        const nextMaps = await typed.notebookMindmaps(targetNotebookId);
+        if (activeNotebookIdRef.current === targetNotebookId) setMindmaps(nextMaps);
       } catch {
-        setMindmaps((prev) => [map, ...prev]);
+        if (activeNotebookIdRef.current === targetNotebookId) setMindmaps((prev) => [map, ...prev]);
       }
-      setNotice(`Saved mind map “${map.title}” (${map.nodeCount} nodes from ${map.citations.length} cited passages).`);
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(`Saved mind map “${map.title}” (${map.nodeCount} nodes from ${map.citations.length} cited passages).`);
+      }
       return map;
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Mind-map generation failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Mind-map generation failed.");
+      }
       return null;
     } finally {
       if (generationRunIds.current.mindmap === statusKey) delete generationRunIds.current.mindmap;
@@ -555,17 +629,22 @@ export function useNotebookController(enabled: boolean) {
 
   async function removeMindmap(mapId: string) {
     if (!activeNotebook) return;
+    const targetNotebookId = activeNotebook.id;
     try {
       const typed = api as unknown as { notebookDeleteMindmap: (id: string, map: string) => Promise<NotebookMindmap[]> };
-      setMindmaps(await typed.notebookDeleteMindmap(activeNotebook.id, mapId));
+      const next = await typed.notebookDeleteMindmap(targetNotebookId, mapId);
+      if (activeNotebookIdRef.current === targetNotebookId) setMindmaps(next);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Delete failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Delete failed.");
+      }
     }
   }
 
   async function generateSummary(topic: string, length: NotebookSummaryLength, providerId?: string, model?: string) {
     if (!activeNotebook || generatingSummary) return null;
-    const statusKey = `nbsum:${activeNotebook.id}`;
+    const targetNotebookId = activeNotebook.id;
+    const statusKey = `nbsum:${targetNotebookId}`;
     generationRunIds.current.summary = statusKey;
     setGeneratingSummary(true);
     setStepsByChat((prev) => ({ ...prev, [statusKey]: ["Starting the summary agent…"] }));
@@ -576,16 +655,22 @@ export function useNotebookController(enabled: boolean) {
         notebookSummaries: (id: string) => Promise<NotebookSummary[]>;
       };
       const scope = scopedIds.length === sources.length ? undefined : scopedIds;
-      const { summary } = await typed.notebookGenerateSummary({ notebookId: activeNotebook.id, topic, length, fileIds: scope, providerId, model });
+      const { summary } = await typed.notebookGenerateSummary({ notebookId: targetNotebookId, topic, length, fileIds: scope, providerId, model });
+      if (activeNotebookIdRef.current !== targetNotebookId) return summary;
       try {
-        setSummaries(await typed.notebookSummaries(activeNotebook.id));
+        const nextSummaries = await typed.notebookSummaries(targetNotebookId);
+        if (activeNotebookIdRef.current === targetNotebookId) setSummaries(nextSummaries);
       } catch {
-        setSummaries((prev) => [summary, ...prev]);
+        if (activeNotebookIdRef.current === targetNotebookId) setSummaries((prev) => [summary, ...prev]);
       }
-      setNotice(`Saved summary “${summary.title}” (${summary.sections.length} sections from ${summary.citations.length} cited passages).`);
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(`Saved summary “${summary.title}” (${summary.sections.length} sections from ${summary.citations.length} cited passages).`);
+      }
       return summary;
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Summary generation failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Summary generation failed.");
+      }
       return null;
     } finally {
       if (generationRunIds.current.summary === statusKey) delete generationRunIds.current.summary;
@@ -595,17 +680,22 @@ export function useNotebookController(enabled: boolean) {
 
   async function removeSummary(summaryId: string) {
     if (!activeNotebook) return;
+    const targetNotebookId = activeNotebook.id;
     try {
       const typed = api as unknown as { notebookDeleteSummary: (id: string, summary: string) => Promise<NotebookSummary[]> };
-      setSummaries(await typed.notebookDeleteSummary(activeNotebook.id, summaryId));
+      const next = await typed.notebookDeleteSummary(targetNotebookId, summaryId);
+      if (activeNotebookIdRef.current === targetNotebookId) setSummaries(next);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Delete failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Delete failed.");
+      }
     }
   }
 
   async function generateAudioOverview(topic?: string, providerId?: string, model?: string) {
     if (!activeNotebook || generatingAudio) return null;
-    const statusKey = `nbaudio:${activeNotebook.id}`;
+    const targetNotebookId = activeNotebook.id;
+    const statusKey = `nbaudio:${targetNotebookId}`;
     generationRunIds.current.audio = statusKey;
     const scopedIds = sources.filter((s) => !excludedIds.includes(s.id)).map((s) => s.id);
     const scope = scopedIds.length === sources.length ? undefined : scopedIds;
@@ -614,18 +704,22 @@ export function useNotebookController(enabled: boolean) {
     setNotice("Generating 2-host audio overview script…");
     try {
       const res = await api.notebookAudioGenerate({
-        notebookId: activeNotebook.id,
+        notebookId: targetNotebookId,
         topic,
         fileIds: scope,
         providerId,
         model,
       });
-      const list = await api.notebookAudioList(activeNotebook.id);
+      if (activeNotebookIdRef.current !== targetNotebookId) return res.audio;
+      const list = await api.notebookAudioList(targetNotebookId);
+      if (activeNotebookIdRef.current !== targetNotebookId) return res.audio;
       setAudioOverviews(Array.isArray(list) ? list : [res.audio]);
       setNotice(res.fallbackReason ? `Audio overview ready (${res.fallbackReason})` : "Audio overview ready!");
       return res.audio;
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Audio overview generation failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Audio overview generation failed.");
+      }
       return null;
     } finally {
       if (generationRunIds.current.audio === statusKey) delete generationRunIds.current.audio;
@@ -635,49 +729,66 @@ export function useNotebookController(enabled: boolean) {
 
   async function removeAudioOverview(audioId: string) {
     if (!activeNotebook || typeof api?.notebookAudioDelete !== "function") return;
+    const targetNotebookId = activeNotebook.id;
     try {
-      const remaining = await api.notebookAudioDelete(activeNotebook.id, audioId);
+      const remaining = await api.notebookAudioDelete(targetNotebookId, audioId);
+      if (activeNotebookIdRef.current !== targetNotebookId) return;
       if (Array.isArray(remaining)) {
         setAudioOverviews(remaining);
       } else {
         setAudioOverviews((prev) => prev.filter((a) => a.id !== audioId));
       }
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Delete failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Delete failed.");
+      }
     }
   }
 
   async function downloadDocument(docId: string) {
     if (!activeNotebook) return;
+    const targetNotebookId = activeNotebook.id;
     try {
       const typed = api as unknown as { notebookDownloadDocument: (id: string, doc: string) => Promise<string | null> };
-      const dest = await typed.notebookDownloadDocument(activeNotebook.id, docId);
-      setNotice(dest ? `Saved to ${dest}` : "Download cancelled.");
+      const dest = await typed.notebookDownloadDocument(targetNotebookId, docId);
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(dest ? `Saved to ${dest}` : "Download cancelled.");
+      }
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Download failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Download failed.");
+      }
     }
   }
 
   async function removeDocument(docId: string) {
     if (!activeNotebook) return;
+    const targetNotebookId = activeNotebook.id;
     try {
       const typed = api as unknown as { notebookDeleteDocument: (id: string, doc: string) => Promise<NotebookDocument[]> };
-      setDocuments(await typed.notebookDeleteDocument(activeNotebook.id, docId));
+      const next = await typed.notebookDeleteDocument(targetNotebookId, docId);
+      if (activeNotebookIdRef.current === targetNotebookId) setDocuments(next);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Delete failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Delete failed.");
+      }
     }
   }
 
   async function reindexAll() {
     if (!activeNotebook) return;
+    const targetNotebookId = activeNotebook.id;
     try {
       setNotice("Re-embedding all files from stored chunks…");
       const typed = api as unknown as { notebookReindexAll: (id: string) => Promise<unknown> };
-      await typed.notebookReindexAll(activeNotebook.id);
-      await refreshNotebookDetail(activeNotebook.id);
-      setNotice("Re-index complete.");
+      await typed.notebookReindexAll(targetNotebookId);
+      if (activeNotebookIdRef.current !== targetNotebookId) return;
+      await refreshNotebookDetail(targetNotebookId);
+      if (activeNotebookIdRef.current === targetNotebookId) setNotice("Re-index complete.");
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Re-index failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Re-index failed.");
+      }
     }
   }
 
@@ -729,17 +840,21 @@ export function useNotebookController(enabled: boolean) {
 
   async function uploadFromPicker() {
     if (!activeNotebook) return;
+    const targetNotebookId = activeNotebook.id;
     setIsUploading(true);
     setNotice("Importing files…");
     try {
       const typed = api as unknown as { notebookPickFiles: (id: string) => Promise<{ sources: NotebookSource[]; failures: string[] }> };
-      const { sources: next, failures } = await typed.notebookPickFiles(activeNotebook.id);
+      const { sources: next, failures } = await typed.notebookPickFiles(targetNotebookId);
+      if (activeNotebookIdRef.current !== targetNotebookId) return;
       setSources(next);
       const failureNote = failures.length ? ` ${failures.length} file${failures.length === 1 ? "" : "s"} failed: ${failures.slice(0, 3).join(" · ")}${failures.length > 3 ? ` +${failures.length - 3} more` : ""}` : "";
       setNotice(`Indexing in the background — ask in a moment if sources show “indexing”.${failureNote}`);
-      void refreshNotebookDetail(activeNotebook.id);
+      void refreshNotebookDetail(targetNotebookId);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Import failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Import failed.");
+      }
     } finally {
       setIsUploading(false);
     }
@@ -747,18 +862,22 @@ export function useNotebookController(enabled: boolean) {
 
   async function importYouTube(url: string) {
     if (!activeNotebook || asking) return;
+    const targetNotebookId = activeNotebook.id;
     const link = url.trim();
     if (!link) return;
     setImportingLink({ kind: "youtube", url: link });
     setNotice("Fetching the video transcript…");
     try {
       const typed = api as unknown as { notebookImportYouTube: (id: string, u: string) => Promise<NotebookSource[]> };
-      const next = await typed.notebookImportYouTube(activeNotebook.id, link);
+      const next = await typed.notebookImportYouTube(targetNotebookId, link);
+      if (activeNotebookIdRef.current !== targetNotebookId) return;
       setSources(next);
       setNotice("Transcript added — indexing in the background, ask in a moment.");
-      void refreshNotebookDetail(activeNotebook.id);
+      void refreshNotebookDetail(targetNotebookId);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "YouTube import failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "YouTube import failed.");
+      }
     } finally {
       setImportingLink(null);
     }
@@ -766,18 +885,22 @@ export function useNotebookController(enabled: boolean) {
 
   async function importWebsite(url: string) {
     if (!activeNotebook || asking) return;
+    const targetNotebookId = activeNotebook.id;
     const link = url.trim();
     if (!link) return;
     setImportingLink({ kind: "website", url: link });
     setNotice("Reading the website (start page plus linked pages)…");
     try {
       const typed = api as unknown as { notebookImportWebsite: (id: string, u: string) => Promise<NotebookSource[]> };
-      const next = await typed.notebookImportWebsite(activeNotebook.id, link);
+      const next = await typed.notebookImportWebsite(targetNotebookId, link);
+      if (activeNotebookIdRef.current !== targetNotebookId) return;
       setSources(next);
       setNotice("Website added — indexing in the background, ask in a moment.");
-      void refreshNotebookDetail(activeNotebook.id);
+      void refreshNotebookDetail(targetNotebookId);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Website import failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Website import failed.");
+      }
     } finally {
       setImportingLink(null);
     }
@@ -785,6 +908,7 @@ export function useNotebookController(enabled: boolean) {
 
   async function uploadBrowserFiles(files: FileList | File[]) {
     if (!activeNotebook) return;
+    const targetNotebookId = activeNotebook.id;
     setIsUploading(true);
     const list = Array.from(files).slice(0, 10);
     const typed = api as unknown as {
@@ -796,25 +920,32 @@ export function useNotebookController(enabled: boolean) {
       for (const file of list) {
         // Same limit the backend enforces (NOTEBOOK_MAX_UPLOAD_BYTES).
         if (file.size > 15 * 1024 * 1024) {
-          setNotice(`${file.name} is over 15 MB — the upload limit is 15 MB.`);
+          if (activeNotebookIdRef.current === targetNotebookId) {
+            setNotice(`${file.name} is over 15 MB — the upload limit is 15 MB.`);
+          }
           continue;
         }
         if (/\.(txt|md|markdown|json|csv|log|tex)$/i.test(file.name)) {
           const text = await file.text();
-          await typed.notebookUploadContent(activeNotebook.id, file.name, text.slice(0, 500_000));
+          await typed.notebookUploadContent(targetNotebookId, file.name, text.slice(0, 500_000));
         } else {
           const buf = new Uint8Array(await file.arrayBuffer());
           let binary = "";
           for (let i = 0; i < buf.length; i += 0x8000) {
             binary += String.fromCharCode(...buf.subarray(i, i + 0x8000));
           }
-          await typed.notebookUploadBase64(activeNotebook.id, file.name, btoa(binary));
+          await typed.notebookUploadBase64(targetNotebookId, file.name, btoa(binary));
         }
       }
-      await refreshNotebookDetail(activeNotebook.id);
-      setNotice("Indexing in the background — ask in a moment if sources show “indexing”.");
+      if (activeNotebookIdRef.current !== targetNotebookId) return;
+      await refreshNotebookDetail(targetNotebookId);
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice("Indexing in the background — ask in a moment if sources show “indexing”.");
+      }
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Upload failed.");
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Upload failed.");
+      }
     } finally {
       setIsUploading(false);
     }
@@ -834,6 +965,7 @@ export function useNotebookController(enabled: boolean) {
     const finalOverride = typeof effortOrTopK === "number" && typeof topKOrOverride === "string" ? topKOrOverride : questionOverride;
 
     if (!activeNotebook || !(finalOverride || draft).trim() || asking) return null;
+    const targetNotebookId = activeNotebook.id;
     // Same-tick double-submit guard (Home solved the identical race with
     // submitInflightRef): the `asking` state above is set asynchronously, so
     // a double Enter inside one event tick passes it twice — the backend
@@ -842,30 +974,35 @@ export function useNotebookController(enabled: boolean) {
     // "__new__" covers the not-yet-created chat path.
     const chatIdForGuard = activeChat?.id || "__new__";
     if (askInflight.has(chatIdForGuard)) return null;
-    askInflight.start(chatIdForGuard);
     let chat = activeChat;
-    if (!chat) {
-      const typed = api as unknown as { notebookCreateChat: (id: string) => Promise<NotebookChat> };
-      chat = await typed.notebookCreateChat(activeNotebook.id);
-      setChats((prev) => [chat!, ...prev]);
-    }
-    const question = (finalOverride || draft).trim();
-    const scope = scopedIds.length === sources.length ? undefined : scopedIds;
-    if (!finalOverride) setDraft("");
-    setAsking(true);
-    setStreamByChat((prev) => ({ ...prev, [chat!.id]: "" }));
-    setStepsByChat((prev) => ({ ...prev, [chat!.id]: ["Starting the notebook agent…"] }));
-    setThinkingByChat((prev) => ({ ...prev, [chat!.id]: "" }));
-    setNotice(scope ? `Searching ${scope.length} of ${sources.length} selected files…` : "Searching session files → answering…");
-    // Optimistic user message so the transcript never looks stuck.
-    setActiveChat((prev) => (prev && chat && prev.id === chat.id ? { ...prev, messages: [...prev.messages, { role: "user", text: question, createdAt: new Date().toISOString() }] } : prev));
     try {
+      askInflight.start(chatIdForGuard);
+      if (!chat) {
+        const typed = api as unknown as { notebookCreateChat: (id: string) => Promise<NotebookChat> };
+        chat = await typed.notebookCreateChat(targetNotebookId);
+        if (activeNotebookIdRef.current !== targetNotebookId) return null;
+        setChats((prev) => [chat!, ...prev]);
+        setActiveChat(chat);
+      }
+      const question = (finalOverride || draft).trim();
+      const scope = scopedIds.length === sources.length ? undefined : scopedIds;
+      if (!finalOverride) setDraft("");
+      setAsking(true);
+      setStreamByChat((prev) => ({ ...prev, [chat!.id]: "" }));
+      setStepsByChat((prev) => ({ ...prev, [chat!.id]: ["Starting the notebook agent…"] }));
+      setThinkingByChat((prev) => ({ ...prev, [chat!.id]: "" }));
+      setNotice(scope ? `Searching ${scope.length} of ${sources.length} selected files…` : "Searching session files → answering…");
+      // Optimistic user message so the transcript never looks stuck.
+      const optimisticUserMsg = { role: "user" as const, text: question, createdAt: new Date().toISOString() };
+      const createdChat = chat;
+      setActiveChat((prev) => {
+        const base = prev && prev.id === createdChat.id ? prev : createdChat;
+        return { ...base, messages: [...base.messages, optimisticUserMsg] };
+      });
       const typed = api as unknown as {
         notebookAsk: (p: { notebookId: string; chatId: string; question: string; fileIds?: string[]; providerId?: string; model?: string; effort?: string; topK?: number }) => Promise<{ result: NotebookRagAnswer; chat: NotebookChat }>;
       };
-      const { result, chat: updated } = await typed.notebookAsk({ notebookId: activeNotebook.id, chatId: chat.id, question, fileIds: scope, providerId, model, effort, topK });
-      setActiveChat(updated);
-      setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      const { result, chat: updated } = await typed.notebookAsk({ notebookId: targetNotebookId, chatId: chat.id, question, fileIds: scope, providerId, model, effort, topK });
       setStreamByChat((prev) => {
         const next = { ...prev };
         delete next[chat!.id];
@@ -881,39 +1018,48 @@ export function useNotebookController(enabled: boolean) {
         delete next[chat!.id];
         return next;
       });
+      if (activeNotebookIdRef.current !== targetNotebookId) return result;
+      setActiveChat(updated);
+      setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
       const meta = result.metadata || {};
       setNotice(
         meta.refused
           ? "Not covered in your files — refused rather than guessed."
           : `Answered from ${result.sources.length} passage${result.sources.length === 1 ? "" : "s"} · top score ${(meta.topScore ?? 0).toFixed(2)} · routed: ${meta.routing || "retrieve"}${meta.fallbackModel ? " · fallback model" : ""}`
       );
-      void refreshNotebookDetail(activeNotebook.id);
+      void refreshNotebookDetail(targetNotebookId);
       return result;
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Question failed.");
-      setStreamByChat((prev) => {
-        const next = { ...prev };
-        delete next[chat!.id];
-        return next;
-      });
-      setStepsByChat((prev) => {
-        const next = { ...prev };
-        delete next[chat!.id];
-        return next;
-      });
-      setThinkingByChat((prev) => {
-        const next = { ...prev };
-        delete next[chat!.id];
-        return next;
-      });
-      // Roll back the optimistic message on failure.
       if (chat) {
-        const typed = api as unknown as { notebookChats: (id: string) => Promise<NotebookChat[]> };
-        try {
-          const fresh = await typed.notebookChats(activeNotebook.id);
-          setChats(fresh);
-          setActiveChat(fresh.find((c) => c.id === chat!.id) || null);
-        } catch { /* keep optimistic */ }
+        setStreamByChat((prev) => {
+          const next = { ...prev };
+          delete next[chat!.id];
+          return next;
+        });
+        setStepsByChat((prev) => {
+          const next = { ...prev };
+          delete next[chat!.id];
+          return next;
+        });
+        setThinkingByChat((prev) => {
+          const next = { ...prev };
+          delete next[chat!.id];
+          return next;
+        });
+      }
+      if (activeNotebookIdRef.current === targetNotebookId) {
+        setNotice(error instanceof Error ? error.message : "Question failed.");
+        // Roll back the optimistic message on failure.
+        if (chat) {
+          const typed = api as unknown as { notebookChats: (id: string) => Promise<NotebookChat[]> };
+          try {
+            const fresh = await typed.notebookChats(targetNotebookId);
+            if (activeNotebookIdRef.current === targetNotebookId) {
+              setChats(fresh);
+              setActiveChat(fresh.find((c) => c.id === chat!.id) || null);
+            }
+          } catch { /* keep optimistic */ }
+        }
       }
       return null;
     } finally {

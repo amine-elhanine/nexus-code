@@ -35,33 +35,41 @@ test("search parsers: tavily/brave/exa/searxng JSON shapes normalize", () => {
 
 test("webSearchWithFallback: explicit backend selection + graceful DDG fallback", async () => {
   // HERMETIC: stub outbound fetch so the routing assertions never depend on a
-  // live DDG scrape. The parallel unit suite saw intermittent pipe-read
-  // failures on this real-network test (it passed standalone every time —
-  // the flake was environmental, not logical). A 200-with-no-results body
-  // still exercises: backend routing → ddg, and the failing-tavily → ddg
-  // fallback, without a socket.
+  // live scrape. Return a valid DDG Lite result so the auto-route and
+  // failing-tavily fallback resolve to ddg without falling through to Bing RSS
+  // or Wikipedia (empty DDG responses intentionally fall through to backups).
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (url, opts) => {
     const target = String(url || "");
     if (/duckduckgo\.com/i.test(target)) {
-      return new Response("<html><body>stub — no results</body></html>", { status: 200 });
+      return new Response(
+        '<html><body><table><tr><td><a rel="nofollow" href="https://example.com/ddg">DDG stub result</a></td></tr><tr><td class="result-snippet">Stub snippet</td></tr></table></body></html>',
+        { status: 200 },
+      );
     }
     if (/api\.tavily\.com/i.test(target)) {
       return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
     }
+    if (/bing\.com|wikipedia\.org/i.test(target)) {
+      return new Response("", { status: 500 });
+    }
     return realFetch(url, opts);
   });
+  search.clearWebSearchCacheForTesting?.();
   try {
     // No keys configured → DDG path (assertion is about routing, not results).
     const routed = await webSearchWithFallback("test query routing", 3, null, { backend: "auto" });
     assert.equal(routed.backend, "ddg");
+    assert.equal(routed.results.length, 1);
     // Explicit backend with a key that will fail → falls back to DDG, never throws.
     const fallback = await webSearchWithFallback("test query routing", 3, null, {
       backend: "tavily", tavilyKey: "invalid-key-for-fallback-test",
     });
     assert.equal(fallback.backend, "ddg");
+    assert.equal(fallback.results.length, 1);
   } finally {
     globalThis.fetch = realFetch;
+    search.clearWebSearchCacheForTesting?.();
   }
 }, { timeout: 30_000 });
 

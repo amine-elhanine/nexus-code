@@ -152,11 +152,13 @@ export function WidgetChartView({
                 {series.map((s, seriesIndex) => {
                   const point = s.points.find((p) => p.label === label);
                   if (!point) return null;
-                  const top = yOf(Math.max(point.value, 0));
-                  const bottom = yOf(0);
+                  const yVal = yOf(point.value);
+                  const yZero = yOf(0);
+                  const top = Math.min(yVal, yZero);
+                  const barH = Math.max(Math.abs(yZero - yVal), 1);
                   const x = groupX + groupW * 0.17 + barW * seriesIndex;
                   return (
-                    <rect key={s.name + seriesIndex} x={x} y={top} width={Math.max(barW - 2, 2)} height={Math.max(bottom - top, 1)} fill={colorFor(seriesIndex)} rx="1.5">
+                    <rect key={s.name + seriesIndex} x={x} y={top} width={Math.max(barW - 2, 2)} height={barH} fill={colorFor(seriesIndex)} rx="1.5">
                       <title>{`${s.name ? s.name + " · " : ""}${label}: ${formatWidgetValue(point.value)}`}</title>
                     </rect>
                   );

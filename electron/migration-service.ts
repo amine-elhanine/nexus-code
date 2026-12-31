@@ -254,23 +254,25 @@ function parseCodexMcpServersToml(text: string): McpCandidate[] {
 function parseCodexProviderKeysToml(text: string): ProviderKeyEntry[] {
   const entries: ProviderKeyEntry[] = [];
   let current: { name: string; values: Record<string, string> } | null = null;
+  const flushCurrent = () => {
+    if (current?.values.api_key) {
+      const lower = current.name.toLowerCase();
+      const provider = lower.includes("anthropic") || lower.includes("claude") ? "anthropic" : lower.includes("gemini") || lower.includes("google") ? "google" : "openai";
+      entries.push({ envVar: `model_providers.${current.name}.api_key`, value: current.values.api_key, provider, baseUrl: current.values.base_url });
+    }
+    current = null;
+  };
   for (const rawLine of String(text || "").split(/\r?\n/)) {
     const line = rawLine.replace(/#.*$/, "").trim();
     if (!line) continue;
     const section = line.match(/^\[model_providers\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\]$/);
     if (section) {
+      flushCurrent();
       current = { name: section[1] || section[2] || section[3], values: {} };
       continue;
     }
     if (line.startsWith("[")) {
-      if (current) {
-        if (current.values.api_key) {
-          const lower = current.name.toLowerCase();
-          const provider = lower.includes("anthropic") || lower.includes("claude") ? "anthropic" : lower.includes("gemini") || lower.includes("google") ? "google" : "openai";
-          entries.push({ envVar: `model_providers.${current.name}.api_key`, value: current.values.api_key, provider, baseUrl: current.values.base_url });
-        }
-      }
-      current = null;
+      flushCurrent();
       continue;
     }
     if (!current) continue;
@@ -330,7 +332,7 @@ function describeMcp(server: McpCandidate): string {
 async function scanClaude(ctx: ScanContext): Promise<InternalItem[]> {
   const items: InternalItem[] = [];
   const claudeHome = path.join(ctx.homeDir, ".claude");
-  const projectClaude = path.join(ctx.projectRoot, ".claude");
+  const projectClaude = ctx.projectRoot ? path.join(ctx.projectRoot, ".claude") : "";
   const push = (item: InternalItem) => {
     if (!items.some((existing) => existing.id === item.id)) items.push(item);
   };
@@ -349,7 +351,7 @@ async function scanClaude(ctx: ScanContext): Promise<InternalItem[]> {
       payload: { type: "file", filePath: path.join(claudeHome, "CLAUDE.md"), content: globalClaudeMd.trim().slice(0, 30_000), target: "instructions" },
     });
   }
-  const projectClaudeMd = await readText(path.join(ctx.projectRoot, "CLAUDE.md"));
+  const projectClaudeMd = ctx.projectRoot ? await readText(path.join(ctx.projectRoot, "CLAUDE.md")) : null;
   if (projectClaudeMd?.trim()) {
     push({
       id: "claude:instructions:project-claude-md",
@@ -408,14 +410,14 @@ async function scanClaude(ctx: ScanContext): Promise<InternalItem[]> {
 
   // MCP servers — .mcp.json, ~/.claude.json (top-level + project entry), .claude/settings.json
   const mcpSources: Array<{ label: string; servers: McpCandidate[] }> = [];
-  const projectMcp = await readJson(path.join(ctx.projectRoot, ".mcp.json"));
+  const projectMcp = ctx.projectRoot ? await readJson(path.join(ctx.projectRoot, ".mcp.json")) : null;
   if (projectMcp) mcpSources.push({ label: ".mcp.json", servers: parseMcpServerMap(projectMcp) });
   const claudeJson = await readJson(path.join(ctx.homeDir, ".claude.json"));
   if (claudeJson && typeof claudeJson === "object") {
     const top = parseMcpServerMap(claudeJson.mcpServers);
     if (top.length) mcpSources.push({ label: "~/.claude.json", servers: top });
     const projects = (claudeJson as Record<string, any>).projects;
-    if (projects && typeof projects === "object") {
+    if (ctx.projectRoot && projects && typeof projects === "object") {
       const entry = projects[ctx.projectRoot] || projects[ctx.projectRoot.replace(/\\/g, "/")];
       if (entry) {
         const scoped = parseMcpServerMap(entry.mcpServers);
@@ -423,7 +425,7 @@ async function scanClaude(ctx: ScanContext): Promise<InternalItem[]> {
       }
     }
   }
-  const claudeSettings = await readJson(path.join(projectClaude, "settings.json"));
+  const claudeSettings = projectClaude ? await readJson(path.join(projectClaude, "settings.json")) : null;
   if (claudeSettings) mcpSources.push({ label: ".claude/settings.json", servers: parseMcpServerMap(claudeSettings.mcpServers) });
   for (const source of mcpSources) {
     for (const server of source.servers) {
@@ -483,12 +485,12 @@ async function scanClaude(ctx: ScanContext): Promise<InternalItem[]> {
 async function scanCursor(ctx: ScanContext): Promise<InternalItem[]> {
   const items: InternalItem[] = [];
   const cursorHome = path.join(ctx.homeDir, ".cursor");
-  const projectCursor = path.join(ctx.projectRoot, ".cursor");
+  const projectCursor = ctx.projectRoot ? path.join(ctx.projectRoot, ".cursor") : "";
   const push = (item: InternalItem) => {
     if (!items.some((existing) => existing.id === item.id)) items.push(item);
   };
 
-  const cursorRules = await readText(path.join(ctx.projectRoot, ".cursorrules"));
+  const cursorRules = ctx.projectRoot ? await readText(path.join(ctx.projectRoot, ".cursorrules")) : null;
   if (cursorRules?.trim()) {
     push({
       id: "cursor:rules:cursorrules",
@@ -502,7 +504,7 @@ async function scanCursor(ctx: ScanContext): Promise<InternalItem[]> {
     });
   }
   for (const [dir, scope] of [
-    [path.join(projectCursor, "rules"), "project"] as const,
+    ...(projectCursor ? ([[path.join(projectCursor, "rules"), "project"]] as const) : []),
     [path.join(cursorHome, "rules"), "global"] as const,
   ]) {
     for (const file of await listFiles(dir, (name) => /\.(mdc|md)$/i.test(name))) {
@@ -630,7 +632,7 @@ async function scanCodex(ctx: ScanContext): Promise<InternalItem[]> {
 async function scanOpenClaw(ctx: ScanContext): Promise<InternalItem[]> {
   const items: InternalItem[] = [];
   const openclawHome = path.join(ctx.homeDir, ".openclaw");
-  const projectOpenclaw = path.join(ctx.projectRoot, ".openclaw");
+  const projectOpenclaw = ctx.projectRoot ? path.join(ctx.projectRoot, ".openclaw") : "";
   const push = (item: InternalItem) => {
     if (!items.some((existing) => existing.id === item.id)) items.push(item);
   };
@@ -640,8 +642,10 @@ async function scanOpenClaw(ctx: ScanContext): Promise<InternalItem[]> {
     { file: path.join(openclawHome, "openclaw.json"), scope: "global" as const, label: "~/.openclaw/openclaw.json" },
     { file: path.join(openclawHome, "config.json"), scope: "global" as const, label: "~/.openclaw/config.json" },
     { file: path.join(openclawHome, "settings.json"), scope: "global" as const, label: "~/.openclaw/settings.json" },
-    { file: path.join(ctx.projectRoot, ".openclaw.json"), scope: "project" as const, label: ".openclaw.json" },
-    { file: path.join(projectOpenclaw, "config.json"), scope: "project" as const, label: ".openclaw/config.json" },
+    ...(ctx.projectRoot ? [
+      { file: path.join(ctx.projectRoot, ".openclaw.json"), scope: "project" as const, label: ".openclaw.json" },
+      { file: path.join(projectOpenclaw, "config.json"), scope: "project" as const, label: ".openclaw/config.json" },
+    ] : []),
   ];
   const keyEntries: ProviderKeyEntry[] = [];
   for (const candidate of configCandidates) {

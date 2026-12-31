@@ -78,11 +78,13 @@ export function getArtifactFormatInfo(filename: string): ArtifactFormatInfo {
 export function ArtifactCard({
   artifact,
   metaText,
+  scope,
   onClick,
   onDownload,
 }: {
   artifact: ArtifactItem;
   metaText?: string;
+  scope?: "home" | "code";
   onClick: () => void;
   onDownload?: (e: React.MouseEvent) => void;
 }) {
@@ -97,7 +99,13 @@ export function ArtifactCard({
     }
     const api = window.nexus;
     const path = artifact.path || artifact.filename || displayName;
-    if (typeof api?.downloadHomeFile === "function") {
+    if (scope === "code") {
+      if (typeof api?.downloadWorkspaceFile === "function") {
+        api.downloadWorkspaceFile(path).catch(() => {});
+      } else if (typeof api?.downloadHomeFile === "function") {
+        api.downloadHomeFile(path).catch(() => {});
+      }
+    } else if (typeof api?.downloadHomeFile === "function") {
       api.downloadHomeFile(path).catch(() => {});
     } else if (typeof api?.downloadWorkspaceFile === "function") {
       api.downloadWorkspaceFile(path).catch(() => {});

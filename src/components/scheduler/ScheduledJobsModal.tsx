@@ -25,6 +25,10 @@ type ScheduledJob = {
   name: string;
   prompt: string;
   cron: string;
+  timezone?: string;
+  oneShot?: boolean;
+  runAt?: string;
+  deliverTo?: { channelId: string; chatId: string };
   enabled: boolean;
   target?: Target;
   mode: "plan" | "ask" | "auto" | "full";
@@ -254,6 +258,12 @@ export const ScheduledJobsModal: React.FC<ScheduledJobsModalProps> = ({
   const [intervalValue, setIntervalValue] = useState(30);
   const [intervalUnit, setIntervalUnit] = useState<IntervalUnit>("minutes");
   const [customCron, setCustomCron] = useState("0 9 * * *");
+  const [timezone, setTimezone] = useState("");
+  const [oneShot, setOneShot] = useState(false);
+  const [runAtInput, setRunAtInput] = useState("");
+  const [deliverChannelId, setDeliverChannelId] = useState("");
+  const [deliverChatId, setDeliverChatId] = useState("");
+  const [channelOptions, setChannelOptions] = useState<Array<{ id: string; name: string; kind: string; allowedChatIds: string[] }>>([]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [cronInfo, setCronInfo] = useState<{ valid: boolean; description?: string; error?: string; nextRunAt?: string | null } | null>(null);
@@ -286,6 +296,11 @@ export const ScheduledJobsModal: React.FC<ScheduledJobsModalProps> = ({
       if (payload?.run) onDataChanged?.();
     });
     void api.getBackgroundMode?.().then((enabled) => setBackgroundMode(Boolean(enabled))).catch(() => undefined);
+    void api.listChannels?.().then((list) => {
+      if (Array.isArray(list)) {
+        setChannelOptions(list.map((c: any) => ({ id: String(c.id), name: String(c.name || c.kind), kind: String(c.kind), allowedChatIds: Array.isArray(c.allowedChatIds) ? c.allowedChatIds.map(String) : [] })));
+      }
+    }).catch(() => undefined);
     return () => {
       offJobs?.();
       offFinished?.();
@@ -295,6 +310,10 @@ export const ScheduledJobsModal: React.FC<ScheduledJobsModalProps> = ({
   // Live schedule hint (description + next run) for the composed cron.
   useEffect(() => {
     if (!formOpen) return;
+    if (oneShot) {
+      setCronInfo(null);
+      return;
+    }
     if (cronResult.error) {
       setCronInfo({ valid: false, error: cronResult.error });
       return;
@@ -310,7 +329,7 @@ export const ScheduledJobsModal: React.FC<ScheduledJobsModalProps> = ({
         });
     }, 160);
     return () => clearTimeout(timer);
-  }, [api, cronResult.cron, cronResult.error, formOpen]);
+  }, [api, cronResult.cron, cronResult.error, formOpen, oneShot]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -348,6 +367,11 @@ export const ScheduledJobsModal: React.FC<ScheduledJobsModalProps> = ({
     setIntervalValue(30);
     setIntervalUnit("minutes");
     setCustomCron("0 9 * * *");
+    setTimezone("");
+    setOneShot(false);
+    setRunAtInput("");
+    setDeliverChannelId("");
+    setDeliverChatId("");
     setFormError(null);
     setCronInfo(null);
   };
@@ -376,6 +400,11 @@ export const ScheduledJobsModal: React.FC<ScheduledJobsModalProps> = ({
     setIntervalValue(parsed.intervalValue);
     setIntervalUnit(parsed.intervalUnit);
     setCustomCron(parsed.customCron);
+    setTimezone(job.timezone || "");
+    setOneShot(Boolean(job.oneShot));
+    setRunAtInput(job.runAt || "");
+    setDeliverChannelId(job.deliverTo?.channelId || "");
+    setDeliverChatId(job.deliverTo?.chatId || "");
     setFormError(null);
     setCronInfo(null);
     setFormOpen(true);
@@ -393,15 +422,23 @@ export const ScheduledJobsModal: React.FC<ScheduledJobsModalProps> = ({
     if (!trimmedName) return setFormError("Name is required.");
     if (!trimmedPrompt) return setFormError("Describe what should be done each time.");
     if (target === "code" && !project) return setFormError("Choose a workspace (project) for a Code task.");
+    if (oneShot && !runAtInput.trim()) return setFormError("Enter a one-shot time (e.g. 'in 30m' or ISO timestamp).");
     const composed = composeCron({ recurrence, timeOfDay, weekdays, monthDay, intervalValue, intervalUnit, customCron });
-    if (composed.error) return setFormError(composed.error);
-    if (cronInfo && cronInfo.valid === false) return setFormError(cronInfo.error || "Invalid schedule.");
+    if (!oneShot && composed.error) return setFormError(composed.error);
+    if (!oneShot && cronInfo && cronInfo.valid === false) return setFormError(cronInfo.error || "Invalid schedule.");
     setSaving(true);
     try {
+      const deliverTo = deliverChannelId.trim() && deliverChatId.trim()
+        ? { channelId: deliverChannelId.trim(), chatId: deliverChatId.trim() }
+        : undefined;
       const payload = {
         name: trimmedName,
         prompt: trimmedPrompt,
-        cron: composed.cron,
+        cron: oneShot ? runAtInput.trim() : composed.cron,
+        timezone: timezone.trim() || undefined,
+        oneShot,
+        runAt: oneShot ? runAtInput.trim() : undefined,
+        ...(deliverTo ? { deliverTo } : {}),
         target,
         mode: target === "code" ? mode : "auto",
         projectId: target === "code" ? project?.id || "" : "",
@@ -597,8 +634,63 @@ export const ScheduledJobsModal: React.FC<ScheduledJobsModalProps> = ({
                   />
                 </label>
 
+                <label className="sched-field">
+                  <span>Timezone (optional IANA)</span>
+                  <input
+                    type="text"
+                    value={timezone}
+                    placeholder="Local time (e.g. UTC, America/New_York)"
+                    onChange={(event) => setTimezone(event.target.value)}
+                  />
+                </label>
+                <label className="sched-field">
+                  <span>One-shot reminder</span>
+                  <input
+                    type="text"
+                    value={runAtInput}
+                    placeholder="Optional: 'in 30m' or 2026-12-31T09:00:00Z"
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      setRunAtInput(val);
+                      setOneShot(Boolean(val.trim()));
+                    }}
+                  />
+                </label>
+                {channelOptions.length > 0 && (
+                  <>
+                    <label className="sched-field">
+                      <span>Deliver to channel (optional)</span>
+                      <select
+                        value={deliverChannelId}
+                        onChange={(event) => {
+                          const cid = event.target.value;
+                          setDeliverChannelId(cid);
+                          const ch = channelOptions.find((c) => c.id === cid);
+                          setDeliverChatId(ch?.allowedChatIds[0] || "");
+                        }}
+                      >
+                        <option value="">Desktop notification only</option>
+                        {channelOptions.map((c) => (
+                          <option key={c.id} value={c.id}>{c.name} ({c.kind})</option>
+                        ))}
+                      </select>
+                    </label>
+                    {deliverChannelId && (
+                      <label className="sched-field">
+                        <span>Target chat ID</span>
+                        <input
+                          type="text"
+                          value={deliverChatId}
+                          placeholder="Allowlisted chat ID"
+                          onChange={(event) => setDeliverChatId(event.target.value)}
+                        />
+                      </label>
+                    )}
+                  </>
+                )}
+
                 <div className="sched-field sched-field-wide">
-                  <span>Schedule (local time)</span>
+                  <span>{oneShot ? "Recurring cron (ignored while one-shot is set)" : "Schedule (local time unless timezone set)"}</span>
                   <div className="sched-schedule-row">
                     <select
                       aria-label="Recurrence"
@@ -678,8 +770,10 @@ export const ScheduledJobsModal: React.FC<ScheduledJobsModalProps> = ({
                       ))}
                     </div>
                   )}
-                  <div className={`sched-cron-hint ${cronInfo && !cronInfo.valid ? "invalid" : ""}`}>
-                    {cronInfo ? (
+                  <div className={`sched-cron-hint ${!oneShot && cronInfo && !cronInfo.valid ? "invalid" : ""}`}>
+                    {oneShot ? (
+                      "Runs once at the selected date and time."
+                    ) : cronInfo ? (
                       cronInfo.valid ? (
                         <>
                           {cronInfo.description}
@@ -701,7 +795,7 @@ export const ScheduledJobsModal: React.FC<ScheduledJobsModalProps> = ({
               {formError && <div className="sched-form-error"><AlertTriangle size={13} /> {formError}</div>}
               <div className="sched-form-actions">
                 <button className="secondary" onClick={resetForm} disabled={saving}>Cancel</button>
-                <button className="primary" onClick={() => void submitForm()} disabled={saving || Boolean(cronInfo && !cronInfo.valid)}>
+                <button className="primary" onClick={() => void submitForm()} disabled={saving || Boolean(!oneShot && cronInfo && !cronInfo.valid)}>
                   {saving ? "Saving…" : editingId ? "Save changes" : "Create task"}
                 </button>
               </div>

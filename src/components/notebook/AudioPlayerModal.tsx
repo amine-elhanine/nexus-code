@@ -412,10 +412,12 @@ function NativeAudioPlayer({
   audio,
   onClose,
   onAskFollowUp,
+  onFallbackToSpeech,
 }: {
   audio: NotebookAudioOverview;
   onClose: () => void;
   onAskFollowUp?: (question: string) => void;
+  onFallbackToSpeech?: () => void;
 }) {
   const [followUpQuery, setFollowUpQuery] = useState("");
   const [srcUrl, setSrcUrl] = useState<string | null>(null);
@@ -585,8 +587,13 @@ function NativeAudioPlayer({
         </div>
 
         {loadError && (
-          <div style={{ fontSize: 12, color: "#f87171", padding: "8px 12px", border: "1px solid rgba(248,113,113,0.3)", borderRadius: 8 }}>
-            {loadError} — falling back to browser voices is available after reopening this episode.
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 12, color: "#f87171", padding: "8px 12px", border: "1px solid rgba(248,113,113,0.3)", borderRadius: 8 }}>
+            <span>{loadError}</span>
+            {onFallbackToSpeech && (
+              <button type="button" className="pane-action" onClick={onFallbackToSpeech} style={{ flex: "none", fontSize: 11 }}>
+                Use browser voices
+              </button>
+            )}
           </div>
         )}
         {savedPath && (
@@ -742,8 +749,14 @@ export function AudioPlayerModal(props: {
   onClose: () => void;
   onAskFollowUp?: (question: string) => void;
 }) {
+  const [forceSpeech, setForceSpeech] = useState(false);
+  useEffect(() => {
+    setForceSpeech(false);
+  }, [props.audio.id]);
   // Synthesized neural episodes play the real MP3 with seek/download;
-  // script-only overviews fall back to browser speech synthesis.
-  if (props.audio.audioFilename) return <NativeAudioPlayer {...props} />;
+  // script-only overviews (or manual fallback after load error) use browser speech synthesis.
+  if (props.audio.audioFilename && !forceSpeech) {
+    return <NativeAudioPlayer {...props} onFallbackToSpeech={() => setForceSpeech(true)} />;
+  }
   return <SpeechAudioPlayer {...props} />;
 }

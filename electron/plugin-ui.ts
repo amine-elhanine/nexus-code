@@ -51,16 +51,28 @@ export async function readPluginUiHtml(
   }
   const root = path.resolve(pluginDir);
   const resolved = path.resolve(root, normalized);
-  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+  const isWin = process.platform === "win32";
+  const cmp = (p: string) => (isWin ? p.toLowerCase() : p);
+  const inside = (cand: string, base: string) => {
+    const c = cmp(cand);
+    const b = cmp(base);
+    return c === b || c.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
+  };
+  if (!inside(resolved, root)) {
     throw new Error("UI entry escapes plugin directory.");
   }
   const stat = await fs.stat(resolved).catch(() => null);
   if (!stat || !stat.isFile()) throw new Error("UI file is missing.");
+  const realRoot = await fs.realpath(root);
+  const realResolved = await fs.realpath(resolved);
+  if (!inside(realResolved, realRoot)) {
+    throw new Error("UI entry escapes plugin directory via symlink.");
+  }
   if (stat.size > MAX_UI_HTML_BYTES) {
     throw new Error(`UI file exceeds ${MAX_UI_HTML_BYTES} bytes.`);
   }
   if (stat.size === 0) throw new Error("UI file is empty.");
-  const html = await fs.readFile(resolved, "utf8");
+  const html = await fs.readFile(realResolved, "utf8");
   if (!html.trim()) throw new Error("UI file is empty.");
   // Refuse active server-side constructs: the file is mounted as static
   // markup with scripts; anything else is a packaging error.

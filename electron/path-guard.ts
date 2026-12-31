@@ -12,6 +12,16 @@ import path from "node:path";
 import { stripProjectRoot } from "./path-utils.js";
 import { LEGACY_STATE_REJECTION } from "./state-guard.js";
 
+export function isPathInsideRoot(candidate: string, root: string): boolean {
+  const isWin = process.platform === "win32";
+  const cmp = (p: string) => (isWin ? p.toLowerCase() : p);
+  const candCmp = cmp(path.resolve(candidate));
+  const rootCmp = cmp(path.resolve(root));
+  if (candCmp === rootCmp) return true;
+  const rootPrefix = rootCmp.endsWith(path.sep) ? rootCmp : `${rootCmp}${path.sep}`;
+  return candCmp.startsWith(rootPrefix);
+}
+
 export async function safePath(
   projectRoot: string,
   requested: string,
@@ -26,8 +36,7 @@ export async function safePath(
   const rootCmp = cmp(root);
   const stripped = stripProjectRoot(requested, projectRoot);
   const candidate = path.resolve(root, stripped || ".");
-  const candCmp = cmp(candidate);
-  if (candCmp !== rootCmp && !candCmp.startsWith(`${rootCmp}${path.sep}`)) {
+  if (!isPathInsideRoot(candidate, root)) {
     throw new Error("Path escapes the selected project root.");
   }
   if (options.forWrite) {
@@ -43,13 +52,24 @@ export async function safePath(
   while (cmp(probe) !== rootCmp) {
     try {
       const realProbe = await fs.realpath(probe);
-      const realCmp = cmp(realProbe);
-      if (realCmp !== rootCmp && !realCmp.startsWith(`${rootCmp}${path.sep}`)) {
+      if (!isPathInsideRoot(realProbe, root)) {
         throw new Error("Path follows a symlink outside the selected project root.");
       }
       break;
     } catch (error: unknown) {
       if ((error as { code?: string })?.code !== "ENOENT") throw error;
+      try {
+        const lstat = await fs.lstat(probe);
+        if (lstat.isSymbolicLink()) {
+          const linkTarget = await fs.readlink(probe);
+          const resolvedLink = path.resolve(path.dirname(probe), linkTarget);
+          if (!isPathInsideRoot(resolvedLink, root)) {
+            throw new Error("Path follows a dangling symlink outside the selected project root.");
+          }
+        }
+      } catch (lstatError: unknown) {
+        if ((lstatError as { code?: string })?.code !== "ENOENT") throw lstatError;
+      }
       const parent = path.dirname(probe);
       if (parent === probe) break;
       probe = parent;

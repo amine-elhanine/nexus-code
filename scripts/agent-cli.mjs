@@ -12,16 +12,30 @@
 //   node scripts/agent-cli.mjs --project . --list-tools --json
 //   node scripts/agent-cli.mjs tool read_file --project . --args '{"file_path":"/package.json"}' --json
 
+import dns from "node:dns";
+import net from "node:net";
 import { parseArgs } from "node:util";
 import path from "node:path";
 import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 import { selectConfiguredProvider } from "./provider-selection.mjs";
+
+try { dns.setDefaultResultOrder("ipv4first"); } catch { /* ignore */ }
+try { net.setDefaultAutoSelectFamilyAttemptTimeout?.(1500); } catch { /* ignore */ }
+process.env.NEXUS_HEADLESS_CDP ??= "1";
 
 const usage = () => {
   process.stderr.write(
     "Usage: nexus-agent --project <root> [--request <task>] [--interactive|-i] [--mode plan|ask|auto|full] [--session <id>] [--continue] [--list-sessions] [--json] [--without-assets skills,rules,agents,commands] [--provider <id|label>] [--model <name>] [--api-key <key>] [--base-url <url>]\n" +
     "       nexus-agent tool <name> [--args '<json object>'] [--project <root>] [--full-access] [--json]\n" +
-    "       nexus-agent --list-tools [--project <root>] [--full-access] [--json]\n"
+    "       nexus-agent --list-tools [--project <root>] [--full-access] [--json]\n" +
+    "       nexus-agent serve [--port 8787] [--host 127.0.0.1] [--project <root>]\n" +
+    "       nexus-agent acp [--project <root>]\n" +
+    "       nexus-agent mcp-serve [--project <root>]\n" +
+    "       nexus-agent doctor | status\n" +
+    "       nexus-agent gateway install|uninstall [--dry-run]\n" +
+    "       nexus-agent scheduler install|uninstall [--dry-run]\n" +
+    "       nexus-agent profile list|create|use|delete [name]\n"
   );
 };
 
@@ -47,8 +61,228 @@ const { values, positionals } = parseArgs({
     tool: { type: "string" },
     args: { type: "string" },
     "full-access": { type: "boolean", default: false },
+    host: { type: "string", default: "127.0.0.1" },
+    port: { type: "string", default: "8787" },
+    "dry-run": { type: "boolean", default: false },
   },
 });
+
+// Shared provider/model/key/baseUrl resolution for CLI, `serve`, and `acp`.
+async function resolveProvider(options = {}) {
+  const { requestedModel = "", exitOnError = true } = options;
+  const fail = (message) => {
+    if (exitOnError) {
+      process.stderr.write(`${message}\n`);
+      process.exit(3);
+    }
+    throw new Error(message);
+  };
+  const explicitKey = String(values["api-key"] || process.env.NEXUS_API_KEY || process.env.OPENAI_API_KEY || "");
+  const modelFlag = String(requestedModel || values.model || process.env.NEXUS_MODEL || "");
+  const baseUrlFlag = String(values["base-url"] || process.env.NEXUS_BASE_URL || "");
+
+  let provider = null;
+  if (values.provider || (!explicitKey && !baseUrlFlag)) {
+    const { listProviders } = await import("../dist-electron/store.js");
+    const all = await listProviders().catch(() => []);
+    provider = selectConfiguredProvider(all, values.provider);
+    if (values.provider && !provider) {
+      fail(`No configured provider matches "${values.provider}".`);
+    }
+  }
+
+  if (provider && explicitKey) provider = { ...provider, apiKey: explicitKey };
+  if (provider && baseUrlFlag) provider = { ...provider, baseUrl: baseUrlFlag };
+  if (!provider) {
+    if (!explicitKey && !baseUrlFlag) {
+      fail(
+        "No usable API key: configure a provider in the Nexus app (plaintext keys work headless), pass --api-key, pass --base-url, or set NEXUS_API_KEY / OPENAI_API_KEY."
+      );
+    }
+    provider = {
+      id: "headless",
+      label: "Headless",
+      provider: process.env.NEXUS_PROVIDER_KIND || (baseUrlFlag && !explicitKey ? "custom" : "openai"),
+      apiKey: explicitKey,
+      baseUrl: baseUrlFlag || undefined,
+      models: [],
+    };
+  }
+  const model = modelFlag || provider.models?.[0] || process.env.OPENAI_MODEL || "gpt-4.1-mini";
+  return { provider, model };
+}
+
+// ── Phase 7/8 subcommands: doctor, status, serve, acp, mcp-serve, daemon, profile ──
+const subcmd = positionals[0] || "";
+if (subcmd === "doctor" || subcmd === "status") {
+  const { findChromeBinary } = await import("../dist-electron/browser-cdp.js");
+  const { detectPythonRuntime } = await import("../dist-electron/data-sandbox-tool.js");
+  const { inspectDaemonLock } = await import("../dist-electron/daemon-lock.js");
+  const { listProviders, listChannels, listScheduledJobs } = await import("../dist-electron/store.js");
+  const [chrome, python, gwLock, schedLock, providers, channels, jobs] = await Promise.all([
+    Promise.resolve(findChromeBinary()),
+    detectPythonRuntime().catch(() => ({ kind: "none" })),
+    inspectDaemonLock("gateway").catch(() => null),
+    inspectDaemonLock("scheduler").catch(() => null),
+    listProviders().catch(() => []),
+    listChannels().catch(() => []),
+    listScheduledJobs().catch(() => []),
+  ]);
+  const report = {
+    node: process.version,
+    platform: process.platform,
+    profile: process.env.NEXUS_PROFILE || "default",
+    providers: providers.length,
+    channels: channels.length,
+    scheduledJobs: jobs.length,
+    headlessChrome: chrome || "not found",
+    python: python.kind,
+    gatewayLock: gwLock ? `PID ${gwLock.pid} (${gwLock.owner})` : "free",
+    schedulerLock: schedLock ? `PID ${schedLock.pid} (${schedLock.owner})` : "free",
+  };
+  if (values.json) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  else {
+    for (const [k, v] of Object.entries(report)) process.stdout.write(`${k}: ${v}\n`);
+  }
+  process.exit(0);
+}
+
+if (subcmd === "gateway" || subcmd === "scheduler") {
+  const action = positionals[1] || "";
+  if (action === "install" || action === "uninstall") {
+    const { installDaemonService, uninstallDaemonService } = await import("../dist-electron/daemon-installer.js");
+    const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const scriptPath = path.join(repoDir, "scripts", `${subcmd}-daemon.mjs`);
+    const spec = { kind: subcmd, workingDir: path.resolve(String(values.project || ".")), scriptPath };
+    const res = action === "install"
+      ? await installDaemonService(spec, { dryRun: Boolean(values["dry-run"]) })
+      : await uninstallDaemonService(spec, { dryRun: Boolean(values["dry-run"]) });
+    process.stdout.write(`${values.json ? JSON.stringify(res, null, 2) : res.message}\n`);
+    process.exit(res.ok ? 0 : 1);
+  }
+}
+
+if (subcmd === "profile") {
+  const { listProfiles, createProfile, switchProfile, deleteProfile } = await import("../dist-electron/profiles-service.js");
+  const { appBaseUserData } = await import("../dist-electron/store.js").catch(() => ({ appBaseUserData: null }));
+  const os = await import("node:os");
+  const baseDir = typeof appBaseUserData === "function" ? appBaseUserData() : path.join(process.env.APPDATA || path.join(os.homedir(), ".nexus"), "nexus");
+  const action = positionals[1] || "list";
+  const name = positionals[2] || "";
+  if (action === "list") {
+    const res = await listProfiles(baseDir);
+    if (values.json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    else for (const p of res.profiles) process.stdout.write(`${p.id === res.activeProfile ? "* " : "  "}${p.id} — ${p.name}\n`);
+    process.exit(0);
+  }
+  if (action === "create") {
+    const created = await createProfile(baseDir, { name });
+    process.stdout.write(`Created profile "${created.id}"\n`);
+    process.exit(0);
+  }
+  if (action === "use") {
+    await switchProfile(baseDir, name);
+    process.stdout.write(`Active profile switched to "${name}"\n`);
+    process.exit(0);
+  }
+  if (action === "delete") {
+    const deleted = await deleteProfile(baseDir, name);
+    if (!deleted) {
+      process.stderr.write(`Profile "${name}" not found.\n`);
+      process.exit(1);
+    }
+    process.stdout.write(`Deleted profile "${name}"\n`);
+    process.exit(0);
+  }
+  process.stderr.write(`Unknown profile action "${action}". Expected list, create, use, or delete.\n`);
+  process.exit(1);
+}
+
+if (subcmd === "mcp-serve") {
+  const { runNexusMcpStdioServer } = await import("../dist-electron/server/mcp-server.js");
+  await runNexusMcpStdioServer({ projectRoot: path.resolve(String(values.project || ".")) });
+  await new Promise(() => {});
+}
+
+if (subcmd === "serve") {
+  const { startApiServer } = await import("../dist-electron/server/api-server.js");
+  const { runProjectAgent } = await import("../dist-electron/agent-service.js");
+  const { getAgentBackend, endCommandRun } = await import("../dist-electron/command-service.js");
+  const { listProviders } = await import("../dist-electron/store.js");
+  const { ensureHomeDir } = await import("../dist-electron/home-service.js");
+  const serveRoot = path.resolve(String(values.project || "."));
+  const running = await startApiServer({
+    host: String(values.host || "127.0.0.1"),
+    port: Number(values.port || 8787),
+    listModels: async () => (await listProviders().catch(() => [])).flatMap((p) => p.models || []),
+    runner: async (input) => {
+      const { provider, model } = await resolveProvider({ requestedModel: input.model, exitOnError: false });
+      const root = input.mode === "code" ? (input.projectRoot || serveRoot) : await ensureHomeDir();
+      const sid = input.sessionId || `api-${Date.now().toString(36)}`;
+      const { backend } = await getAgentBackend({ id: "api", name: "api", root, createdAt: "", updatedAt: "", memory: "", sessions: [] }, { runId: sid, readOnly: false, fullAccess: Boolean(values["full-access"]) });
+      try {
+        const res = await runProjectAgent({
+          projectRoot: root,
+          telemetryRoot: root,
+          sessionId: sid,
+          request: input.request,
+          settings: { provider, model, baseUrl: provider.baseUrl },
+          memory: { projectMemory: "", sessionMemory: "" },
+          history: input.history,
+          mode: "auto",
+          agentBackend: backend,
+          taskKind: input.mode === "code" ? "code" : "general",
+          skillsMode: input.mode === "code" ? "code" : "home",
+          onEvent: (ev) => input.onEvent?.(ev),
+          isCancelled: () => input.signal.aborted,
+        });
+        return { response: String(res.response || ""), usage: res.usage };
+      } finally {
+        endCommandRun(sid);
+      }
+    },
+  });
+  process.stderr.write(`[nexus-api] listening on ${running.url}\n`);
+  await new Promise((resolve) => process.once("SIGINT", resolve));
+  await running.close();
+  process.exit(0);
+}
+
+if (subcmd === "acp") {
+  const { AcpServer } = await import("../dist-electron/server/acp-server.js");
+  const { runProjectAgent } = await import("../dist-electron/agent-service.js");
+  const { getAgentBackend, endCommandRun } = await import("../dist-electron/command-service.js");
+  const acp = new AcpServer({
+    runner: async (input) => {
+      const { provider, model } = await resolveProvider({ exitOnError: false });
+      const { backend } = await getAgentBackend({ id: "acp", name: "acp", root: input.cwd, createdAt: "", updatedAt: "", memory: "", sessions: [] }, { runId: input.sessionId, readOnly: input.mode === "plan", fullAccess: input.mode === "full" });
+      try {
+        const res = await runProjectAgent({
+          projectRoot: input.cwd,
+          telemetryRoot: input.cwd,
+          sessionId: input.sessionId,
+          request: input.prompt,
+          settings: { provider, model, baseUrl: provider.baseUrl },
+          memory: { projectMemory: "", sessionMemory: "" },
+          history: [],
+          mode: input.mode,
+          agentBackend: backend,
+          taskKind: "code",
+          skillsMode: "code",
+          onEvent: (ev) => input.onEvent(ev),
+          isCancelled: () => input.signal.aborted,
+        });
+        return { response: String(res.response || "") };
+      } finally {
+        endCommandRun(input.sessionId);
+      }
+    },
+  });
+  acp.start();
+  await new Promise((resolve) => process.once("SIGINT", resolve));
+  acp.stop();
+  process.exit(0);
+}
 
 const { parseDisabledPromptAssets } = await import("../dist-electron/prompt-assets.js");
 let disabledPromptAssets;
@@ -146,42 +380,6 @@ if (!values.interactive && (!values.request || !String(values.request).trim())) 
   process.exit(3);
 }
 
-async function resolveProvider() {
-  const explicitKey = String(values["api-key"] || process.env.NEXUS_API_KEY || process.env.OPENAI_API_KEY || "");
-  const modelFlag = String(values.model || process.env.NEXUS_MODEL || "");
-  const baseUrlFlag = String(values["base-url"] || process.env.NEXUS_BASE_URL || "");
-
-  let provider = null;
-  if (values.provider || !explicitKey) {
-    const all = await listProviders().catch(() => []);
-    provider = selectConfiguredProvider(all, values.provider);
-    if (values.provider && !provider) {
-      process.stderr.write(`No configured provider matches "${values.provider}".\n`);
-      process.exit(3);
-    }
-  }
-
-  if (provider && explicitKey) provider = { ...provider, apiKey: explicitKey };
-  if (!provider) {
-    if (!explicitKey) {
-      process.stderr.write(
-        "No usable API key: configure a provider in the Nexus app (plaintext keys work headless), pass --api-key, or set NEXUS_API_KEY / OPENAI_API_KEY.\n"
-      );
-      process.exit(3);
-    }
-    provider = {
-      id: "headless",
-      label: "Headless",
-      provider: process.env.NEXUS_PROVIDER_KIND || "openai",
-      apiKey: explicitKey,
-      baseUrl: baseUrlFlag || undefined,
-      models: [],
-    };
-  }
-  const model = modelFlag || provider.models?.[0] || process.env.OPENAI_MODEL || "gpt-4.1-mini";
-  return { provider, model };
-}
-
 let provider;
 let activeModel;
 try {
@@ -259,10 +457,19 @@ process.on("SIGINT", () => {
 });
 process.on("exit", () => endCommandRun(activeSession?.id || "headless"));
 
+let lastStdoutEndedWithNewline = true;
+
 async function executeTurn(userPrompt) {
+  const { expandContextReferences } = await import("../dist-electron/context-refs.js");
+  const expanded = await expandContextReferences(userPrompt, { projectRoot, allowUrl: true });
+  if (expanded.expanded.length && !values.json) {
+    process.stderr.write(`\x1b[90m[context] attached: ${expanded.expanded.join(", ")}\x1b[0m\n`);
+  }
+  const effectivePrompt = expanded.text;
   const userCreatedAt = new Date().toISOString();
-  conversationHistory.push({ role: "user", text: userPrompt });
+  conversationHistory.push({ role: "user", text: effectivePrompt });
   cancelled = false;
+  lastStdoutEndedWithNewline = true;
 
   const isJsonOutput = Boolean(values.json);
   let streamedTokens = false;
@@ -271,7 +478,7 @@ async function executeTurn(userPrompt) {
     projectRoot,
     telemetryRoot: baseProjectRoot,
     sessionId: activeSession?.id || "headless",
-    request: userPrompt,
+    request: effectivePrompt,
     settings: { provider, model: activeModel, baseUrl: provider.baseUrl },
     memory: { projectMemory: matchedProject.memory || "", sessionMemory: activeSession?.memory || "" },
     history: conversationHistory.slice(0, -1),
@@ -287,8 +494,10 @@ async function executeTurn(userPrompt) {
           process.stderr.write(`\n\x1b[36m⚙ ${event.text}\x1b[0m\n`);
         } else if (event.type === "token" && event.text) {
           streamedTokens = true;
+          lastStdoutEndedWithNewline = event.text.endsWith("\n");
           process.stdout.write(event.text);
         } else if (event.type === "assistant" && event.text && !streamedTokens) {
+          lastStdoutEndedWithNewline = event.text.endsWith("\n");
           process.stdout.write(event.text);
         }
       }
@@ -328,6 +537,30 @@ if (values.interactive) {
     input: process.stdin,
     output: process.stderr,
     prompt: "\x1b[32mnexus > \x1b[0m",
+  });
+
+  // Wire interactive terminal approvals and ask_user prompts in REPL mode.
+  const { setApprovalNotifier, resolveCommandApproval } = await import("../dist-electron/approval-service.js");
+  const { setQuestionNotifier, resolveUserQuestion } = await import("../dist-electron/question-service.js");
+  setApprovalNotifier((req) => {
+    process.stderr.write(`\n\x1b[33m[APPROVAL NEEDED]\x1b[0m ${req.reason}\n  Command: ${req.command}\n`);
+    rl.question("Allow? [y] once / [s] session / [N] deny: ", (ans) => {
+      const a = ans.trim().toLowerCase();
+      resolveCommandApproval(req.id, a === "s" ? "session" : a === "y" ? "once" : "deny");
+    });
+  });
+  setQuestionNotifier((req) => {
+    const q = req.questions[0];
+    if (!q) { resolveUserQuestion(req.id, null); return; }
+    process.stderr.write(`\n\x1b[36m[QUESTION]\x1b[0m ${q.header}: ${q.question}\n`);
+    q.options.forEach((opt, idx) => process.stderr.write(`  ${idx + 1}. ${opt}\n`));
+    rl.question("Answer (number or text, empty to skip): ", (ans) => {
+      const trimmed = ans.trim();
+      if (!trimmed) { resolveUserQuestion(req.id, null); return; }
+      const n = Number(trimmed);
+      const picked = Number.isInteger(n) && n >= 1 && n <= q.options.length ? q.options[n - 1] : trimmed;
+      resolveUserQuestion(req.id, { [q.header]: picked });
+    });
   });
 
   rl.prompt();
@@ -430,8 +663,9 @@ if (values.interactive) {
   process.stderr.write(
     `\n[verification: ${result.verification}] ${String(result.response || "").slice(0, 600)}${String(result.response || "").length > 600 ? "…" : ""}\n`
   );
+  const prefix = !values.json && !lastStdoutEndedWithNewline ? "\n" : "";
   process.stdout.write(
-    `${JSON.stringify({ type: "result", response: result.response, verification: result.verification, usage: result.usage, disabledPromptAssets })}\n`
+    `${prefix}${JSON.stringify({ type: "result", response: result.response, verification: result.verification, usage: result.usage, disabledPromptAssets })}\n`
   );
   process.exit(result.verification === "passed" || result.verification === "none" ? 0 : result.verification === "interrupted" ? 2 : 1);
 }

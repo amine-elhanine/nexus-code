@@ -8,13 +8,21 @@ import { isMaskedSecret, listChannels, saveChannels } from "../store.js";
 import { uid } from "../uid.js";
 import { CHANNEL_LIMITS, type ChannelConfig } from "../channel-types.js";
 import { testTelegramToken } from "../gateway/telegram-adapter.js";
+import { testDiscordToken } from "../gateway/discord-adapter.js";
+import { testSlackToken } from "../gateway/slack-adapter.js";
 import type { GatewayService } from "../gateway/gateway-service.js";
 import type { MainIpcContext } from "./context.js";
 import { assertPayload, ChannelIdSchema, ChannelSaveSchema, ChannelTestSchema } from "./schemas.js";
 
 function maskChannel(channel: ChannelConfig) {
-  const { token, ...rest } = channel;
-  return { ...rest, hasToken: Boolean(token), token: token ? "********" : "" };
+  const { token, appToken, ...rest } = channel;
+  return {
+    ...rest,
+    hasToken: Boolean(token),
+    token: token ? "********" : "",
+    hasAppToken: Boolean(appToken),
+    appToken: appToken ? "********" : "",
+  };
 }
 
 export function registerChannelRoutes(
@@ -36,15 +44,22 @@ export function registerChannelRoutes(
       throw new Error(`Channel limit reached (${CHANNEL_LIMITS.maxChannels}). Delete one before adding another.`);
     }
 
+    const kind = (payload.kind === "discord" || payload.kind === "slack" ? payload.kind : "telegram") as ChannelConfig["kind"];
     let token = "";
+    let appToken = "";
     if (current) {
       const incoming = payload.token;
       if (incoming === undefined || isMaskedSecret(incoming)) token = current.token || "";
       else token = String(incoming).trim();
+      const incomingApp = payload.appToken;
+      if (incomingApp === undefined || isMaskedSecret(incomingApp)) appToken = current.appToken || "";
+      else appToken = String(incomingApp).trim();
     } else {
       token = String(payload.token || "").trim();
+      appToken = String(payload.appToken || "").trim();
     }
-    if (!token) throw new Error("A Telegram bot token is required.");
+    if (!token) throw new Error(`A ${kind === "slack" ? "Slack bot token (xoxb-...)" : kind === "discord" ? "Discord bot token" : "Telegram bot token"} is required.`);
+    if (kind === "slack" && !appToken) throw new Error("Slack Socket Mode requires an app-level token (xapp-...).");
 
     const rawAllowed = payload.allowedChatIds !== undefined ? payload.allowedChatIds : (current?.allowedChatIds ?? []);
     const allowedChatIds = [...new Set((rawAllowed as unknown[]).map((value) => String(value ?? "").trim()).filter(Boolean))];
@@ -78,10 +93,11 @@ export function registerChannelRoutes(
     const now = new Date().toISOString();
     const next: ChannelConfig = {
       id: current?.id ?? uid("channel"),
-      kind: "telegram",
+      kind,
       name: String(payload.name || "").trim().slice(0, CHANNEL_LIMITS.maxName),
       enabled: payload.enabled !== undefined ? Boolean(payload.enabled) : (current?.enabled ?? true),
       token,
+      ...(appToken ? { appToken } : {}),
       allowedChatIds,
       agentMode,
       ...(sessionId ? { sessionId } : {}),
@@ -118,12 +134,15 @@ export function registerChannelRoutes(
   ipcMain.handle("channels:test", async (_event, payload) => {
     assertPayload(ChannelTestSchema, payload, "channels:test");
     const id = typeof payload?.id === "string" ? payload.id.trim() : "";
+    const existing = id ? (await listChannels()).find((channel) => channel.id === id) : undefined;
+    const kind = payload?.kind || existing?.kind || "telegram";
     let token = typeof payload?.token === "string" ? payload.token.trim() : "";
-    if ((!token || isMaskedSecret(token)) && id) {
-      const found = (await listChannels()).find((channel) => channel.id === id);
-      token = found?.token || "";
-    }
+    let appToken = typeof payload?.appToken === "string" ? payload.appToken.trim() : "";
+    if ((!token || isMaskedSecret(token)) && existing) token = existing.token || "";
+    if ((!appToken || isMaskedSecret(appToken)) && existing) appToken = existing.appToken || "";
     if (!token) return { ok: false, error: "Enter a bot token first." };
+    if (kind === "discord") return await testDiscordToken(token);
+    if (kind === "slack") return await testSlackToken(token, appToken || undefined);
     return await testTelegramToken(token);
   });
 

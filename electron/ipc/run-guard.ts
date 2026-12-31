@@ -33,21 +33,35 @@ function sleep(ms: number): Promise<void> {
 export async function acquireRunSlot(activeRunSessions: Set<string>, sessionId: string): Promise<void> {
   if (activeRunSessions.has(sessionId) && isCommandRunCancelled(sessionId)) {
     // Await the cancelled run's release: resolved via releaseRunSlot, with a
-    // bounded poll fallback for slots released by a bare Set.delete().
+    // single shared deadline across the waiter race and poll fallback.
+    const deadline = Date.now() + DRAIN_BUDGET_MS;
+    let resolveWaiter: (() => void) | null = null;
     const drained = new Promise<void>((resolve) => {
+      resolveWaiter = resolve;
       const waiters = drainWaiters.get(sessionId);
       if (waiters) waiters.add(resolve);
       else drainWaiters.set(sessionId, new Set([resolve]));
     });
-    const timeout = sleep(DRAIN_BUDGET_MS);
-    await Promise.race([drained, timeout]);
-    drainWaiters.delete(sessionId);
-    // Rare-gap re-check: still held after the budget → pending drain.
-    if (activeRunSessions.has(sessionId)) {
-      const waitStart = Date.now();
-      while (activeRunSessions.has(sessionId) && Date.now() - waitStart < DRAIN_BUDGET_MS) {
-        await sleep(DRAIN_POLL_INTERVAL_MS);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, DRAIN_BUDGET_MS);
+      timer.unref?.();
+    });
+    try {
+      await Promise.race([drained, timeout]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (resolveWaiter) {
+        const waiters = drainWaiters.get(sessionId);
+        if (waiters) {
+          waiters.delete(resolveWaiter);
+          if (waiters.size === 0) drainWaiters.delete(sessionId);
+        }
       }
+    }
+    // Rare-gap re-check within the remaining shared deadline (bare Set.delete() path).
+    while (activeRunSessions.has(sessionId) && Date.now() < deadline) {
+      await sleep(Math.min(DRAIN_POLL_INTERVAL_MS, Math.max(1, deadline - Date.now())));
     }
   }
   if (activeRunSessions.has(sessionId)) {

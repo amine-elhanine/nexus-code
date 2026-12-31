@@ -6,13 +6,17 @@ import { ConfirmModal } from "../../modals/ConfirmModal.js";
 type ChannelMode = "plan" | "ask" | "auto" | "full";
 type AgentMode = "home" | "code";
 
+type ChannelKind = "telegram" | "discord" | "slack";
+
 type ChannelView = {
   id: string;
-  kind: "telegram";
+  kind: ChannelKind;
   name: string;
   enabled: boolean;
   token: string;
   hasToken: boolean;
+  appToken?: string;
+  hasAppToken?: boolean;
   allowedChatIds: string[];
   agentMode?: AgentMode;
   sessionId?: string;
@@ -86,8 +90,10 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ onClose, projects,
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [kind, setKind] = useState<ChannelKind>("telegram");
   const [name, setName] = useState("Telegram");
   const [token, setToken] = useState("");
+  const [appToken, setAppToken] = useState("");
   const [allowedText, setAllowedText] = useState("");
   const [agentMode, setAgentMode] = useState<AgentMode>("home");
   const [projectId, setProjectId] = useState(activeProjectId || projects[0]?.id || "");
@@ -181,6 +187,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ onClose, projects,
   const enabledProviderOptions = useMemo(() => providers.filter((provider) => provider.enabled !== false), [providers]);
   const statusById = useMemo(() => new Map((status?.channels || []).map((entry) => [entry.id, entry])), [status]);
   const runningCount = (status?.channels || []).filter((entry) => entry.running).length;
+  const editingChannel = editingId ? channels.find((c) => c.id === editingId) ?? null : null;
   const sessionOptions = agentMode === "home" ? homeSessions : projectSessions;
   const sessionFallback = sessionId && !sessionOptions.some((session) => session.id === sessionId)
     ? { id: sessionId, title: `${editingId ? "Current session" : "Session"}` }
@@ -189,8 +196,10 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ onClose, projects,
   const resetForm = () => {
     setFormOpen(false);
     setEditingId(null);
+    setKind("telegram");
     setName("Telegram");
     setToken("");
+    setAppToken("");
     setAllowedText("");
     setAgentMode("home");
     setProjectId(activeProjectId || projects[0]?.id || "");
@@ -212,8 +221,10 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ onClose, projects,
 
   const openEdit = (channel: ChannelView) => {
     setEditingId(channel.id);
+    setKind(channel.kind || "telegram");
     setName(channel.name);
     setToken("");
+    setAppToken("");
     setAllowedText((channel.allowedChatIds || []).join("\n"));
     const area = channelAgentMode(channel);
     setAgentMode(area);
@@ -261,19 +272,24 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ onClose, projects,
     setFormError(null);
     const trimmedName = name.trim();
     const trimmedToken = token.trim();
+    const trimmedAppToken = appToken.trim();
     const project = projects.find((entry) => entry.id === projectId);
     const allowedChatIds = parseChatIds(allowedText);
     if (!trimmedName) return setFormError("Name is required.");
-    if (!editingId && !trimmedToken) return setFormError("A Telegram bot token is required.");
+    const needsToken = !editingId || !editingChannel?.hasToken;
+    const needsAppToken = kind === "slack" && (!editingId || !editingChannel?.hasAppToken);
+    if (needsToken && !trimmedToken) return setFormError(`A ${kind === "slack" ? "Slack bot token (xoxb-...)" : kind === "discord" ? "Discord bot token" : "Telegram bot token"} is required.`);
+    if (needsAppToken && !trimmedAppToken) return setFormError("Slack Socket Mode requires an app-level token (xapp-...).");
     if (agentMode === "code" && !project) return setFormError("Choose a workspace (project) for Code mode — or switch to Home.");
     setSaving(true);
     try {
       const payload = {
         ...(editingId ? { id: editingId } : {}),
-        kind: "telegram" as const,
+        kind,
         name: trimmedName,
         enabled,
         ...(trimmedToken ? { token: trimmedToken } : {}),
+        ...(kind === "slack" && trimmedAppToken ? { appToken: trimmedAppToken } : {}),
         allowedChatIds,
         agentMode,
         sessionId: sessionId || "",
@@ -290,6 +306,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ onClose, projects,
       });
       resetForm();
       void loadChannels();
+      void api.getGatewayStatus?.().then((next) => setStatus(next)).catch(() => undefined);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -303,7 +320,9 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ onClose, projects,
     try {
       const result = await api.testChannel({
         ...(editingId ? { id: editingId } : {}),
+        kind,
         ...(token.trim() ? { token: token.trim() } : {}),
+        ...(kind === "slack" && appToken.trim() ? { appToken: appToken.trim() } : {}),
       });
       if (result?.ok) {
         setTestResult({ ok: true, message: `Connected${result.username ? ` as @${result.username}` : ""}.` });
@@ -322,6 +341,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ onClose, projects,
     try {
       const saved = await api.saveChannel({ id: channel.id, kind: channel.kind, name: channel.name, enabled: next });
       setChannels((current) => current.map((entry) => (entry.id === saved.id ? saved : entry)));
+      void api.getGatewayStatus?.().then((s) => setStatus(s)).catch(() => undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -380,6 +400,24 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ onClose, projects,
             <div className="sched-form">
               <div className="sched-form-grid">
                 <label className="sched-field">
+                  <span>Platform</span>
+                  <select
+                    value={kind}
+                    disabled={Boolean(editingId)}
+                    onChange={(event) => {
+                      const nextKind = event.target.value as ChannelKind;
+                      setKind(nextKind);
+                      if (!editingId && (name === "Telegram" || name === "Discord" || name === "Slack")) {
+                        setName(nextKind === "discord" ? "Discord" : nextKind === "slack" ? "Slack" : "Telegram");
+                      }
+                    }}
+                  >
+                    <option value="telegram">Telegram</option>
+                    <option value="discord">Discord</option>
+                    <option value="slack">Slack (Socket Mode)</option>
+                  </select>
+                </label>
+                <label className="sched-field">
                   <span>Name</span>
                   <input type="text" value={name} maxLength={80} placeholder="Telegram" onChange={(event) => setName(event.target.value)} />
                 </label>
@@ -391,17 +429,53 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ onClose, projects,
                   </select>
                 </label>
                 <label className="sched-field sched-field-wide">
-                  <span>Telegram bot token {editingId && <em className="channels-field-note">(leave blank to keep the stored token)</em>}</span>
+                  <span>
+                    {kind === "slack" ? "Slack bot token (xoxb-…)" : kind === "discord" ? "Discord bot token" : "Telegram bot token"}{" "}
+                    {editingId && (
+                      <em className="channels-field-note">
+                        {editingChannel?.hasToken ? "(leave blank to keep the stored token)" : "(token missing — enter your bot token)"}
+                      </em>
+                    )}
+                  </span>
                   <input
                     type="password"
                     value={token}
                     maxLength={512}
                     autoComplete="off"
                     spellCheck={false}
-                    placeholder={editingId ? "••••••••  stored token unchanged" : "123456789:ABCdef..."}
+                    placeholder={
+                      editingId && editingChannel?.hasToken
+                        ? "••••••••  stored token unchanged"
+                        : kind === "slack"
+                          ? "xoxb-..."
+                          : kind === "discord"
+                            ? "Discord bot token..."
+                            : "123456789:ABCdef..."
+                    }
                     onChange={(event) => setToken(event.target.value)}
                   />
                 </label>
+                {kind === "slack" && (
+                  <label className="sched-field sched-field-wide">
+                    <span>
+                      Slack app-level token (xapp-… with connections:write){" "}
+                      {editingId && (
+                        <em className="channels-field-note">
+                          {editingChannel?.hasAppToken ? "(leave blank to keep stored)" : "(token missing — enter your app-level token)"}
+                        </em>
+                      )}
+                    </span>
+                    <input
+                      type="password"
+                      value={appToken}
+                      maxLength={512}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder={editingId && editingChannel?.hasAppToken ? "••••••••  stored token unchanged" : "xapp-..."}
+                      onChange={(event) => setAppToken(event.target.value)}
+                    />
+                  </label>
+                )}
                 <label className="sched-field sched-field-wide">
                   <span>Allowed chat IDs (comma or newline separated)</span>
                   <textarea
@@ -479,7 +553,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ onClose, projects,
                 <label className="sched-field">
                   <span>Provider</span>
                   <select value={providerId} onChange={(event) => setProviderId(event.target.value)}>
-                    <option value="">First configured provider</option>
+                    <option value="">Active Nexus model (default)</option>
                     {enabledProviderOptions.map((provider) => (
                       <option key={provider.id} value={provider.id}>{provider.label || provider.provider}</option>
                     ))}
@@ -487,7 +561,24 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ onClose, projects,
                 </label>
                 <label className="sched-field">
                   <span>Model override (optional)</span>
-                  <input type="text" value={model} placeholder="Leave blank for provider default" onChange={(event) => setModel(event.target.value)} />
+                  <input
+                    type="text"
+                    value={model}
+                    list="channels-model-options"
+                    placeholder={providerId ? "Leave blank for provider default" : "Follow Nexus selected model"}
+                    onChange={(event) => setModel(event.target.value)}
+                  />
+                  {(() => {
+                    const chosen = enabledProviderOptions.find((p) => p.id === providerId);
+                    if (!chosen?.models?.length) return null;
+                    return (
+                      <datalist id="channels-model-options">
+                        {chosen.models.map((m) => (
+                          <option key={m} value={m} />
+                        ))}
+                      </datalist>
+                    );
+                  })()}
                 </label>
                 <div className="sched-field sched-field-wide channels-enabled-field">
                   <span>Channel enabled</span>

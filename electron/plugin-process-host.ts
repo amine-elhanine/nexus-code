@@ -220,8 +220,11 @@ export class PluginProcess {
     method: string,
     params: Record<string, unknown>,
     timeoutMs: number,
-    options: { killOnTimeout?: boolean } = {},
+    options: { killOnTimeout?: boolean; signal?: AbortSignal } = {},
   ): Promise<T> {
+    if (options.signal?.aborted) {
+      return Promise.reject(new Error(`${method} aborted`));
+    }
     if (!this.child || this.exited) {
       return Promise.reject(new Error(`${method} failed: runner is not running${this.exitError ? ` (${this.exitError.message})` : ""}`));
     }
@@ -231,7 +234,12 @@ export class PluginProcess {
     }
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
+      let onAbort: (() => void) | null = null;
+      const cleanupAbort = () => {
+        if (onAbort && options.signal) options.signal.removeEventListener("abort", onAbort);
+      };
       const timer = setTimeout(() => {
+        cleanupAbort();
         this.pending.delete(id);
         reject(new Error(`${method} timed out after ${timeoutMs}ms`));
         if (options.killOnTimeout) {
@@ -239,13 +247,24 @@ export class PluginProcess {
         }
       }, timeoutMs);
       this.pending.set(id, {
-        resolve: resolve as (value: never) => void,
-        reject,
+        resolve: ((value: never) => { cleanupAbort(); resolve(value); }) as (value: never) => void,
+        reject: (err: Error) => { cleanupAbort(); reject(err); },
         timer,
         method,
       });
+      if (options.signal) {
+        onAbort = () => {
+          this.pending.delete(id);
+          clearTimeout(timer);
+          cleanupAbort();
+          reject(new Error(`${method} aborted`));
+          if (options.killOnTimeout) this.kill();
+        };
+        options.signal.addEventListener("abort", onAbort, { once: true });
+      }
       stdin.write(`${JSON.stringify({ id, method, params })}\n`, (error) => {
         if (error) {
+          cleanupAbort();
           this.pending.delete(id);
           clearTimeout(timer);
           reject(new Error(`${method} failed: ${error.message}`));
@@ -270,13 +289,13 @@ export class PluginProcess {
     }
   }
 
-  callTool(tool: string, args: Record<string, unknown>, mode: string, timeoutMs = 30_000): Promise<unknown> {
+  callTool(tool: string, args: Record<string, unknown>, mode: string, timeoutMs = 30_000, signal?: AbortSignal): Promise<unknown> {
     const bounded = Math.min(Math.max(timeoutMs, 1_000), 120_000);
     return this.request<{ output: unknown }>(
       "call-tool",
       { tool, args, mode, timeoutMs: bounded },
       bounded + 2_000,
-      { killOnTimeout: true },
+      { killOnTimeout: true, signal },
     ).then((result) => result.output);
   }
 

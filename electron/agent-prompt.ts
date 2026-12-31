@@ -268,6 +268,14 @@ Workspace: ${projectRoot} | Model: ${providerLabel} / ${modelName}`,
     if (projectRulesSection) sections.push(compact ? tail(projectRulesSection, 1500) : projectRulesSection);
     if (pluginContextSection) sections.push(compact ? tail(pluginContextSection, 1200) : pluginContextSection);
 
+    if (mode !== "plan" && homeTask !== "greeting") {
+      sections.push(
+        compact
+          ? `Vault: never ask for or type saved credentials (passwords/emails/usernames/cards/identity/OTP/API keys) — use vault_list_entries then vault_fill on HTTPS forms or vault_http_request for authenticated HTTPS APIs (values stay hidden; vault_fill never submits). On 2FA/CAPTCHA/Cloudflare/verification or payment iframes use browser_handoff; unattended runs report needs_human.`
+          : `Vault & human verification: NEVER ask the user to paste passwords, emails, usernames, credit cards, billing/identity details, OTPs, API keys, or other secrets into chat and never type them with browser_act (sensitive and vault-filled fields are blocked). Use vault_list_entries (metadata only), then vault_fill(entry_id/intent/fields) on HTTPS login/card/identity forms or vault_http_request(url, method, auth_scheme, field/header_name) for authenticated HTTPS API calls — the local Vault injects exact-origin values without exposing them to you and vault_fill does not submit. If a 2FA/CAPTCHA/Cloudflare/email-phone check or payment iframe appears, or a tool reports needs_human, call browser_handoff (interactive runs) and continue after the human clicks Done; unattended runs must stop and report needs_human.`
+      );
+    }
+
     if (mode === "plan") {
       sections.push("MODE: PLAN (read/search only — return a structured markdown plan).");
     } else {
@@ -333,6 +341,11 @@ Workspace: ${projectRoot} | Model: ${providerLabel} / ${modelName}`,
     codeSections.push(
       `Browser & Dev Server: prefer \`browser_inspect\` to check rendered JS UI and \`browser_act\` (snapshot refs first) for interactions. Starting a dev server auto-opens its local URL in Browser; only call \`browser_act(navigate, openInBrowser=true)\` if no URL was detected. For unfamiliar/recent libraries, verify current docs with \`web_search\` + \`browser_inspect\` before coding.`
     );
+    if (mode !== "plan") {
+      codeSections.push(
+        `Vault & human verification: NEVER ask for or type saved credentials (passwords, emails, usernames, cards, identity/billing data, OTPs, API keys) with browser_act (sensitive and vault-filled fields are blocked). Use vault_list_entries (metadata only), then vault_fill(entry_id/intent/fields) on the current HTTPS page or vault_http_request for authenticated HTTPS API calls bound to the exact origin; values are injected without being shown to you and vault_fill never submits. If a 2FA/CAPTCHA/Cloudflare/email-phone check or payment iframe appears, or a tool reports needs_human, use browser_handoff for human takeover and continue after Done; unattended runs stop and report needs_human.`
+      );
+    }
   }
 
   if (promptHints.hasGithubMcp) {

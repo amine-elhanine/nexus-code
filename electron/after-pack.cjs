@@ -8,23 +8,38 @@
 // from its own dependency-graph file list, so the only reliable insertion point
 // is after the asar exists: repack it here with the bundled dir restored.
 const { createPackageWithOptions, extractAll } = require("@electron/asar");
-const { cpSync, existsSync, mkdtempSync, rmSync } = require("node:fs");
+const { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
 
 /** Packages known to bundle runtime-imported deps under dist/node_modules. */
-const PACKAGES_WITH_BUNDLED_NODE_MODULES = ["@langchain/langgraph-sdk"];
+const PACKAGES_WITH_BUNDLED_NODE_MODULES = [];
 
-// Mirrors electron-builder's own defaults: every native addon must stay outside
-// the asar (node:process dlopen cannot map a file from the archive), and the
-// project's explicit asarUnpack globs keep the PTY prebuilt's whole package on
-// disk for the out-of-process host to require().
-const UNPACK_GLOBS = ["**/*.node", "node_modules/@homebridge/node-pty-prebuilt-multiarch/**"];
+const DEFAULT_UNPACK_GLOBS = [
+  "**/*.node",
+  "dist-electron/pty-host.cjs",
+  "node_modules/@homebridge/node-pty-prebuilt-multiarch/**",
+  "node_modules/web-tree-sitter/**",
+  "node_modules/tree-sitter-wasms/**",
+];
+
+function resolveUnpackGlobs(projectDir) {
+  try {
+    const pkg = JSON.parse(readFileSync(path.join(projectDir, "package.json"), "utf8"));
+    const configured = Array.isArray(pkg?.build?.asarUnpack) ? pkg.build.asarUnpack : [];
+    return [...new Set(["**/*.node", ...configured])];
+  } catch {
+    return DEFAULT_UNPACK_GLOBS;
+  }
+}
 
 module.exports = async function afterPack(context) {
   const projectDir = context.packager.info.projectDir || context.packager.projectDir;
-  const resourcesDir = path.join(context.appOutDir, "resources");
+  const resourcesDir = context.electronPlatformName === "darwin"
+    ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents", "Resources")
+    : path.join(context.appOutDir, "resources");
   const asarPath = path.join(resourcesDir, "app.asar");
+  const unpackGlobs = resolveUnpackGlobs(projectDir);
 
   for (const pkgName of PACKAGES_WITH_BUNDLED_NODE_MODULES) {
     const bundledSource = path.join(projectDir, "node_modules", pkgName, "dist", "node_modules");
@@ -32,13 +47,11 @@ module.exports = async function afterPack(context) {
 
     const staging = mkdtempSync(path.join(tmpdir(), "nexus-asar-"));
     try {
-      // Extract once, restore the stripped directory, repack to the same path
-      // with native addons and the PTY package left unpacked, as before.
       extractAll(asarPath, staging);
       const pkgInStaging = path.join(staging, "node_modules", pkgName, "dist", "node_modules");
       cpSync(bundledSource, pkgInStaging, { recursive: true });
       rmSync(asarPath, { force: true });
-      await createPackageWithOptions(staging, asarPath, { unpack: `{${UNPACK_GLOBS.join(",")}}` });
+      await createPackageWithOptions(staging, asarPath, { unpack: `{${unpackGlobs.join(",")}}` });
       console.log(`  • afterPack: restored bundled node_modules for ${pkgName} (${asarPath})`);
     } finally {
       rmSync(staging, { recursive: true, force: true });

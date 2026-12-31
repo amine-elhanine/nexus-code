@@ -126,15 +126,16 @@ export function cancelCommandRun(runId?: string) {
     : [...new Set([...runStates.keys(), ...detachedChildren.keys()])];
   for (const id of targets) {
     const state = runStates.get(id);
-    if (!state) continue;
-    state.cancelled = true;
-    try {
-      state.abortController.abort();
-    } catch { /* ignore */ }
-    killChildren(state);
+    if (state) {
+      state.cancelled = true;
+      try {
+        state.abortController.abort();
+      } catch { /* ignore */ }
+      killChildren(state);
+    }
     // Also terminate children the run already detached (background jobs that
-    // outlived the run) — without this, cancelling a session could never
-    // stop a run_background process from a previous, already-ended run.
+    // outlived the run) — even if endCommandRun already removed `state`, so
+    // cancelling a session can always stop a run_background process.
     const detached = detachedChildren.get(id);
     if (detached) {
       for (const child of detached) killChild(child);
@@ -186,26 +187,49 @@ export function clearSessionShellState(runId?: string): void {
 
 function runProcess(shell: string, args: string[], options: { cwd: string; env?: NodeJS.ProcessEnv; timeout?: number; maxBuffer?: number; onOutput?: (chunk: string) => void }, state: RunState) {
   return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+    const isWin = process.platform === "win32";
+    let timedOut = false;
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
     // windowsVerbatimArguments is required on Windows: Node would otherwise
     // backslash-escape the quotes inside the command string, and cmd.exe
     // (invoked verbatim below as /d /s /c "<command>") misparses the result —
     // `node -e "console.log(1)"` silently produces no output.
+    // On Windows, Node's built-in execFile timeout only kills cmd.exe (leaking
+    // grandchild trees), so we drive timeouts manually via killChild (taskkill /T /F).
     const child = execFile(shell, args, {
       cwd: options.cwd,
       env: options.env,
-      timeout: options.timeout,
+      ...(isWin ? {} : { timeout: options.timeout }),
       maxBuffer: options.maxBuffer,
       windowsHide: true,
-      windowsVerbatimArguments: process.platform === "win32",
+      windowsVerbatimArguments: isWin,
     }, (error, stdout, stderr) => {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
       state.children.delete(child);
       // Detached children (adopted by endCommandRun, see below) clean
       // themselves up too so a long-lived background job never leaks a dead
       // reference after it exits on its own.
       for (const detached of detachedChildren.values()) detached.delete(child);
+      if (timedOut) {
+        const timeoutErr = Object.assign(new Error(`Command timed out after ${Math.round((options.timeout || 0) / 1000)}s`), {
+          code: "ETIMEDOUT",
+          killed: true,
+          stdout,
+          stderr,
+        });
+        reject(timeoutErr);
+        return;
+      }
       if (error) { (error as any).stdout = stdout; (error as any).stderr = stderr; reject(error); }
       else resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
     });
+    if (isWin && options.timeout && options.timeout > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        killChild(child);
+      }, options.timeout);
+      timeoutTimer.unref?.();
+    }
     const forwardOutput = (chunk: Buffer | string) => {
       try { options.onOutput?.(chunk.toString()); } catch { /* output observers must not break the command */ }
     };
@@ -270,7 +294,7 @@ export function capModelOutput(output: string): { output: string; truncated: boo
 function commandLeavesProjectRoot(projectRoot: string, command: string, baseDir?: string): boolean {
   const root = path.resolve(projectRoot).toLowerCase();
   const base = path.resolve(baseDir || projectRoot).toLowerCase();
-  const matches = [...command.matchAll(/(?:^|[&|;])\s*(?:cd|pushd)\s+["']?([^"'&|;]+)/gi)];
+  const matches = [...command.matchAll(/(?:^|[&|;])\s*(?:cd|pushd)\s+(?:\/d\s+)?["']?([^"'&|;]+)/gi)];
   for (const match of matches) {
     const target = match[1].trim();
     if (!target) continue;
@@ -327,7 +351,16 @@ export async function executeCommand(projectRoot: string, command: string, optio
   const classifyOptions = { trustedAllow, fullAccess: options.fullAccess };
   if (isDeniedCommand(normalized) || classifyCommand(normalized, policy, classifyOptions) === "deny") return { output: "Command blocked by permission policy (destructive pattern).", exitCode: 1, truncated: false };
   if (options.requireApproval && !options.fullAccess && classifyCommand(normalized, policy, classifyOptions) === "ask") {
-    const decision = await requestCommandApproval({ runId: options.runId, approvalKey: approvalKey(normalized), command: normalized, cwd: path.resolve(projectRoot), reason: "This command can change dependencies, Git history, remote state, execute downloaded code, or send data to a remote service." });
+    const appSettingsForApproval = await getAppSettings().catch(() => ({} as { approvalMode?: "manual" | "smart" }));
+    const smartMode = appSettingsForApproval.approvalMode === "smart";
+    const decision = await requestCommandApproval({
+      runId: options.runId,
+      approvalKey: approvalKey(normalized),
+      command: normalized,
+      cwd: path.resolve(projectRoot),
+      reason: "This command can change dependencies, Git history, remote state, execute downloaded code, or send data to a remote service.",
+      smartMode,
+    });
     if (state.cancelled || state.abortController.signal.aborted) throw new RunCancelledError();
     if (decision === "deny") return { output: "Command denied or approval timed out.", exitCode: 126, truncated: false, approvalDenied: true };
   }
@@ -375,7 +408,7 @@ export async function executeCommand(projectRoot: string, command: string, optio
     // `for /f` child running `cd` instead of a direct `cd`, and the failure
     // branch ends with a bare `exit /b`, which exits with the preserved
     // ERRORLEVEL instead of the previous hardcoded 1.
-    ? `${effectiveCommand} && (echo ${sentinelTag}& for /f "delims=" %i in ('cd') do @echo %i) || (echo ${sentinelTag}& for /f "delims=" %i in ('cd') do @echo %i & exit /b)`
+    ? `(${effectiveCommand}) && (echo ${sentinelTag}& for /f "delims=" %i in ('cd') do @echo %i) || (echo ${sentinelTag}& for /f "delims=" %i in ('cd') do @echo %i & exit /b)`
     : `{ ${effectiveCommand}; }; __ex=$?; echo "${sentinelTag}"; pwd; exit $__ex`;
 
   const extractAndApplySentinel = (rawStdout: string): string => {
@@ -386,14 +419,20 @@ export async function executeCommand(projectRoot: string, command: string, optio
     if (afterSentinel) {
       const newCwdLine = afterSentinel.split(/\r?\n/)[0]?.trim();
       if (newCwdLine) {
-        const resolvedNewCwd = path.resolve(activeCwd, newCwdLine);
-        const resolvedRoot = path.resolve(projectRoot);
-        const isWindows = process.platform === "win32";
-        const rootCmp = isWindows ? resolvedRoot.toLowerCase() : resolvedRoot;
-        const newCwdCmp = isWindows ? resolvedNewCwd.toLowerCase() : resolvedNewCwd;
-        if (newCwdCmp === rootCmp || newCwdCmp.startsWith(rootCmp + path.sep)) {
+        if (isRemoteBackend && newCwdLine.startsWith("/")) {
           if (options.runId) {
-            sessionShellState.set(options.runId, { cwd: resolvedNewCwd });
+            sessionShellState.set(options.runId, { cwd: path.posix.resolve(newCwdLine) });
+          }
+        } else {
+          const resolvedNewCwd = path.resolve(activeCwd, newCwdLine);
+          const resolvedRoot = path.resolve(projectRoot);
+          const isWindows = process.platform === "win32";
+          const rootCmp = isWindows ? resolvedRoot.toLowerCase() : resolvedRoot;
+          const newCwdCmp = isWindows ? resolvedNewCwd.toLowerCase() : resolvedNewCwd;
+          if (newCwdCmp === rootCmp || newCwdCmp.startsWith(rootCmp + path.sep)) {
+            if (options.runId) {
+              sessionShellState.set(options.runId, { cwd: resolvedNewCwd });
+            }
           }
         }
       }

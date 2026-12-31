@@ -23,7 +23,7 @@ export const ProjectRulesModal: React.FC<ProjectRulesModalProps> = ({ ruleFiles,
         <div className="modal-card-head" style={{ marginBottom: "12px" }}>
           <div>
             <div className="daemons-title-row">
-              <BookOpen size={18} className="text-purple-400" />
+              <BookOpen size={18} style={{ color: "var(--purple, #c084fc)" }} />
               <h2 style={{ margin: 0, fontSize: "17px" }}>Project Rules & Guidelines</h2>
               <span className="daemons-count-badge running">
                 {ruleFiles.length} file{ruleFiles.length === 1 ? "" : "s"} active

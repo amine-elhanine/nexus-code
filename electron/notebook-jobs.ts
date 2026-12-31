@@ -199,6 +199,7 @@ export async function runIngestJob(notebookId: string, sourceId: string): Promis
       describeImage: (image, imageFilename, mimeType) => describeNotebookImage(image, imageFilename, mimeType),
       onStatus: (text) => emitProgress({ notebookId, sourceId, status: "parsing", detail: text }),
     });
+    await assertSourceExists(notebookId, sourceId);
     await writeParsedMarkdown(notebookId, sourceId, parsed.markdown);
     const fingerprint = contentFingerprint(parsed.markdown);
     await updateSourceStatus(notebookId, sourceId, {
@@ -291,6 +292,7 @@ export async function runIngestJob(notebookId: string, sourceId: string): Promis
         const stored = lib.chunks[chunk.id];
         if (stored && chunk.synthQuestions) stored.synthQuestions = chunk.synthQuestions;
       }
+      await assertSourceExists(notebookId, sourceId);
       await saveLibrary(root, lib);
     }
 
@@ -300,6 +302,7 @@ export async function runIngestJob(notebookId: string, sourceId: string): Promis
     const sectionTerms = new Map(sections.map((s) => [s.id, s.keyTerms]));
     const indexable = chunks.map((c) => indexableChunkText(c, sectionTerms.get(c.sectionId) || [], c.synthQuestions));
     const { vectors, model, dims } = await embedTexts(indexable);
+    await assertSourceExists(notebookId, sourceId);
     try {
       await upsertFileVectors(
         root,
@@ -391,7 +394,6 @@ export async function recoverInterruptedJobs(): Promise<number> {
         await retrySource(nb.id, source.id).catch(() => {});
         requeued++;
       }
-      continue;
     }
     if (expectedChunks > 0) {
       const vectors = await loadVectors(root, nb.id).catch(() => null);

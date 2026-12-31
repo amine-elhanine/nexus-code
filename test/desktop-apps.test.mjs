@@ -57,7 +57,7 @@ await test("catalog defines the supported desktop apps and resolves aliases", ()
     "blender",
     "gimp",
     "inkscape",
-    "figma",
+    "design",
     "slack",
     "discord",
     "github-desktop",
@@ -74,7 +74,9 @@ await test("catalog defines the supported desktop apps and resolves aliases", ()
   ]) {
     assert.ok(ids.includes(expected), `missing ${expected}`);
   }
+  assert.ok(!ids.includes("figma"), "external figma plugin should be removed");
   assert.equal(resolveDesktopAppId("powerpoint"), "powerpoint");
+  assert.equal(resolveDesktopAppId("Design Studio"), "design");
   assert.equal(resolveDesktopAppId("PPT"), "powerpoint");
   assert.equal(resolveDesktopAppId("Microsoft Word"), "word");
   assert.equal(resolveDesktopAppId("Obsidian"), "obsidian");

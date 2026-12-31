@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import {
   APP_PLUGIN_FILE_TYPES,
   appPluginTitle,
+  createDesignAppResource,
   deleteAppResource,
   isAppPluginApp,
   listAppResources,
@@ -14,6 +15,7 @@ import {
   openAppResourceFromPath,
   readAppResourceFile,
   setActiveAppResource,
+  writeAppResourceText,
 } from "../app-resources-service.js";
 import { buildDesktopOpenCommand, detectDesktopAppPath, getDesktopAppDefinition } from "../desktop-apps-service.js";
 import type { MainIpcContext } from "./context.js";
@@ -89,6 +91,23 @@ export function registerAppPluginsRoutes(ctx: MainIpcContext): void {
 
   ipcMain.handle("app-resources:read", async (_event, sessionId: string, resourceId: string) =>
     readAppResourceFile(String(sessionId || "default"), String(resourceId || ""))
+  );
+
+  ipcMain.handle(
+    "app-resources:create-design",
+    async (_event, sessionId: string, name?: string, mode?: string) =>
+      createDesignAppResource({
+        sessionId: String(sessionId || "default"),
+        workspaceRoot: ctx.active().projectRoot || undefined,
+        name: typeof name === "string" && name.trim() ? name.trim() : undefined,
+        mode: typeof mode === "string" && mode ? mode : undefined,
+      })
+  );
+
+  ipcMain.handle(
+    "app-resources:write",
+    async (_event, sessionId: string, resourceId: string, content: string) =>
+      writeAppResourceText(String(sessionId || "default"), String(resourceId || ""), String(content ?? ""))
   );
 
   ipcMain.handle("app-resources:delete", async (_event, sessionId: string, resourceId: string) =>

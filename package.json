@@ -16,14 +16,15 @@
   },
   "scripts": {
     "dev": "npm run build:electron && concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && electron . --dev\"",
-    "build:electron": "tsc -p tsconfig.electron.json && node -e \"require('node:fs').copyFileSync('electron/pty-host.cjs','dist-electron/pty-host.cjs')\" && node -e \"require('node:fs').copyFileSync('electron/plugin-runner.cjs','dist-electron/plugin-runner.cjs')\" && node -e \"const fs=require('node:fs');['system-skills','system-commands','system-agents','system-rules'].forEach(d=>{try{fs.rmSync('dist-electron/'+d,{recursive:true,force:true})}catch(e){} try{fs.cpSync('electron/'+d,'dist-electron/'+d,{recursive:true,force:true})}catch(e){}})\"",
+    "build:electron": "node -e \"require('node:fs').rmSync('dist-electron',{recursive:true,force:true})\" && tsc -p tsconfig.electron.json && node -e \"require('node:fs').copyFileSync('electron/pty-host.cjs','dist-electron/pty-host.cjs')\" && node -e \"require('node:fs').copyFileSync('electron/plugin-runner.cjs','dist-electron/plugin-runner.cjs')\" && node -e \"const fs=require('node:fs');['system-skills','system-commands','system-agents','system-rules'].forEach(d=>{if(fs.existsSync('electron/'+d))fs.cpSync('electron/'+d,'dist-electron/'+d,{recursive:true,force:true})})\"",
     "build": "tsc -p tsconfig.json && vite build && npm run build:electron",
     "start": "electron .",
     "check": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.electron.json",
     "test": "npm run build:electron && electron test/sandbox-and-agent.test.mjs",
     "test:renderer": "node scripts/run-renderer-tests.mjs",
-    "test:snapshot": "electron test/renderer-snapshot.test.mjs",
-    "test:renderer-security": "electron test/renderer-security.test.mjs",
+    "test:snapshot": "npm run build && electron test/renderer-snapshot.test.mjs",
+    "test:renderer-security": "npm run build:electron && electron test/renderer-security.test.mjs",
+    "test:visual-runtime": "npm run build:electron && electron test/visual-runtime.test.mjs",
     "test:permissions": "npm run build:electron && node test/permissions.test.mjs",
     "test:unit": "npm run build:electron && node scripts/run-unit-tests.mjs",
     "test:notebook": "npm run build:electron && node test/notebook-text.test.mjs && node test/notebook-parse.test.mjs && node test/notebook-library.test.mjs && node test/notebook-net-guard.test.mjs && node test/notebook-pipeline.test.mjs && node test/notebook-sanitizers.test.mjs && node test/notebook-generation.test.mjs && node test/notebook-agentic.test.mjs && node test/notebook-evidence.test.mjs && node test/notebook-vectors-sqlite.test.mjs && node test/eval-notebook-cli.test.mjs",
@@ -57,6 +58,7 @@
       "output": "release"
     },
     "asarUnpack": [
+      "dist-electron/pty-host.cjs",
       "node_modules/@homebridge/node-pty-prebuilt-multiarch/**",
       "node_modules/web-tree-sitter/**",
       "node_modules/tree-sitter-wasms/**"
@@ -123,6 +125,7 @@
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "tree-sitter-wasms": "0.1.11",
+    "undici": "^7.30.2",
     "web-tree-sitter": "^0.22.4",
     "zod": "4.4.3"
   },

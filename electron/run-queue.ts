@@ -43,6 +43,7 @@ type InternalItem = {
   status: RunQueueItemStatus;
   enqueuedAt: string;
   startedAt?: string;
+  cancelEmitted?: boolean;
   controller: AbortController;
   run: (context: { id: string; signal: AbortSignal }) => Promise<unknown>;
   resolve: (value: unknown) => void;
@@ -102,6 +103,12 @@ export class RunQueue {
     });
   }
 
+  private emitCancelledOnce(item: InternalItem): void {
+    if (item.cancelEmitted) return;
+    item.cancelEmitted = true;
+    this.emit({ type: "cancelled", id: item.id, label: item.label });
+  }
+
   /** Cancel a queued (removed immediately) or running (aborted) task. */
   cancel(id: string): boolean {
     const item = this.items.get(id);
@@ -110,13 +117,13 @@ export class RunQueue {
       const idx = this.order.indexOf(id);
       if (idx >= 0) this.order.splice(idx, 1);
       this.items.delete(id);
-      this.emit({ type: "cancelled", id, label: item.label });
+      this.emitCancelledOnce(item);
       item.reject(new RunQueueCancelledError(`Run "${id}" was cancelled before it started.`));
       this.checkIdle();
       return true;
     }
     item.controller.abort();
-    this.emit({ type: "cancelled", id, label: item.label });
+    this.emitCancelledOnce(item);
     return true;
   }
 
@@ -171,7 +178,7 @@ export class RunQueue {
             const aborted = item.controller.signal.aborted;
             this.finish(item);
             if (aborted) {
-              this.emit({ type: "cancelled", id, label: item.label });
+              this.emitCancelledOnce(item);
               item.reject(new RunQueueCancelledError(`Run "${id}" was cancelled.`));
             } else {
               this.emit({ type: "completed", id, label: item.label });
@@ -182,7 +189,7 @@ export class RunQueue {
             const aborted = item.controller.signal.aborted || (error as { name?: string })?.name === "RunQueueCancelledError";
             this.finish(item);
             if (aborted) {
-              this.emit({ type: "cancelled", id, label: item.label });
+              this.emitCancelledOnce(item);
               item.reject(error instanceof RunQueueCancelledError ? error : new RunQueueCancelledError(`Run "${id}" was cancelled.`));
             } else {
               this.emit({ type: "failed", id, label: item.label, error: error instanceof Error ? error.message : String(error) });

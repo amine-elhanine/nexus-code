@@ -42,9 +42,9 @@ export const ArtifactViewer: React.FC<ArtifactViewerProps> = ({
         <div className="modal-card-head" style={{ padding: "14px 20px", marginBottom: 0, borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-elevated)" }}>
           <div className="daemons-title-row">
             {isPlan ? (
-              <FileText size={18} className="text-amber-400" />
+              <FileText size={18} style={{ color: "var(--warning, #e5aa64)" }} />
             ) : (
-              <Sparkles size={18} className="text-purple-400" />
+              <Sparkles size={18} style={{ color: "var(--purple, #c084fc)" }} />
             )}
             <h2 style={{ margin: 0, fontSize: "16px", color: "var(--text-primary)" }}>{artifact.name}</h2>
             <span className={`badge-status status-${artifact.status}`}>

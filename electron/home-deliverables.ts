@@ -78,17 +78,37 @@ export function sanitizeDeliverableFileName(raw: string, format: DeliverableForm
 /** Parses `## Sheet name` sections containing ONE Markdown table each. */
 export function markdownToSheets(md: string, fallbackName = "Sheet1"): Array<{ name: string; rows: string[][] }> {
   const sheets: Array<{ name: string; rows: string[][] }> = [];
+  const usedNames = new Set<string>();
+  const uniqueSheetName = (rawName: string): string => {
+    const cleaned = rawName
+      .replace(/^sheet\s*:\s*/i, "")
+      .replace(/[\[\]:*?\/\\]/g, " ")
+      .replace(/^'+|'+$/g, "")
+      .trim()
+      .slice(0, 31)
+      .trim() || `Sheet${sheets.length + 1}`;
+    let candidate = cleaned;
+    let suffix = 2;
+    while (usedNames.has(candidate.toLowerCase())) {
+      const tag = ` (${suffix++})`;
+      candidate = `${cleaned.slice(0, Math.max(1, 31 - tag.length)).trim()}${tag}`;
+    }
+    usedNames.add(candidate.toLowerCase());
+    return candidate;
+  };
   let current: { name: string; rows: string[][] } | null = null;
   const flush = () => {
-    if (current && current.rows.length) sheets.push(current);
+    if (current && current.rows.length) {
+      current.name = uniqueSheetName(current.name);
+      sheets.push(current);
+    }
     current = null;
   };
   for (const raw of String(md || "").split(/\r?\n/)) {
     const heading = raw.match(/^#{1,3}\s+(.*)/);
     if (heading) {
       flush();
-      const name = heading[1].replace(/^sheet\s*:\s*/i, "").trim().slice(0, 31).replace(/[\[\]:*?\/\\]/g, " ").trim() || `Sheet${sheets.length + 1}`;
-      current = { name, rows: [] };
+      current = { name: heading[1], rows: [] };
       continue;
     }
     if (!current) current = { name: fallbackName, rows: [] };

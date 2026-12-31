@@ -19,9 +19,15 @@
 // NEXUS_GATEWAY_MODE) to run an env-defined Telegram channel when the store
 // has none.
 
+import dns from "node:dns";
+import net from "node:net";
 import { parseArgs } from "node:util";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+try { dns.setDefaultResultOrder("ipv4first"); } catch { /* ignore */ }
+try { net.setDefaultAutoSelectFamilyAttemptTimeout?.(1500); } catch { /* ignore */ }
+process.env.NEXUS_HEADLESS_CDP ??= "1";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.resolve(here, "..", "dist-electron");
@@ -29,14 +35,15 @@ const distUrl = (file) => pathToFileURL(path.join(distDir, file)).href;
 
 let mods;
 try {
-  const [store, gatewayMod, runnerMod, commandMod, approvalMod] = await Promise.all([
+  const [store, gatewayMod, runnerMod, commandMod, approvalMod, lockMod] = await Promise.all([
     import(distUrl("store.js")),
     import(distUrl("gateway/gateway-service.js")),
     import(distUrl("gateway/gateway-runner.js")),
     import(distUrl("command-service.js")),
     import(distUrl("approval-service.js")),
+    import(distUrl("daemon-lock.js")),
   ]);
-  mods = { store, gatewayMod, runnerMod, commandMod, approvalMod };
+  mods = { store, gatewayMod, runnerMod, commandMod, approvalMod, lockMod };
 } catch (error) {
   process.stderr.write(
     `Could not load dist-electron modules (${error?.message || error}).\nRun "npm run build:electron" first.\n`,
@@ -45,10 +52,11 @@ try {
 }
 
 const { listChannels, getGatewayBindings, saveGatewayBindings } = mods.store;
-const { GatewayService } = mods.gatewayMod;
+const { GatewayService, setActiveGatewayService } = mods.gatewayMod;
 const { createGatewayRunner } = mods.runnerMod;
 const { cancelCommandRun } = mods.commandMod;
 const { cancelCommandApprovals } = mods.approvalMod;
+const { acquireDaemonLock } = mods.lockMod;
 
 const { values } = parseArgs({
   options: {
@@ -161,10 +169,21 @@ if (values.check) {
   process.exit(0);
 }
 
+setActiveGatewayService(service);
+
 if (channels.length === 0) {
   process.stderr.write("[gateway] no channels configured — add one in Settings → Channels or set NEXUS_TELEGRAM_BOT_TOKEN.\n");
   process.exit(1);
 }
+
+const lockResult = await acquireDaemonLock("gateway", { owner: "gateway-daemon" });
+if (!lockResult.acquired) {
+  process.stderr.write(
+    `[gateway] another gateway process (PID ${lockResult.holder?.pid ?? "unknown"}, owner=${lockResult.holder?.owner ?? "unknown"}) is already running. Stop it first.\n`,
+  );
+  process.exit(4);
+}
+const lockHandle = lockResult.handle;
 
 let stopping = false;
 function shutdown(signal) {
@@ -176,6 +195,7 @@ function shutdown(signal) {
   void service.stop({ cancelRunning: true })
     .catch(() => undefined)
     .then(() => service.waitForIdle().catch(() => undefined))
+    .then(() => lockHandle.release().catch(() => undefined))
     .finally(() => process.exit(0));
 }
 process.on("SIGINT", () => shutdown("SIGINT"));

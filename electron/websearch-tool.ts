@@ -174,7 +174,7 @@ export function createWebImageSearchTools(opts?: { onSearch?: (query: string, ur
       try {
         const results = await duckDuckGoImageSearch(cleanQuery, Math.min(Math.max(maxResults, 1), 5));
         if (!results.length) return `No web images found for "${cleanQuery}". Continue with the text search results.`;
-        return `Image results for "${cleanQuery}". Include only images that materially help the answer. To show one inline, use exactly this Markdown pattern with its direct image URL and caption, then link the caption to its source page:\n\n${results.map((r, i) => `${i + 1}. ![${r.title.replace(/[\\[\\]]/g, "")}](${r.imageUrl}) ([Source](${r.sourceUrl}))`).join("\n")}\n\nUse a relevant image only when it adds useful visual evidence; keep its source link beside it.`;
+        return `Image results for "${cleanQuery}". Include only images that materially help the answer. To show one inline, use exactly this Markdown pattern with its direct image URL and caption, then link the caption to its source page:\n\n${results.map((r, i) => `${i + 1}. ![${r.title.replace(/[\[\]]/g, "")}](${r.imageUrl}) ([Source](${r.sourceUrl}))`).join("\n")}\n\nUse a relevant image only when it adds useful visual evidence; keep its source link beside it.`;
       } catch (error) {
         return `Web image search failed: ${error instanceof Error ? error.message : String(error)}. Continue with the text search results.`;
       }
@@ -401,7 +401,7 @@ export async function braveSearch(query: string, apiKey: string, maxResults: num
 }
 
 export async function exaSearch(query: string, apiKey: string, maxResults: number, dateFilter?: string | null): Promise<WebSearchResult[]> {
-  const body: Record<string, unknown> = { query, numResults: maxResults, type: "auto" };
+  const body: Record<string, unknown> = { query, numResults: maxResults, type: "auto", contents: { text: true } };
   if (dateFilter) body.startPublishedDate = new Date(Date.now() - (dateFilter === "day" ? 1 : dateFilter === "week" ? 7 : dateFilter === "month" ? 30 : 365) * 86_400_000).toISOString();
   return parseExaResponse(await jsonSearchFetch("https://api.exa.ai/search", {
     method: "POST",
@@ -558,7 +558,7 @@ export async function webSearchWithFallback(query: string, maxResults: number, d
   if (notCooledDown("ddg")) {
     try {
       const ddgResults = await duckDuckGoSearch(query, maxResults, ddgFilter);
-      return cacheSuccess({ results: ddgResults, backend: "ddg" });
+      if (ddgResults.length > 0) return cacheSuccess({ results: ddgResults, backend: "ddg" });
     } catch (error) {
       lastError = error;
       failedBackendUntil.set("ddg", Date.now() + DDG_COOLDOWN_MS);

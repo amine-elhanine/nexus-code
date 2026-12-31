@@ -367,7 +367,7 @@
   align-items: flex-start;
   justify-content: center;
   padding-top: 12vh;
-  z-index: 900;
+  z-index: 1200;
   animation: fadeIn var(--transition-fast) ease-out;
 }
 

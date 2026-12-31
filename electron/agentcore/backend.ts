@@ -21,10 +21,12 @@ import path from "node:path";
 import { normalizeVirtualPath } from "../path-utils.js";
 import { getBlockedStatePathReason } from "../state-guard.js";
 import { executeCommand, readCommandPolicyWithTrust } from "../command-service.js";
-import type { ExecutionBackendConfig } from "../execution-backends.js";
+import type { CommandPolicy } from "../permissions.js";
+import { normalizeExecutionBackendConfig, type ExecutionBackendConfig } from "../execution-backends.js";
+import { createSshAgentBackend } from "../remote-fs-backend.js";
 import { collectPostEditDiagnostics } from "../lsp-service.js";
 import { requestCommandApproval } from "../approval-service.js";
-import type { ProjectRecord } from "../store.js";
+import { getAppSettings, type ProjectRecord } from "../store.js";
 
 export type FileInfo = { path: string; is_dir: boolean; size?: number };
 export type GrepMatch = { path: string; line: number; text: string };
@@ -128,7 +130,7 @@ export class WorkspaceBackend implements AgentBackend {
     return "/" + (rel || "");
   }
 
-  private routeFor(virtualPath: string): { backend: AgentBackend; key: string } | null {
+  private routeFor(virtualPath: string): { backend: AgentBackend; key: string; mountPrefix: string } | null {
     // Collapse multi-slash prefixes ("//global-skills") so the mounted route
     // variants never miss.
     const normalized = `/${virtualPath.replace(/^\/+/, "")}`;
@@ -140,16 +142,16 @@ export class WorkspaceBackend implements AgentBackend {
       // sending workspace paths to the mounted backend instead of the
       // workspace one.
       if (normalized === clean || normalized.startsWith(`${clean}/`)) {
-        return { backend, key: normalized.slice(clean.length) || "/" };
+        return { backend, key: normalized.slice(clean.length) || "/", mountPrefix: clean };
       }
     }
     return null;
   }
 
-  private async routed<T>(key: string, op: (backend: AgentBackend, key: string) => Promise<T>): Promise<T> {
+  private async routed<T>(key: string, op: (backend: AgentBackend, key: string, mountPrefix: string) => Promise<T>): Promise<T> {
     const hit = this.routeFor(normalizeKey(String(key ?? "")));
-    if (hit) return op(hit.backend, hit.key);
-    return op(this, key);
+    if (hit) return op(hit.backend, hit.key, hit.mountPrefix);
+    return op(this, key, "");
   }
 
   /**
@@ -165,21 +167,23 @@ export class WorkspaceBackend implements AgentBackend {
   }
 
   async ls(pathKey = "/"): Promise<{ files: FileInfo[]; error?: string }> {
-    return this.routed(pathKey, async (backend, key) => {
+    return this.routed(pathKey, async (backend, key, mountPrefix) => {
       try {
         const abs = backend.resolvePath(key);
         // Async fs throughout: these tools run in the Electron main process,
         // and synchronous I/O here freezes every window and IPC handler while
         // a large directory is scanned.
         const entries = await fsPromises.readdir(abs, { withFileTypes: true });
+        const withMount = (v: string) => (mountPrefix ? `${mountPrefix}${v.startsWith("/") ? v : `/${v}`}` : v);
         const files: FileInfo[] = [];
         for (const entry of entries) {
           const full = path.join(abs, entry.name);
-          if (entry.isDirectory()) files.push({ path: `${backend.virtualOf!(key).replace(/\/$/, "")}/${entry.name}`, is_dir: true });
+          const vpath = withMount(`${backend.virtualOf!(key).replace(/\/$/, "")}/${entry.name}`);
+          if (entry.isDirectory()) files.push({ path: vpath, is_dir: true });
           else {
             let size: number | undefined;
             try { size = (await fsPromises.stat(full)).size; } catch { /* stat race */ }
-            files.push({ path: `${backend.virtualOf!(key).replace(/\/$/, "")}/${entry.name}`, is_dir: false, size });
+            files.push({ path: vpath, is_dir: false, size });
           }
         }
         files.sort((a, b) => a.path.localeCompare(b.path));
@@ -191,8 +195,9 @@ export class WorkspaceBackend implements AgentBackend {
   }
 
   async glob(pattern: string, pathKey = "/"): Promise<{ files: FileInfo[]; error?: string }> {
-    return this.routed(pathKey, async (backend, key) => {
+    return this.routed(pathKey, async (backend, key, mountPrefix) => {
       try {
+        const withMount = (v: string) => (mountPrefix ? `${mountPrefix}${v.startsWith("/") ? v : `/${v}`}` : v);
         const found: FileInfo[] = [];
         const startDir = backend.resolvePath(key || "/");
         const startVirtual = backend.virtualOf ? backend.virtualOf(key || "/") : "/";
@@ -214,7 +219,7 @@ export class WorkspaceBackend implements AgentBackend {
             } else if (miniGlobMatch(pattern, vpath) || miniGlobMatch(pattern, vpath.slice(1)) || miniGlobMatch(pattern, entry.name)) {
               let size: number | undefined;
               try { size = (await fsPromises.stat(full)).size; } catch { /* ignore */ }
-              found.push({ path: vpath, is_dir: false, size });
+              found.push({ path: withMount(vpath), is_dir: false, size });
               if (found.length >= MAX_LIST_ENTRIES) break;
             }
           }
@@ -228,11 +233,36 @@ export class WorkspaceBackend implements AgentBackend {
   }
 
   async grep(pattern: string, pathKey = "/", globFilter?: string | null, maxCount = MAX_GREP_MATCHES): Promise<{ matches: GrepMatch[]; truncated?: boolean; error?: string }> {
-    return this.routed(pathKey, async (backend, key) => {
+    return this.routed(pathKey, async (backend, key, mountPrefix) => {
       try {
+        const withMount = (v: string) => (mountPrefix ? `${mountPrefix}${v.startsWith("/") ? v : `/${v}`}` : v);
         const abs = backend.resolvePath(key);
         const matches: GrepMatch[] = [];
         let truncated = false;
+        const scanFile = async (full: string, vpath: string, entryName: string): Promise<void> => {
+          if (truncated) return;
+          if (globFilter && !miniGlobMatch(globFilter, entryName)) return;
+          if (/\.(bin|exe|dll|so|dylib|zip|tar|gz|7z|rar|png|jpe?g|gif|webp|ico|pdf|woff2?|ttf)$/i.test(entryName)) return;
+          let stat;
+          try { stat = await fsPromises.stat(full); } catch { return; }
+          if (!stat.isFile() || stat.size > 2_000_000) return;
+          let text: string;
+          try { text = await fsPromises.readFile(full, "utf8"); } catch { return; }
+          const lines = text.split(/\r?\n/);
+          for (let i = 0; i < lines.length; i++) {
+            if (lines[i].includes(pattern)) {
+              matches.push({ path: withMount(vpath), line: i + 1, text: lines[i].slice(0, 300) });
+              if (matches.length >= maxCount) { truncated = true; break; }
+            }
+          }
+        };
+        const rootVirtual = backend.virtualOf!(key).replace(/\/$/, "");
+        let absStat;
+        try { absStat = await fsPromises.stat(abs); } catch { return { matches: [], truncated: false }; }
+        if (absStat.isFile()) {
+          await scanFile(abs, rootVirtual || `/${path.basename(abs)}`, path.basename(abs));
+          return { matches, truncated };
+        }
         // Async DFS walk: synchronous readdir/readFile here used to block the
         // Electron main process for the whole scan (frozen windows + IPC).
         const walk = async (dir: string, virtual: string, depth: number): Promise<void> => {
@@ -248,23 +278,10 @@ export class WorkspaceBackend implements AgentBackend {
               await walk(full, vpath, depth + 1);
               continue;
             }
-            if (globFilter && !miniGlobMatch(globFilter, entry.name)) continue;
-            if (/\.(bin|exe|dll|so|dylib|zip|tar|gz|7z|rar|png|jpe?g|gif|webp|ico|pdf|woff2?|ttf)$/i.test(entry.name)) continue;
-            let stat;
-            try { stat = await fsPromises.stat(full); } catch { continue; }
-            if (!stat.isFile() || stat.size > 2_000_000) continue;
-            let text: string;
-            try { text = await fsPromises.readFile(full, "utf8"); } catch { continue; }
-            const lines = text.split(/\r?\n/);
-            for (let i = 0; i < lines.length; i++) {
-              if (lines[i].includes(pattern)) {
-                matches.push({ path: vpath, line: i + 1, text: lines[i].slice(0, 300) });
-                if (matches.length >= maxCount) { truncated = true; break; }
-              }
-            }
+            await scanFile(full, vpath, entry.name);
           }
         };
-        await walk(abs, backend.virtualOf!(key).replace(/\/$/, ""), 0);
+        await walk(abs, rootVirtual, 0);
         return { matches, truncated };
       } catch (error: any) {
         return { matches: [], error: error instanceof Error ? error.message : String(error) };
@@ -315,6 +332,9 @@ export class WorkspaceBackend implements AgentBackend {
   }
 
   async edit(file: string, oldString: string, newString: string, replaceAll = false): Promise<{ error?: string; occurrences?: number }> {
+    if (!oldString) {
+      return { error: "oldString must not be empty. Use write_file to create or overwrite a file." };
+    }
     const hit = this.routeMutation(file);
     if (hit) return hit.backend.edit(hit.key, oldString, newString, replaceAll);
     return this.routed(file, async (backend, key) => {
@@ -389,14 +409,24 @@ function nearestLinesHint(fileText: string, needle: string): string {
 
 // Minimal glob matching for the patterns tools actually receive (**, *, ?).
 function miniGlobMatch(pattern: string, target: string): boolean {
-  if (pattern === "**" || pattern === "**/*") return true;
-  const regex = pattern
+  const normPat = String(pattern || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  const normTarget = String(target || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  if (normPat === "**" || normPat === "**/*") return true;
+  const regex = normPat
     .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*\*\//g, "\u0001")
+    .replace(/\/\*\*/g, "\u0002")
     .replace(/\*\*/g, "\u0000")
     .replace(/\*/g, "[^/]*")
-    .replace(/\u0000/g, ".*")
-    .replace(/\?/g, ".");
-  return new RegExp(`^${regex}$`).test(target) || new RegExp(`^.*${regex}$`).test(target);
+    .replace(/\?/g, "[^/]")
+    .replace(/\u0001/g, "(?:.*/)?")
+    .replace(/\u0002/g, "(?:/.*)?")
+    .replace(/\u0000/g, ".*");
+  if (!normPat.includes("/")) {
+    const base = normTarget.split("/").pop() || normTarget;
+    return new RegExp(`^${regex}$`).test(base);
+  }
+  return new RegExp(`^${regex}$`).test(normTarget);
 }
 
 export type BackendRunPolicy = {
@@ -418,7 +448,23 @@ export type BackendRunPolicy = {
  */
 export async function getAgentBackend(project: ProjectRecord, options: BackendRunPolicy = {}): Promise<{ backend: CompositeAgentBackend; workspace: string }> {
   const root = path.resolve(project.root);
-  const backend = new CompositeAgentBackend({ rootDir: root, id: `workspace-${project.id}` });
+  // Route file + shell operations over SSH when explicitly opted in.
+  // Wrapped inside CompositeAgentBackend so skill mounts AND all policy gates
+  // (readOnly, pinned command policy, approvals, edit approval) apply identically.
+  const execCfg = normalizeExecutionBackendConfig(
+    options.executionBackend !== undefined
+      ? options.executionBackend
+      : (await getAppSettings().catch(() => ({} as { executionBackend?: ExecutionBackendConfig }))).executionBackend,
+  );
+  const isRemoteSsh = Boolean(execCfg.kind === "ssh" && execCfg.sshRemoteFiles && execCfg.sshTarget);
+  const backend = isRemoteSsh
+    ? new CompositeAgentBackend({
+        rootDir: root,
+        id: `workspace-ssh-${project.id}`,
+        primary: createSshAgentBackend({ config: execCfg, projectRoot: root, readOnly: options.readOnly }),
+      })
+    : new CompositeAgentBackend({ rootDir: root, id: `workspace-${project.id}` });
+  const workspace = isRemoteSsh ? (execCfg.sshRoot || root) : root;
 
   if (options.readOnly) {
     const refuse = (action: string) => async () => {
@@ -428,19 +474,20 @@ export async function getAgentBackend(project: ProjectRecord, options: BackendRu
     backend.edit = refuse("edit_file") as any;
     backend.delete = refuse("delete") as any;
     backend.execute = refuse("execute") as any;
-    return { backend, workspace: root };
+    return { backend, workspace };
   }
 
   // Pin command policy at run start: the agent must not be able to write an
   // allow rule into the workspace and use it to self-approve a later command.
   const { policy: commandPolicy, trustedAllow: commandPolicyTrusted } = await readCommandPolicyWithTrust(root);
+  backend.pinnedCommandPolicy = { policy: commandPolicy, trustedAllow: commandPolicyTrusted };
   backend.execute = (command: string) => executeCommand(root, command, {
     runId: options.runId,
     requireApproval: true,
     fullAccess: options.fullAccess,
     policy: commandPolicy,
     policyTrusted: commandPolicyTrusted,
-    executionBackend: options.executionBackend,
+    executionBackend: isRemoteSsh ? execCfg : options.executionBackend,
     onOutput: options.onCommandOutput ? (chunk) => options.onCommandOutput!(command, chunk) : undefined,
   });
 
@@ -448,8 +495,10 @@ export async function getAgentBackend(project: ProjectRecord, options: BackendRu
     applyEditApprovalGate(backend, root, options.runId);
   }
 
-  applyPostEditDiagnostics(backend, root);
-  return { backend, workspace: root };
+  if (!isRemoteSsh) {
+    applyPostEditDiagnostics(backend, root);
+  }
+  return { backend, workspace };
 }
 
 /**
@@ -501,17 +550,81 @@ export function applyPostEditDiagnostics(backend: WorkspaceBackend, root: string
 
 /**
  * Composite backend: routes over mounted skill backends, delegates everything
- * else to the workspace root (deepagents CompositeBackend port).
+ * else to either an explicit `primary` backend (e.g. SSH remote workspace) or
+ * the local workspace root (deepagents CompositeBackend port).
  */
 export class CompositeAgentBackend extends WorkspaceBackend {
-  constructor(options: { rootDir: string; id?: string; /** Execute wiring carried over from the wrapped workspace backend. */ execute?: (command: string) => Promise<{ output: string; exitCode: number | null; truncated?: boolean }> }) {
+  private primary?: AgentBackend;
+  /** Command policy pinned at run start so background jobs enforce the exact same policy. */
+  pinnedCommandPolicy?: { policy: CommandPolicy; trustedAllow: boolean };
+
+  constructor(options: {
+    rootDir: string;
+    id?: string;
+    /** Optional non-local primary backend (e.g. SSH remote backend). */
+    primary?: AgentBackend;
+    /** Execute wiring carried over from the wrapped workspace backend. */
+    execute?: (command: string) => Promise<{ output: string; exitCode: number | null; truncated?: boolean }>;
+  }) {
     super({ rootDir: options.rootDir, id: options.id });
+    this.primary = options.primary;
     if (options.execute) this.execute = options.execute;
   }
 
   /** Mount a skill backend under a virtual route (e.g. "/global-skills"). */
   mount(route: string, backend: AgentBackend): void {
     this.mounts[route] = backend;
+  }
+
+  private findMount(pathKey: string): { backend: AgentBackend; key: string } | null {
+    const normalized = `/${String(pathKey ?? "").replace(/\\/g, "/").replace(/^\/+/, "")}`;
+    for (const [prefix, backend] of Object.entries(this.mounts)) {
+      const clean = `/${prefix.replace(/^\/+|\/+$/g, "")}`;
+      if (normalized === clean || normalized.startsWith(`${clean}/`)) {
+        return { backend, key: normalized.slice(clean.length) || "/" };
+      }
+    }
+    return null;
+  }
+
+  override async ls(pathKey = "/") {
+    if (!this.primary || this.findMount(pathKey)) return super.ls(pathKey);
+    return this.primary.ls(pathKey);
+  }
+
+  override async glob(pattern: string, pathKey = "/") {
+    if (!this.primary || this.findMount(pathKey)) return super.glob(pattern, pathKey);
+    return this.primary.glob(pattern, pathKey);
+  }
+
+  override async grep(pattern: string, pathKey = "/", globFilter?: string | null, maxCount = MAX_GREP_MATCHES) {
+    if (!this.primary || this.findMount(pathKey)) return super.grep(pattern, pathKey, globFilter, maxCount);
+    return this.primary.grep(pattern, pathKey, globFilter, maxCount);
+  }
+
+  override async read(file: string, offset = 0, limit = DEFAULT_READ_LIMIT) {
+    if (!this.primary || this.findMount(file)) return super.read(file, offset, limit);
+    return this.primary.read(file, offset, limit);
+  }
+
+  override async write(file: string, content: string) {
+    if (!this.primary || this.findMount(file)) return super.write(file, content);
+    return this.primary.write(file, content);
+  }
+
+  override async edit(file: string, oldString: string, newString: string, replaceAll = false) {
+    if (!this.primary || this.findMount(file)) return super.edit(file, oldString, newString, replaceAll);
+    return this.primary.edit(file, oldString, newString, replaceAll);
+  }
+
+  override async delete(file: string) {
+    if (!this.primary || this.findMount(file)) return super.delete(file);
+    return this.primary.delete(file);
+  }
+
+  override async execute(command: string) {
+    if (this.primary?.execute) return this.primary.execute(command);
+    return super.execute(command);
   }
 }
 

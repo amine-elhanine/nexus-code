@@ -219,7 +219,13 @@ export async function dispatchHook(projectRoot: string, hook: HookConfig, payloa
  *  exit, timeout, or spawn error), the aggregated outcome is a denial and a
  *  later successful hook can NEVER override it. Returns the FIRST denial
  *  (owner of the decision) so audit records point at the right hook. */
-export async function dispatchHooks(projectRoot: string, hooks: HookConfig[], event: HookEventName, payload: Record<string, unknown>): Promise<HookOutcome | null> {
+export async function dispatchHooks(
+  projectRoot: string,
+  hooks: HookConfig[],
+  event: HookEventName,
+  payload: Record<string, unknown>,
+  options?: { skipPluginEvents?: boolean }
+): Promise<HookOutcome | null> {
   const matching = hooks.filter((hook) => hook.event === event);
   let last: HookOutcome | null = null;
   let firstDenial: HookOutcome | null = null;
@@ -233,7 +239,7 @@ export async function dispatchHooks(projectRoot: string, hooks: HookConfig[], ev
     last = outcome;
     if (!outcome.ok && !firstDenial) firstDenial = outcome;
   }
-  if ((event === "run:start" || event === "run:end" || event === "tool:after") && listenerCount(event) > 0) {
+  if (!options?.skipPluginEvents && (event === "run:start" || event === "run:end" || event === "tool:after") && listenerCount(event) > 0) {
     await emitPluginEvent(event, { ...payload, projectRoot }).catch(() => undefined);
   }
   // Monotonic denial wins over later success.
@@ -294,11 +300,18 @@ export function createHooksMiddleware(options: { projectRoot: string; hooks: Hoo
       }
 
       const result = await next(request);
+      const ok = !(typeof result === "object" && result !== null && result.isError);
 
       if (after.length) {
-        await dispatchHooks(projectRoot, after, "tool:after", { tool: toolName, args, runId }).catch(() => undefined);
+        await dispatchHooks(
+          projectRoot,
+          after,
+          "tool:after",
+          { tool: toolName, args, runId, ok },
+          { skipPluginEvents: isPluginOwnedTool },
+        ).catch(() => undefined);
       } else if (!isPluginOwnedTool && listenerCount("tool:after") > 0) {
-        await emitPluginEvent("tool:after", { tool: toolName, args, runId, projectRoot, ok: true }).catch(() => undefined);
+        await emitPluginEvent("tool:after", { tool: toolName, args, runId, projectRoot, ok }).catch(() => undefined);
       }
       return result;
     },

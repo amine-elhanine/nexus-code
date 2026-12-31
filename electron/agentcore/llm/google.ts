@@ -25,7 +25,7 @@ const THINKING_BUDGET: Record<string, number> = {
 };
 
 /** Google wants UPPERCASE type names and rejects JSON-Schema-only keywords. */
-function sanitizeSchema(schema: unknown): Record<string, unknown> | undefined {
+export function sanitizeSchema(schema: unknown): Record<string, unknown> | undefined {
   if (!schema || typeof schema !== "object") return undefined;
   const src = schema as Record<string, unknown>;
   if (Object.keys(src).length === 0) return undefined;
@@ -45,16 +45,21 @@ function sanitizeSchema(schema: unknown): Record<string, unknown> | undefined {
     const rawTypes: unknown[] = type;
     const nonNullTypes = rawTypes.filter((t) => String(t).toLowerCase() !== "null");
     if (nonNullTypes.length < rawTypes.length) out.nullable = true;
-    type = nonNullTypes.length === 1 ? nonNullTypes[0] : nonNullTypes;
+    type = nonNullTypes[0] ?? "string";
   }
   if (typeof type === "string") out.type = type.toUpperCase();
-  else if (Array.isArray(type) && type.length) out.type = type.map((t) => String(t).toUpperCase());
   if (src.description) out.description = src.description;
   if (src.enum) out.enum = src.enum;
   if (src.format && (out.type === "STRING" || out.type === "NUMBER" || out.type === "INTEGER")) out.format = src.format;
   if (src.items) {
     const items = sanitizeSchema(src.items);
     if (items) out.items = items;
+  }
+  if (out.type === "ARRAY" && !out.items) {
+    const rawItems = src.items as Record<string, unknown> | undefined;
+    out.items = rawItems && typeof rawItems === "object" && rawItems.properties
+      ? { type: "OBJECT" }
+      : { type: "STRING" };
   }
   if (src.properties && typeof src.properties === "object") {
     const props: Record<string, unknown> = {};
@@ -161,9 +166,15 @@ export function createGoogleClient(options: GoogleOptions): ChatClient {
     let stopReason: "stop" | "tool" | "length" = "stop";
 
     const thoughtSignatures: string[] = [];
+    let sawAnyChunk = false;
     for await (const payload of sse.events()) {
       let data: any;
       try { data = JSON.parse(payload); } catch { continue; }
+      if (data?.error) {
+        const detail = data.error?.message || JSON.stringify(data.error);
+        throw new Error(detail);
+      }
+      sawAnyChunk = true;
       const candidate = data?.candidates?.[0];
       const parts: any[] = candidate?.content?.parts ?? [];
       for (const part of parts) {
@@ -194,6 +205,9 @@ export function createGoogleClient(options: GoogleOptions): ChatClient {
           ...(cached > 0 ? { cacheReadTokens: cached } : {}),
         };
       }
+    }
+    if (!sawAnyChunk) {
+      throw new Error("empty response");
     }
     if (pendingCalls.length) stopReason = "tool";
     const providerMeta = thoughtSignatures.some(Boolean) ? { thoughtSignatures } : undefined;
