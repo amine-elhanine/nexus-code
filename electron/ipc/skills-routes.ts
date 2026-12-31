@@ -18,7 +18,7 @@ import {
 } from "../skills-service.js";
 import type { MainIpcContext } from "./context.js";
 import { assertPayload, ConfigToggleSchema, SkillsImportSchema, SkillCreateSchema, SkillSetModesSchema, SkillChangeScopeSchema, SelfImproveLessonDeleteSchema, SelfImproveSkillPromoteSchema, SelfImproveSkillCandidateSchema, SkillsHubInstallSchema, SkillsHubInstallUrlSchema } from "./schemas.js";
-import { listHubSkills, installHubSkill, installHubSkillFromUrl } from "../skills-hub-service.js";
+import { listHubSkills, installHubSkill, installHubSkillFromUrl, searchRemoteHubSkills } from "../skills-hub-service.js";
 import {
   applySkillPatchCandidate, deleteLesson, dismissSkillPatchCandidate, loadLessons, loadMemoryStats, loadSkillCandidates, loadSkillStats,
   promoteDraftSkill,
@@ -111,6 +111,9 @@ export function registerSkillsRoutes(ctx: MainIpcContext): void {
   ipcMain.handle("skills:hub:list", async () => {
     const root = ctx.active().projectRoot || "";
     return listHubSkills(root || null);
+  });
+  ipcMain.handle("skills:hub:search", async (_event, query: string) => {
+    return searchRemoteHubSkills(typeof query === "string" ? query.slice(0, 200) : "");
   });
   ipcMain.handle("skills:hub:install", async (_event, input: { hubSkillId: string; scope?: "global" | "project" }) => {
     assertPayload(SkillsHubInstallSchema, input, "skills:hub:install");

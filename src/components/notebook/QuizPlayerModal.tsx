@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Check, HelpCircle, RotateCcw, X } from "lucide-react";
 import { Modal } from "../common/Modal.js";
 import type { NotebookQuiz } from "../../types.js";
@@ -8,6 +8,11 @@ import { CitationSources } from "./CitationSources.js";
 export function QuizPlayerModal({ quiz, onClose }: { quiz: NotebookQuiz; onClose: () => void }) {
   const [answers, setAnswers] = useState<Record<string, number | boolean>>({});
   const [finished, setFinished] = useState(false);
+
+  useEffect(() => {
+    setAnswers({});
+    setFinished(false);
+  }, [quiz.id]);
 
   const total = quiz.questions.length;
   const answered = quiz.questions.filter((q) => answers[q.id] !== undefined).length;

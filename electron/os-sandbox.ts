@@ -25,7 +25,7 @@
 
 import path from "node:path";
 import os from "node:os";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 
 export type CommandSandboxMode = "off" | "auto" | "strict";
 
@@ -36,7 +36,10 @@ export type SandboxPlan =
   | { kind: "windows-env"; env: Record<string, string> };
 
 function escapeSeatbeltLiteral(value: string): string {
-  return String(value || "").replace(/\\/g, "/").replace(/"/g, '\\"').replace(/[()]/g, "");
+  return String(value || "")
+    .replace(/[\r\n\0]/g, "")
+    .replace(/\\/g, "/")
+    .replace(/"/g, '\\"');
 }
 
 export function sandboxProfile(projectRoot: string, tempDir: string, mode: CommandSandboxMode = "auto"): string {
@@ -92,6 +95,9 @@ export function planCommandSandbox(options: {
   }
   const projectRoot = path.resolve(options.projectRoot);
   const tempDir = path.join(projectRoot, ".nexus", "tmp");
+  if (existsSync(projectRoot)) {
+    try { mkdirSync(tempDir, { recursive: true }); } catch { /* best effort */ }
+  }
   if (platform === "darwin") {
     const profile = sandboxProfile(projectRoot, tempDir, options.mode);
     return { kind: "macos-exec", argvPrefix: ["sandbox-exec", "-p", profile] };

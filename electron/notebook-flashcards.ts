@@ -166,6 +166,7 @@ export async function generateNotebookFlashcards(
   };
   const sets = await readSets(notebookId);
   assertNotebookGenerationActive(input);
+  ensureNotebookAlive(notebookId);
   await writeSets(notebookId, [set, ...sets]);
   return set;
 }

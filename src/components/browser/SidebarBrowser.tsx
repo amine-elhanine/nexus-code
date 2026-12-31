@@ -168,9 +168,17 @@ export const SidebarBrowser: React.FC<{
 
   const headlessRef = useRef(true);
   const sessionIdRef = useRef(sessionId);
+  const browserScopeRef = useRef(browserScope);
+  const hideTabBarRef = useRef(hideTabBar);
+  const isAgentOnlyRef = useRef(isAgentOnly);
+  const onTitleChangeRef = useRef(onTitleChange);
   const onAgentNavigateRef = useRef<(() => void) | undefined>(undefined);
   headlessRef.current = headless;
   sessionIdRef.current = sessionId;
+  browserScopeRef.current = browserScope;
+  hideTabBarRef.current = hideTabBar;
+  isAgentOnlyRef.current = isAgentOnly;
+  onTitleChangeRef.current = onTitleChange;
   onAgentNavigateRef.current = onAgentNavigate;
 
   // Persist this browser's tabs so a trip to the other mode (which unmounts
@@ -182,18 +190,18 @@ export const SidebarBrowser: React.FC<{
   }, [hideTabBar, browserScope, tabs, activeTabId]);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
+  const lastReportedTitleRef = useRef<string>("");
+
+  useEffect(() => {
+    if (!activeTab) return;
+    const key = `${activeTab.id}\0${activeTab.title}\0${activeTab.url}`;
+    if (lastReportedTitleRef.current === key) return;
+    lastReportedTitleRef.current = key;
+    onTitleChangeRef.current?.(activeTab.title, activeTab.url);
+  }, [activeTab?.id, activeTab?.title, activeTab?.url]);
 
   function patchTab(tId: string, patch: Partial<SideTab>) {
-    setTabs((prev) => {
-      const updated = prev.map((t) => (t.id === tId ? { ...t, ...patch } : t));
-      if (onTitleChange) {
-        const found = updated.find((t) => t.id === tId);
-        if (found && (patch.title || patch.url)) {
-          onTitleChange(found.title, found.url);
-        }
-      }
-      return updated;
-    });
+    setTabs((prev) => prev.map((t) => (t.id === tId ? { ...t, ...patch } : t)));
   }
 
   function bumpEpoch(tId: string) {
@@ -291,7 +299,7 @@ export const SidebarBrowser: React.FC<{
     const api = window.nexus as unknown as {
       listDaemons?: () => Promise<Array<{ id: string; name: string; status: string; port?: number; command: string }>>;
       getBrowserHeadless?: () => Promise<boolean>;
-      onBrowserAgentActivity?: (listener: (payload: { url: string; timestamp: string; autoFollow?: boolean; forceFollow?: boolean; sessionId?: string }) => void) => () => void;
+      onBrowserAgentActivity?: (listener: (payload: { url: string; timestamp: string; autoFollow?: boolean; forceFollow?: boolean; sessionId?: string; scope?: "home" | "code" }) => void) => () => void;
     };
     const loadServers = () => {
       if (typeof api.listDaemons !== "function") return;
@@ -318,25 +326,27 @@ export const SidebarBrowser: React.FC<{
     if (typeof api.onBrowserAgentActivity === "function") {
       unsubscribe = api.onBrowserAgentActivity((payload) => {
         if (!payload?.url) return;
+        const currentScope = browserScopeRef.current;
+        if (payload.scope && payload.scope !== currentScope) return;
         // Foreign sessions never touch this browser: each chat owns its
         // agent page, so a background run from another chat/area is ignored
         // here (its own sidebar mirrors it when mounted).
         if (payload.sessionId && sessionIdRef.current && payload.sessionId !== sessionIdRef.current) return;
         lastAgentUrlBySession[sessionIdRef.current || "none"] = payload.url;
         // Dedicated user tabs are never touched by agent browsing
-        if (hideTabBar && !isAgentOnly) return;
+        if (hideTabBarRef.current && !isAgentOnlyRef.current) return;
         // Only page loads mirror into the agent tab — clicks/fills/etc. show
         // in the chat transcript; remounting on those would just flash.
-        if (!payload.autoFollow) return;
-        if (mirroredByScope[browserScope] !== payload.url) {
-          mirroredByScope[browserScope] = payload.url;
+        if (payload.autoFollow === false) return;
+        if (mirroredByScope[currentScope] !== payload.url) {
+          mirroredByScope[currentScope] = payload.url;
           bumpEpoch(AGENT_TAB_ID);
           setTabs((prev) =>
             prev.map((t) =>
               t.isAgent ? { ...t, url: payload.url, inputUrl: payload.url, title: titleFor(payload.url, true), loading: true } : t
             )
           );
-          onTitleChange?.(shortHost(payload.url), payload.url);
+          onTitleChangeRef.current?.(shortHost(payload.url), payload.url);
         }
         if (payload.forceFollow || !headlessRef.current) {
           // Watching mode follows all agent browsing. Explicit preview requests
@@ -358,12 +368,20 @@ export const SidebarBrowser: React.FC<{
   // blank tab for chats the agent never browsed in) — never another chat's.
   useEffect(() => {
     const remembered = lastAgentUrlBySession[sessionKey];
-    if (!remembered) return;
-    mirroredByScope[browserScope] = remembered;
+    const nextUrl = remembered || "about:blank";
+    mirroredByScope[browserScope] = remembered || null;
     bumpEpoch(AGENT_TAB_ID);
     setTabs((prev) =>
       prev.map((t) =>
-        t.isAgent ? { ...t, url: remembered, inputUrl: remembered, title: titleFor(remembered, true), loading: true } : t
+        t.isAgent
+          ? {
+              ...t,
+              url: nextUrl,
+              inputUrl: nextUrl === "about:blank" ? "" : nextUrl,
+              title: titleFor(nextUrl, true),
+              loading: Boolean(remembered),
+            }
+          : t
       )
     );
     setAgentBanner(null);

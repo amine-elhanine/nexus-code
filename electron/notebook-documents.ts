@@ -1149,8 +1149,13 @@ export function markdownToSlidesPlan(md: string, fallbackTitle: string): SlidesP
     if (image) {
       if (!current) current = { title: "Slide", bullets: [] };
       if (!current.image) {
-        current.image = image[2].trim().slice(0, 500_000);
-        current.imageAlt = image[1].trim().slice(0, 160) || undefined;
+        const rawImg = image[2].trim();
+        // Never truncate base64 data URIs (corrupts image bytes); skip only if > 8MB cap.
+        const maxImgLen = rawImg.startsWith("data:") ? 11_000_000 : 2_048;
+        if (rawImg.length <= maxImgLen) {
+          current.image = rawImg;
+          current.imageAlt = image[1].trim().slice(0, 160) || undefined;
+        }
       }
       continue;
     }
@@ -1576,6 +1581,17 @@ export async function renderMarkdownToDocx(md: string, fallbackTitle = "Document
       continue;
     }
 
+    const webpImgMatch = trimmed.match(/^!\[([^\]]*)\]\(data:image\/webp;base64,[^)]+\)$/i);
+    if (webpImgMatch) {
+      const label = webpImgMatch[1].trim() || "Image";
+      children.push(new Paragraph({
+        alignment: AlignmentType.CENTER,
+        children: [new TextRun({ text: `[Figure: ${label}]`, italics: true, color: theme.muted })],
+        spacing: { after: 120 },
+      }));
+      continue;
+    }
+
     const dataImgMatch = trimmed.match(/^!\[([^\]]*)\]\((data:image\/(png|jpeg|jpg|gif);base64,([^)]+))\)$/i);
     if (dataImgMatch) {
       const alt = dataImgMatch[1].trim();
@@ -1988,16 +2004,15 @@ function withPdfTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
   });
 }
 
-export async function renderMarkdownToPdf(md: string, fallbackTitle = "Document"): Promise<Buffer> {
+async function renderHtmlToPdf(html: string): Promise<Buffer> {
   const electronRequire = createRequire(import.meta.url);
-  type Win = { loadFile: (filePath: string) => Promise<void>; loadURL: (url: string) => Promise<void>; webContents: { printToPDF: (opts: unknown) => Promise<Uint8Array> }; destroy: () => void };
+  type Win = { loadFile: (filePath: string) => Promise<void>; webContents: { printToPDF: (opts: unknown) => Promise<Uint8Array> }; destroy: () => void };
   let BrowserWindow: (new (opts: unknown) => Win) | null = null;
   try {
     const mod = electronRequire("electron") as unknown as { BrowserWindow?: new (opts: unknown) => Win };
     if (mod && typeof mod === "object") BrowserWindow = mod.BrowserWindow || null;
   } catch { /* plain node */ }
   if (!BrowserWindow) throw new Error("PDF export needs the desktop app — pick DOCX instead.");
-  const html = markdownToDocumentHtml(md, fallbackTitle);
   const os = await import("node:os");
   const tmpHtml = path.join(os.tmpdir(), `nexus-pdf-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.html`);
   await fs.writeFile(tmpHtml, html, "utf8");
@@ -2012,24 +2027,12 @@ export async function renderMarkdownToPdf(md: string, fallbackTitle = "Document"
   }
 }
 
+export async function renderMarkdownToPdf(md: string, fallbackTitle = "Document"): Promise<Buffer> {
+  return renderHtmlToPdf(markdownToDocumentHtml(md, fallbackTitle));
+}
+
 export async function renderPdf(plan: ReportPlan, citations: NotebookSourceCitation[]): Promise<Buffer> {
-  const electronRequire = createRequire(import.meta.url);
-  type Win = { loadURL: (url: string) => Promise<void>; webContents: { printToPDF: (opts: unknown) => Promise<Uint8Array> }; destroy: () => void };
-  let BrowserWindow: (new (opts: unknown) => Win) | null = null;
-  try {
-    const mod = electronRequire("electron") as unknown as { BrowserWindow?: new (opts: unknown) => Win };
-    if (mod && typeof mod === "object") BrowserWindow = mod.BrowserWindow || null;
-  } catch { /* plain node */ }
-  if (!BrowserWindow) throw new Error("PDF export needs the desktop app — pick DOCX instead.");
-  const html = reportHtmlFromPlan(plan, citations);
-  const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
-  try {
-    await withPdfTimeout(win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`), "PDF URL load");
-    const data = await withPdfTimeout(win.webContents.printToPDF({ printBackground: true }), "PDF printToPDF");
-    return Buffer.from(data);
-  } finally {
-    try { win.destroy(); } catch { /* ignore */ }
-  }
+  return renderHtmlToPdf(reportHtmlFromPlan(plan, citations));
 }
 
 const GREEK: Record<string, string> = {
@@ -2119,10 +2122,10 @@ export async function renderPptx(
   pres.layout = "NEXUS_WIDE";
   pres.title = plan.title;
 
-  const totalContentSlides = plan.slides.length;
+  const totalNumberedSlides = plan.slides.length + (citations.length ? 1 : 0);
   const footer = (slide: Slide, n: number) => {
     slide.addText(`${plan.title.slice(0, 70)} • ${today}`, { x: 0.6, y: 7.08, w: 9.0, h: 0.3, fontSize: 9, color: MUTED, fontFace: FONT_BODY });
-    slide.addText(`${n} / ${totalContentSlides}`, { x: 11.7, y: 7.08, w: 1.0, h: 0.3, fontSize: 9, color: MUTED, align: "right", fontFace: FONT_BODY });
+    slide.addText(`${n} / ${totalNumberedSlides}`, { x: 11.7, y: 7.08, w: 1.0, h: 0.3, fontSize: 9, color: MUTED, align: "right", fontFace: FONT_BODY });
   };
 
   // ---- image embedding: fetch http(s) slide images once, embed as data ----
@@ -2587,6 +2590,7 @@ export type RegisterDocumentInput = {
 
 /** Metadata-only registration for files already on disk (skill-agent path). */
 export async function registerNotebookDocument(notebookId: string, input: RegisterDocumentInput): Promise<NotebookDocument> {
+  ensureNotebookAlive(notebookId);
   const now = new Date().toISOString();
   const doc: NotebookDocument = {
     id: uid("nbdoc"),
@@ -2625,6 +2629,7 @@ export async function persistDocument(
   const now = new Date().toISOString();
   const id = uid("nbdoc");
   const filename = `${safeStem(title, input.kind === "slides" ? "presentation" : "report")}_${id.slice(-6)}.${ext}`;
+  ensureNotebookAlive(notebookId);
   await fs.mkdir(docsDir(notebookId), { recursive: true });
   await fs.writeFile(path.join(docsDir(notebookId), filename), buffer);
   return registerNotebookDocument(notebookId, {

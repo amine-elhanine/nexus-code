@@ -178,10 +178,17 @@ async function resolveProject(job: ScheduledJobRecord, deps: ScheduledRunnerDeps
   );
 }
 
-function resolveProvider(job: ScheduledJobRecord, providers: ProviderConfig[]): { provider: ProviderConfig; model: string } {
+function resolveProvider(
+  job: ScheduledJobRecord,
+  providers: ProviderConfig[],
+  appSettings?: { defaultProviderId?: string; defaultModel?: string; defaultEffort?: string },
+): { provider: ProviderConfig; model: string; effort?: string } {
   return selectRunProvider(providers, {
     providerId: job.providerId,
     model: job.model,
+    defaultProviderId: appSettings?.defaultProviderId,
+    defaultModel: appSettings?.defaultModel,
+    defaultEffort: appSettings?.defaultEffort,
     label: `Scheduled task "${job.name}"`,
   });
 }
@@ -196,6 +203,11 @@ function sessionTitle(job: ScheduledJobRecord, startedAt: Date): string {
   return `⏰ ${job.name} · ${when}`;
 }
 
+function jobPromptWithSkills(job: ScheduledJobRecord): string {
+  if (!job.skills?.length) return job.prompt;
+  return `[Preferred skills for this task: ${job.skills.join(", ")}]\n\n${job.prompt}`;
+}
+
 export function createScheduledJobExecutor(overrides: Partial<ScheduledRunnerDeps> = {}): ScheduledJobExecutor {
   const deps: ScheduledRunnerDeps = { ...DEFAULT_DEPS, ...overrides };
 
@@ -205,6 +217,7 @@ export function createScheduledJobExecutor(overrides: Partial<ScheduledRunnerDep
     context: ScheduledJobExecutionContext,
     provider: ProviderConfig,
     model: string,
+    effort?: string,
   ): Promise<ScheduledJobExecutionResult> {
     const homeRoot = await deps.ensureHomeDir();
     const startedAt = new Date();
@@ -237,14 +250,15 @@ export function createScheduledJobExecutor(overrides: Partial<ScheduledRunnerDep
         sessions: [],
       };
       const { backend } = await deps.getAgentBackend(homeRecord, { runId: sessionId, readOnly: false, editPolicy: "auto" });
-      const settings: AgentSettings = { provider, model };
+      const settings: AgentSettings = { provider, model, ...(effort ? { effort } : {}) };
+      const effectivePrompt = jobPromptWithSkills(job);
       result = await deps.runProjectAgent({
         projectRoot: homeRoot,
         telemetryRoot: homeRoot,
         taskKind: "general",
         skillsMode: "home",
         sessionId,
-        request: job.prompt,
+        request: effectivePrompt,
         searchSessionHistory: createStoreSessionSearch(homeRoot),
         settings,
         memory: { projectMemory: homeMemoryAtStart, sessionMemory: session.memory || "" },
@@ -318,10 +332,15 @@ export function createScheduledJobExecutor(overrides: Partial<ScheduledRunnerDep
     job: ScheduledJobRecord,
     context: ScheduledJobExecutionContext,
   ): Promise<ScheduledJobExecutionResult> {
-    const { provider, model } = resolveProvider(job, await deps.listProviders());
+    const appSettings = await deps.getAppSettings().catch(() => ({}) as Record<string, unknown>);
+    const { provider, model, effort } = resolveProvider(
+      job,
+      await deps.listProviders(),
+      appSettings as { defaultProviderId?: string; defaultModel?: string; defaultEffort?: string },
+    );
     const target = resolveTarget(job);
     if (target === "home") {
-      return await executeHomeJob(job, context, provider, model);
+      return await executeHomeJob(job, context, provider, model, effort);
     }
 
     const project = await resolveProject(job, deps);
@@ -330,7 +349,6 @@ export function createScheduledJobExecutor(overrides: Partial<ScheduledRunnerDep
     const sessionId = session.id;
     context.onSessionCreated?.(sessionId);
 
-    const appSettings = await deps.getAppSettings().catch(() => ({}) as Record<string, unknown>);
     const configuredEditPolicy = (appSettings as { editPolicy?: "auto" | "ask" }).editPolicy === "ask" ? "ask" : "auto";
     const editPolicy: "auto" | "ask" =
       job.mode === "full" ? "auto" : job.mode === "ask" || configuredEditPolicy === "ask" ? "ask" : "auto";
@@ -369,12 +387,13 @@ export function createScheduledJobExecutor(overrides: Partial<ScheduledRunnerDep
           editPolicy,
         },
       );
-      const settings: AgentSettings = { provider, model };
+      const settings: AgentSettings = { provider, model, ...(effort ? { effort } : {}) };
+      const effectivePrompt = jobPromptWithSkills(job);
       result = await deps.runProjectAgent({
         projectRoot: project.root,
         telemetryRoot: project.root,
         sessionId,
-        request: job.prompt,
+        request: effectivePrompt,
         searchSessionHistory: createStoreSessionSearch(project.root),
         settings,
         memory: {

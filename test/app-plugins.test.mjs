@@ -476,7 +476,8 @@ await test("connected apps prompt mentions the app plugin MCP servers", async ()
     env: { ProgramFiles: "C:\\PF", LOCALAPPDATA: "C:\\AD" },
     exists: (candidate) => /POWERPNT\.EXE$/i.test(candidate) || /Obsidian\.exe$/i.test(candidate),
   });
-  assert.ok(statuses.every((app) => !app.connected));
+  assert.ok(statuses.filter((app) => app.id !== "design").every((app) => !app.connected));
+  assert.equal(statuses.find((app) => app.id === "design")?.connected, true, "built-in Design Studio is connected by default");
   const ppt = fake.find((app) => app.id === "powerpoint");
   assert.ok(ppt.mcpServer, "mcpServer metadata present");
   assert.equal(ppt.mcpServer.id, "presentations");

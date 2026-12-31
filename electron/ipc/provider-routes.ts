@@ -5,12 +5,12 @@
 import { ipcMain } from "electron";
 import { autoDiscoverModelContextWindow, autoDiscoverModelEfforts, discoverModelEfforts, fetchRemoteModels, getProviderSeed, resolveModelContextWindow, resolveModelEfforts, resolveModelMaxOutput, PROVIDERS } from "../providers.js";
 import {
-  createProviderConnection, isMaskedSecret, listMcpServersMasked, listProviders, maskMcpServers, removeMcpServer,
-  removeProvider, removeProviderModel, setProviderEnabled, updateProviderConnection, updateProviderKey,
+  createProviderConnection, isMaskedSecret, listMcpServers, listMcpServersMasked, listProviders, maskMcpServers, removeMcpServer,
+  removeProvider, removeProviderModel, SECRET_MASK, setProviderEnabled, updateProviderConnection, updateProviderKey,
   upsertMcpServer, addProviderModels, updateProviderModel,
   type ChatEndpointKind, type McpServerConfig, type ProviderConfig,
 } from "../store.js";
-import { testMcpServer } from "../mcp-service.js";
+import { invalidateMcpCache, testMcpServer } from "../mcp-service.js";
 import { classifyCommand } from "../permissions.js";
 import { requestCommandApproval } from "../approval-service.js";
 import {
@@ -262,10 +262,64 @@ export function registerProviderRoutes(_ctx: MainIpcContext): void {
     assertPayload(McpRemoveSchema, [serverId], "mcp:remove");
     return maskMcpServers(await removeMcpServer(serverId));
   });
-  ipcMain.handle("mcp:test", async (_event, input: Omit<McpServerConfig, "id" | "enabled">) => {
+  ipcMain.handle("mcp:test", async (_event, input: Omit<McpServerConfig, "id" | "enabled"> & { id?: string }) => {
     assertPayload(McpTestSchema, input, "mcp:test");
-    if (input.transport === "stdio" && input.command) {
-      const cmd = [input.command, ...(input.args || [])].join(" ").trim();
+    const hasMasked = (map?: Record<string, string>) =>
+      Object.values(map ?? {}).some((v) => typeof v === "string" && (v === SECRET_MASK || v.includes(SECRET_MASK)));
+    let resolvedInput: Omit<McpServerConfig, "id" | "enabled"> = input;
+    if (hasMasked(input.headers) || hasMasked(input.env)) {
+      const existing = input.id ? (await listMcpServers()).find((s) => s.id === input.id) : undefined;
+      if (!existing) {
+        throw new Error("Re-enter masked MCP secrets before testing an unsaved server.");
+      }
+      if (input.transport !== "stdio") {
+        let sameOrigin = false;
+        try {
+          sameOrigin = existing.transport !== "stdio"
+            && Boolean(input.url?.trim())
+            && Boolean(existing.url?.trim())
+            && new URL(input.url!).origin === new URL(existing.url!).origin;
+        } catch {
+          sameOrigin = false;
+        }
+        if (!sameOrigin) {
+          throw new Error("Masked MCP header secrets cannot be reused after changing the server URL origin. Re-enter the headers.");
+        }
+      } else {
+        const normArgs = (args?: string[]) => (args ?? []).map((a) => a.trim()).filter(Boolean);
+        const inputArgs = normArgs(input.args);
+        const existingArgs = normArgs(existing.args);
+        const sameCommand = existing.transport === "stdio"
+          && (input.command?.trim() || "") === (existing.command?.trim() || "")
+          && inputArgs.length === existingArgs.length
+          && inputArgs.every((a, i) => a === existingArgs[i]);
+        if (!sameCommand) {
+          throw new Error("Masked MCP environment secrets cannot be reused after changing the command or arguments. Re-enter the environment variables.");
+        }
+      }
+      const resolveMap = (incoming?: Record<string, string>, stored?: Record<string, string>) => {
+        if (!incoming) return incoming;
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(incoming)) {
+          if (typeof v === "string" && (v === SECRET_MASK || v.includes(SECRET_MASK))) {
+            if (stored?.[k] === undefined) {
+              throw new Error(`Masked MCP secret "${k}" has no saved value. Re-enter it before testing.`);
+            }
+            out[k] = stored[k];
+          } else {
+            out[k] = v;
+          }
+        }
+        return out;
+      };
+      resolvedInput = {
+        ...input,
+        headers: input.transport !== "stdio" ? resolveMap(input.headers, existing.headers) : input.headers,
+        env: input.transport === "stdio" ? resolveMap(input.env, existing.env) : input.env,
+      };
+    }
+    if (resolvedInput.transport === "stdio" && resolvedInput.command) {
+      const cmd = [resolvedInput.command, ...(resolvedInput.args || [])].join(" ").trim();
       if (classifyCommand(cmd) === "deny") {
         throw new Error("Blocked by safety policy: MCP stdio command is not permitted.");
       }
@@ -279,6 +333,8 @@ export function registerProviderRoutes(_ctx: MainIpcContext): void {
         throw new Error("MCP server test cancelled: command execution not approved.");
       }
     }
-    return testMcpServer(input);
+    const result = await testMcpServer(resolvedInput, { interactiveOAuth: true });
+    if (result.ok) await invalidateMcpCache();
+    return result;
   });
 }

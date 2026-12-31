@@ -80,7 +80,19 @@ function toWireMessages(messages: ChatMessage[]): { system: string; wire: Array<
       for (const call of message.toolCalls ?? []) {
         content.push({ type: "tool_use", id: call.id, name: call.name, input: call.args ?? {} });
       }
-      if (content.length) wire.push({ role: "assistant", content });
+      if (content.length) {
+        const prev = wire[wire.length - 1];
+        if (prev && prev.role === "assistant" && Array.isArray(prev.content)) {
+          // Coalesce adjacent assistant turns while preserving Anthropic's
+          // requirement that thinking/redacted_thinking blocks lead the turn.
+          const merged = [...(prev.content as Array<Record<string, unknown>>), ...content];
+          const thinking = merged.filter((b) => b?.type === "thinking" || b?.type === "redacted_thinking");
+          const nonThinking = merged.filter((b) => b?.type !== "thinking" && b?.type !== "redacted_thinking");
+          prev.content = [...thinking, ...nonThinking];
+        } else {
+          wire.push({ role: "assistant", content });
+        }
+      }
     } else {
       // tool result → user message with tool_result block. Coalesce consecutive
       // tool results into one user turn because Anthropic rejects adjacent user messages.
@@ -174,10 +186,16 @@ export function createAnthropicClient(options: AnthropicOptions): ChatClient {
     const thinkingBlocks = new Map<number, { type: string; thinking?: string; signature?: string; data?: string }>();
     let usage: Usage | undefined = { inputTokens: 0, outputTokens: 0 };
     let stopReason: "stop" | "tool" | "length" = "stop";
+    let sawAnyChunk = false;
 
     for await (const payload of sse.events()) {
       let data: any;
       try { data = JSON.parse(payload); } catch { continue; }
+      if (data?.type === "error") {
+        const detail = data.error?.message || "stream error";
+        throw new Error(detail);
+      }
+      sawAnyChunk = true;
       switch (data?.type) {
         case "message_start": {
           const u = data.message?.usage ?? {};
@@ -234,6 +252,10 @@ export function createAnthropicClient(options: AnthropicOptions): ChatClient {
           throw new Error(detail);
         }
       }
+    }
+
+    if (!sawAnyChunk) {
+      throw new Error("empty response");
     }
 
     const toolCalls: ToolCall[] = [...calls.values()].filter((c) => c.name).map((c) => {

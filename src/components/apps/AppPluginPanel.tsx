@@ -35,11 +35,6 @@ type ObsidianVaultNote = {
   title: string;
 };
 
-function extensionOf(fileName: string): string {
-  const idx = fileName.lastIndexOf(".");
-  return idx >= 0 ? fileName.slice(idx).toLowerCase() : "";
-}
-
 /**
  * Right-sidebar workspace for a document app plugin (Presentations, Documents,
  * Spreadsheets, Notes). The user opens/imports a resource here; it renders
@@ -152,13 +147,14 @@ export function AppPluginPanel({
 
   const workspaceOptions = useMemo(() => {
     if (!meta) return [];
-    const extSet = new Set(meta.extensions);
+    const exts = meta.extensions.map((ext) => ext.toLowerCase());
     const seen = new Set<string>();
     const out: Array<{ path: string; name: string }> = [];
     for (const file of workspaceFiles || []) {
       if (!file?.path || seen.has(file.path)) continue;
       const label = file.path.split("/").pop() || file.path;
-      if (!extSet.has(extensionOf(label))) continue;
+      const lower = label.toLowerCase();
+      if (!exts.some((ext) => lower.endsWith(ext))) continue;
       seen.add(file.path);
       out.push({ path: file.path, name: label });
       if (out.length >= 100) break;
@@ -246,6 +242,20 @@ export function AppPluginPanel({
     }
   };
 
+  const handleCreateDesign = async () => {
+    setBusy("create");
+    setError(null);
+    setNotice(null);
+    try {
+      const created = await api.createDesignResource(sessionId, undefined, mode);
+      await loadResources(created.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create a new design file.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <div className="app-panel">
       <div className="app-panel-head">
@@ -276,16 +286,18 @@ export function AppPluginPanel({
           >
             <RefreshCw size={13} />
           </button>
-          <button
-            type="button"
-            className="app-panel-icon-btn"
-            onClick={() => void handleOpenExternal()}
-            disabled={!activeResource}
-            title={`Open in ${appId === "powerpoint" ? "PowerPoint" : appId === "word" ? "Word" : appId === "excel" ? "Excel" : appId === "pdf" ? "PDF viewer" : "Obsidian"}`}
-            aria-label="Open in desktop app"
-          >
-            <ExternalLink size={13} />
-          </button>
+          {appId !== "design" && (
+            <button
+              type="button"
+              className="app-panel-icon-btn"
+              onClick={() => void handleOpenExternal()}
+              disabled={!activeResource}
+              title={`Open in ${appId === "powerpoint" ? "PowerPoint" : appId === "word" ? "Word" : appId === "excel" ? "Excel" : appId === "pdf" ? "PDF viewer" : "Obsidian"}`}
+              aria-label="Open in desktop app"
+            >
+              <ExternalLink size={13} />
+            </button>
+          )}
           {onCloseTab && (
             <button
               type="button"
@@ -317,6 +329,19 @@ export function AppPluginPanel({
             </option>
           ))}
         </select>
+
+        {appId === "design" && (
+          <button
+            type="button"
+            className="mkt-btn app-panel-pick-btn"
+            onClick={() => void handleCreateDesign()}
+            disabled={busy === "create"}
+            title="Create a new Design Studio file"
+          >
+            {busy === "create" ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
+            <span>New design</span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -426,6 +451,12 @@ export function AppPluginPanel({
               explain, summarize, update, or delete parts of it.
             </p>
             <div className="app-panel-empty-actions">
+              {appId === "design" && (
+                <button type="button" className="mkt-action-btn accent" onClick={() => void handleCreateDesign()} disabled={busy === "create"}>
+                  {busy === "create" ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
+                  <span>+ New design</span>
+                </button>
+              )}
               <button type="button" className="mkt-manage-btn" onClick={() => void handlePick()} disabled={busy === "pick"}>
                 {busy === "pick" ? <Loader2 size={13} className="spin" /> : <FolderOpen size={13} />}
                 <span>Open file…</span>

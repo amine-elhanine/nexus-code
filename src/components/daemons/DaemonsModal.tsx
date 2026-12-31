@@ -40,6 +40,13 @@ export const DaemonsModal: React.FC<DaemonsModalProps> = ({ onClose, projectRoot
   // refresh. The ref always holds the current selection instead.
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // Auto-scroll sticks to the bottom only while the user is already near the
   // bottom — reading older output no longer gets yanked away by new lines.
   const stickToBottomRef = useRef(true);
@@ -47,6 +54,7 @@ export const DaemonsModal: React.FC<DaemonsModalProps> = ({ onClose, projectRoot
   const loadDaemons = async () => {
     try {
       const list = await window.nexus.listDaemons();
+      if (!mountedRef.current) return;
       setDaemons(list);
       const current = selectedIdRef.current;
       if (list.length && (!current || !list.some((d) => d.id === current))) {
@@ -55,16 +63,18 @@ export const DaemonsModal: React.FC<DaemonsModalProps> = ({ onClose, projectRoot
         setSelectedId("");
       }
     } catch {
-      setDaemons([]);
+      if (mountedRef.current) setDaemons([]);
     }
   };
 
-  const loadLogs = async (id: string) => {
+  const loadLogs = async (id: string, isCancelled?: () => boolean) => {
     if (!id) return;
     try {
       const logLines = await window.nexus.getDaemonLogs(id);
+      if (!mountedRef.current || isCancelled?.()) return;
       setLogs(logLines);
     } catch {
+      if (!mountedRef.current || isCancelled?.()) return;
       setLogs([]);
     }
   };
@@ -79,14 +89,18 @@ export const DaemonsModal: React.FC<DaemonsModalProps> = ({ onClose, projectRoot
 
   useEffect(() => {
     if (selectedId) {
+      let cancelled = false;
       stickToBottomRef.current = true;
-      void loadLogs(selectedId);
+      void loadLogs(selectedId, () => cancelled);
       const unsub = window.nexus.onDaemonLog?.(({ id, data }) => {
-        if (id === selectedId) {
+        if (!cancelled && mountedRef.current && id === selectedId) {
           setLogs((prev) => [...prev, ...data.split("\n").filter(Boolean)].slice(-1000));
         }
       });
-      return () => unsub?.();
+      return () => {
+        cancelled = true;
+        unsub?.();
+      };
     }
   }, [selectedId]);
 
@@ -99,37 +113,47 @@ export const DaemonsModal: React.FC<DaemonsModalProps> = ({ onClose, projectRoot
   const handleStartNew = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim() || !newCommand.trim()) return;
+    setActionError(null);
     try {
       const created = await window.nexus.startDaemon(
         newName.trim(),
         newCommand.trim(),
         projectRoot || ""
       );
+      if (!mountedRef.current) return;
       setNewName("");
       setNewCommand("");
       setShowAddForm(false);
       await loadDaemons();
-      setSelectedId(created.id);
+      if (mountedRef.current) setSelectedId(created.id);
     } catch (err) {
-      console.error(err);
+      if (mountedRef.current) {
+        setActionError(err instanceof Error ? err.message : "Failed to start background service.");
+      }
     }
   };
 
   const handleStop = async (id: string) => {
+    const targetName = daemons.find((d) => d.id === id)?.name || "service";
+    const targetPort = daemons.find((d) => d.id === id)?.port;
     setActingId(id);
     setActionError(null);
     try {
       const ok = await window.nexus.stopDaemon(id);
+      if (!mountedRef.current) return;
       await loadDaemons();
       await loadLogs(id);
-      if (!ok) {
-        const port = daemons.find((d) => d.id === id)?.port;
+      if (!ok && mountedRef.current) {
         setActionError(
-          `Could not stop "${daemons.find((d) => d.id === id)?.name || "service"}" — the process is still alive${port ? ` (port ${port} still in use)` : ""}. Try again, or kill it manually.`
+          `Could not stop "${targetName}" — the process is still alive${targetPort ? ` (port ${targetPort} still in use)` : ""}. Try again, or kill it manually.`
         );
       }
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(err instanceof Error ? err.message : `Failed to stop "${targetName}".`);
+      }
     } finally {
-      setActingId(null);
+      if (mountedRef.current) setActingId(null);
     }
   };
 
@@ -138,22 +162,30 @@ export const DaemonsModal: React.FC<DaemonsModalProps> = ({ onClose, projectRoot
     setActionError(null);
     try {
       const ok = await window.nexus.restartDaemon(id);
+      if (!mountedRef.current) return;
       await loadDaemons();
       await loadLogs(id);
-      if (!ok) setActionError("Restart failed — the old process could not be stopped.");
+      if (!ok && mountedRef.current) setActionError("Restart failed — the old process could not be stopped.");
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(err instanceof Error ? err.message : "Failed to restart background service.");
+      }
     } finally {
-      setActingId(null);
+      if (mountedRef.current) setActingId(null);
     }
   };
 
   const handleRemove = async (id: string) => {
     if (typeof window.nexus.removeDaemon !== "function") return;
     setActingId(id);
+    setActionError(null);
     try {
       await window.nexus.removeDaemon(id);
+      if (!mountedRef.current) return;
       setLogs([]);
       try {
         const list = await window.nexus.listDaemons();
+        if (!mountedRef.current) return;
         setDaemons(list);
         // Keep the selection on a neighbour instead of jumping to the top.
         setSelectedId((prev) => {
@@ -161,11 +193,16 @@ export const DaemonsModal: React.FC<DaemonsModalProps> = ({ onClose, projectRoot
           return list.length ? list[list.length - 1].id : "";
         });
       } catch {
+        if (!mountedRef.current) return;
         setDaemons([]);
         setSelectedId("");
       }
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(err instanceof Error ? err.message : "Failed to remove background service.");
+      }
     } finally {
-      setActingId(null);
+      if (mountedRef.current) setActingId(null);
     }
   };
 
@@ -182,7 +219,7 @@ export const DaemonsModal: React.FC<DaemonsModalProps> = ({ onClose, projectRoot
         <div className="modal-card-head daemons-modal-head">
           <div>
             <div className="daemons-title-row">
-              <Server size={18} className="text-purple-400" />
+              <Server size={18} style={{ color: "var(--purple, #c084fc)" }} />
               <h2 style={{ margin: 0, fontSize: "17px" }}>Background Services & Dev Servers</h2>
               <span className={`daemons-count-badge ${runningCount > 0 ? "running" : ""}`}>
                 {runningCount} active
@@ -236,6 +273,16 @@ export const DaemonsModal: React.FC<DaemonsModalProps> = ({ onClose, projectRoot
               </button>
             </div>
           </form>
+        )}
+
+        {actionError && (
+          <div className="daemon-action-error" role="alert" style={{ margin: "0 18px 8px" }}>
+            <AlertCircle size={13} />
+            <span>{actionError}</span>
+            <button className="pane-action" onClick={() => setActionError(null)} title="Dismiss">
+              <X size={12} />
+            </button>
+          </div>
         )}
 
         {/* Main Body */}
@@ -348,16 +395,6 @@ export const DaemonsModal: React.FC<DaemonsModalProps> = ({ onClose, projectRoot
                     )}
                   </div>
                 </div>
-
-                {actionError && (
-                  <div className="daemon-action-error" role="alert">
-                    <AlertCircle size={13} />
-                    <span>{actionError}</span>
-                    <button className="pane-action" onClick={() => setActionError(null)} title="Dismiss">
-                      <X size={12} />
-                    </button>
-                  </div>
-                )}
 
                 {/* Console Logs */}
                 <div

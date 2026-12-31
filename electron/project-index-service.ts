@@ -61,7 +61,13 @@ function score(file: string, item: IndexedFile, wanted: string[], relatedSymbols
 function resolveImport(from: string, imported: string, files: Set<string>) {
   if (!imported.startsWith(".")) return null;
   const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), imported));
-  const candidates = [base, ...[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs"].map((ext) => `${base}${ext}`), ...["index.ts", "index.tsx", "index.js", "index.jsx"].map((name) => `${base}/${name}`)];
+  const stripped = base.replace(/\.(?:[cm]?js|jsx)$/i, "");
+  const bases = stripped !== base ? [base, stripped] : [base];
+  const candidates = [
+    ...bases,
+    ...bases.flatMap((b) => [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs"].map((ext) => `${b}${ext}`)),
+    ...bases.flatMap((b) => ["index.ts", "index.tsx", "index.js", "index.jsx"].map((name) => `${b}/${name}`)),
+  ];
   return candidates.find((candidate) => files.has(candidate)) || null;
 }
 

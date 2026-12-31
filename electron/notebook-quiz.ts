@@ -119,7 +119,12 @@ export function sanitizeQuestions(
   };
   root.questions.slice(0, count).forEach((rawEntry, i) => {
     const raw = (rawEntry || {}) as RawQuizQuestion;
-    const isBoolean = typeof raw.type === "string" && /bool|true|false|tf/i.test(String(raw.type)) ? true : wantBoolean(i);
+    const rawTypeStr = typeof raw.type === "string" ? raw.type.trim().toLowerCase() : "";
+    const isBoolean = /bool|true|false|tf/.test(rawTypeStr)
+      ? true
+      : /mcq|multi|choice/.test(rawTypeStr)
+        ? false
+        : wantBoolean(i);
     const question = String(raw.question || "").trim().slice(0, 500);
     if (!question) throw new Error(`Question ${i + 1} is missing text.`);
     const explanation = String(raw.explanation || "").trim().slice(0, 600) || "See the cited passage.";
@@ -237,6 +242,7 @@ export async function generateNotebookQuiz(
   };
   const quizzes = await readQuizzes(notebookId);
   assertNotebookGenerationActive(input);
+  ensureNotebookAlive(notebookId);
   await writeQuizzes(notebookId, [quiz, ...quizzes]);
   return quiz;
 }

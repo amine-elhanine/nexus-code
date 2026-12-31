@@ -195,7 +195,9 @@ function buildBridgeScript(token: string, initialState?: unknown): string {
     var offsetH = body.offsetHeight || 0;
     var best = Math.max(childSpan, offsetH);
     if (best <= 0) best = Math.max(body.scrollHeight || 0, bodyRect || 0);
-    if (best < 200 && document.querySelector("canvas")) best = 420;
+    var firstCanvas = document.querySelector("canvas");
+    var canvasRect = firstCanvas && firstCanvas.getBoundingClientRect ? firstCanvas.getBoundingClientRect() : null;
+    if (firstCanvas && (!canvasRect || canvasRect.height < 40) && best < 200) best = 420;
     return best > 0 ? best + 4 : 0;
   }
 
@@ -317,16 +319,34 @@ function stripHtmlCommentsOutsideCodeBlocks(html: string): string {
 }
 
 export function buildVisualSrcDoc(source: string, opts: BuildVisualSrcDocOptions): string {
-  const cleaned = stripAuthorCsp(source || "");
   const cspMeta = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${STRICT_CSP}">`;
   const themeStyle = buildThemeStyle(Boolean(opts.isLight));
   const layoutGuardStyle = buildLayoutGuardStyle(opts.fullscreen);
   const bridge = buildBridgeScript(opts.token, opts.initialState);
   const headInject = `${cspMeta}\n${themeStyle}`;
 
+  // Mask <script> and <style> blocks before running tag/comment regexes so JS/CSS
+  // strings containing `<head>`, `</head>`, `</body>`, `</html>`, or CSP text are
+  // never corrupted or matched as HTML structure.
+  const codeBlocks: string[] = [];
+  const maskedRaw = (source || "").replace(
+    /<(?:script|style)(?:\s[^>]*)?>[\s\S]*?<\/(?:script|style)>/gi,
+    (block) => {
+      const idx = codeBlocks.push(block) - 1;
+      return `__NEXUS_CODE_BLOCK_${idx}__`;
+    }
+  );
+  const restoreCodeBlocks = (html: string) =>
+    html.replace(/__NEXUS_CODE_BLOCK_(\d+)__/g, (_match, rawIdx) => {
+      const idx = Number(rawIdx);
+      return codeBlocks[idx] ?? "";
+    });
+
+  const cleaned = stripAuthorCsp(maskedRaw);
+
   const hasHtmlShell = /<html[\s>]/i.test(cleaned) || /<!doctype\s+html/i.test(cleaned);
   if (!hasHtmlShell) {
-    return `<!doctype html>
+    return restoreCodeBlocks(`<!doctype html>
 <html>
 <head>
 ${headInject}
@@ -336,12 +356,11 @@ ${layoutGuardStyle}
 ${cleaned}
 ${bridge}
 </body>
-</html>`;
+</html>`);
   }
 
-  // Strip HTML comments outside <script>/<style> before injecting CSP so a
-  // crafted `<!-- <head> -->` comment cannot trap the CSP <meta> tag while
-  // JS string literals remain untouched.
+  // Strip HTML comments before injecting CSP so a crafted `<!-- <head> -->`
+  // comment cannot trap the CSP <meta> tag while masked script/style blocks stay untouched.
   let doc = stripHtmlCommentsOutsideCodeBlocks(cleaned);
   if (/<head(?:\s[^>]*)?>/i.test(doc)) {
     doc = doc.replace(/<head(?:\s[^>]*)?>/i, (m) => `${m}\n${headInject}`);
@@ -366,5 +385,5 @@ ${bridge}
   } else {
     doc = `${doc}\n${bridge}`;
   }
-  return doc;
+  return restoreCodeBlocks(doc);
 }

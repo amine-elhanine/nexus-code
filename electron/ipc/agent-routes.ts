@@ -6,7 +6,7 @@
 import { ipcMain } from "electron";
 import path from "node:path";
 import {
-  appendSessionMessages, appendHomeSessionMessages, getProject, getSession, listProviders, updateProjectMemory, updateProjectFacts, updateSession,
+  appendSessionMessages, appendHomeSessionMessages, getProject, getSession, listProviders, saveAppSettings, mutateProjectMemory, updateProjectFacts, updateSession,
   getAppSettings, type AppSettings, truncateSessionFromMessage, forkSessionAtMessage, switchSessionBranch, setSessionMessageFeedback,
 } from "../store.js";
 import { ensureHomeDir } from "../home-service.js";
@@ -28,9 +28,12 @@ import { agentBrowserService } from "../browser-service.js";
 import { isProjectRunRequest } from "../task-routing.js";
 import { cancelCommandApprovals } from "../approval-service.js";
 import { cancelPendingUserQuestions } from "./user-questions.js";
+import { cancelPendingVaultConfirmations, clearVaultSessionGrants } from "../vault/vault-confirmation.js";
+import { cancelPendingHandoffs } from "../vault/handoff-service.js";
+import { vaultService } from "../vault/vault-service.js";
 import { pushCheckpoint } from "../checkpoint-stack.js";
 import { isLikelyDevServerCommand, extractLocalDevServerUrl, waitForLocalServer } from "../project-preview.js";
-import { assertPayload, AgentRunSchema, AgentCancelSchema, AgentSteerSchema } from "./schemas.js";
+import { assertPayload, AgentRunSchema, AgentCancelSchema, AgentSteerSchema, SessionFeedbackSchema } from "./schemas.js";
 import { buildResumeNote, collectResumeContext } from "../resume-note.js";
 import { acquireRunSlot, releaseRunSlot } from "./run-guard.js";
 import { messagesToHistory, resolveModelImages, processRunAttachments, seedPreviousContextTokens, createRunTranscript, withRunSlot, collectRunResume, handleRunInterruption, persistRunSuccess, type RunLaneIo } from "./run-lane.js";
@@ -83,6 +86,15 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
 
       if (provider && modelName) {
         await updateSession(projectId, sessionId, { model: { providerId: provider.id, model: modelName, effort: effort || undefined } });
+        void getAppSettings().then((cur) => {
+          if (cur.defaultProviderId !== provider.id || cur.defaultModel !== modelName || (cur.defaultEffort || "") !== (effort || "")) {
+            return saveAppSettings({
+              defaultProviderId: provider.id,
+              defaultModel: modelName,
+              defaultEffort: effort || "",
+            });
+          }
+        }).catch(() => {});
       }
 
       if (session.title === "New coding task" && payload.request) {
@@ -288,16 +300,17 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
         maxChars: SESSION_MEMORY_CHAR_CAP,
         separator: "\n\n",
       });
-      const nextProjectMemory = appendEntryLog(project.memory, result.projectMemoryLogEntry, {
-        maxEntries: PROJECT_MEMORY_RUN_LOG_CAP,
-        maxChars: 2000,
-        separator: "\n",
-      });
       // pushCheckpoint already updated the stack; only memory remains here.
       await updateSession(projectId, sessionId, {
         memory: nextSessionMemory,
       });
-      await updateProjectMemory(projectId, nextProjectMemory);
+      await mutateProjectMemory(projectId, (current) =>
+        appendEntryLog(current, result.projectMemoryLogEntry, {
+          maxEntries: PROJECT_MEMORY_RUN_LOG_CAP,
+          maxChars: 2000,
+          separator: "\n",
+        })
+      );
       return responseText;
     }
     });
@@ -320,6 +333,10 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
     cancelCommandRun(sessionId);
     cancelCommandApprovals(sessionId);
     cancelPendingUserQuestions(sessionId);
+    vaultService.cancelUnlockRequests(sessionId);
+    cancelPendingVaultConfirmations(sessionId);
+    clearVaultSessionGrants(sessionId);
+    cancelPendingHandoffs(sessionId);
     if (sessionId) clearSteeringQueue(sessionId);
     return true;
   });
@@ -335,8 +352,11 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
     const userItem = { role: "user" as const, text: msgText, createdAt: new Date().toISOString() };
     if (payload.scope === "home") {
       await appendHomeSessionMessages(payload.sessionId, [userItem]).catch(() => {});
-    } else if (payload.projectId) {
-      await appendSessionMessages(payload.projectId, payload.sessionId, [userItem]).catch(() => {});
+    } else {
+      const projectId = payload.projectId || ctx.active().projectId;
+      if (projectId) {
+        await appendSessionMessages(projectId, payload.sessionId, [userItem]).catch(() => {});
+      }
     }
     if (ctx.activeRunSessions.has(payload.sessionId)) {
       const queueLength = enqueueSteeringMessage(payload.sessionId, msgText);
@@ -366,6 +386,7 @@ export function registerAgentRoutes(ctx: MainIpcContext): void {
     messageIndex: number;
     feedback: "up" | "down" | null;
   }) => {
+    assertPayload(SessionFeedbackSchema, payload, "session:feedback");
     const projectId = payload.scope === "code" ? (payload.projectId || null) : null;
     const updated = await setSessionMessageFeedback(projectId, payload.sessionId, payload.messageIndex, payload.feedback);
     try {

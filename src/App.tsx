@@ -1,11 +1,11 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  BookOpen, Check, ChevronDown, ChevronRight, Code2, Download, FileCode2, FileText,
-  Folder, FolderOpen, GitBranch, Home, Sparkles, X, Globe, Bot,
-  MessageSquare, MoreHorizontal, MoreVertical, PanelLeft, PanelRight, Pencil, Plus, RefreshCw, Search,
+  BookOpen, Check, ChevronDown, ChevronRight, Code2, Copy, Download, FileCode2, FileText,
+  Folder, FolderOpen, GitBranch, GitFork, Home, Sparkles, X, Globe, Bot,
+  MessageSquare, MoreHorizontal, MoreVertical, PanelLeft, PanelRight, Pencil, Pin, PinOff, Plus, RefreshCw, Search,
   Terminal, Trash2, SlidersHorizontal, Database, Cpu, Brain, Command, TriangleAlert, AppWindow, CheckCircle2,
-  Maximize2, Minimize2, CalendarClock, Puzzle
+  Maximize2, Minimize2, CalendarClock, Puzzle, Gauge
 } from "lucide-react";
 import { WindowControls } from "./components/common/WindowControls.js";
 import { ConfirmModal } from "./modals/ConfirmModal.js";
@@ -19,12 +19,15 @@ import { AppPluginPanel } from "./components/apps/AppPluginPanel.js";
 import { AppPluginIcon } from "./components/apps/AppPluginIcon.js";
 import { getAppPluginMeta } from "./utils/appPlugins.js";
 import { CommandPalette } from "./components/ui/CommandPalette.js";
+import { SidebarContextMenu, type SidebarMenuItem } from "./components/ui/SidebarContextMenu.js";
 import { DaemonsModal } from "./components/daemons/DaemonsModal.js";
 import { ScheduledJobsModal } from "./components/scheduler/ScheduledJobsModal.js";
 import { ChannelsModal } from "./components/scheduler/ChannelsModal.js";
 import { ProjectRulesModal } from "./components/rules/ProjectRulesModal.js";
 import { CodeInspectorSidebar } from "./components/code/CodeInspectorSidebar.js";
+import { CodeFilesPanel } from "./components/code/CodeFilesPanel.js";
 import { CodeOverviewCard } from "./components/code/CodeOverviewCard.js";
+import { isKnownBinaryFile } from "./utils/binaryFiles.js";
 import { extractLatestPlan } from "./components/chat/SlidingPlanDrawer.js";
 import { buildInspectorGoals, buildInspectorTasks } from "./utils/inspector.js";
 const MonacoDiffModal = lazy(() => import("./components/diff/MonacoDiffModal.js").then((module) => ({ default: module.MonacoDiffModal })));
@@ -33,6 +36,8 @@ const AttachmentPreviewModal = lazy(() => import("./components/home/AttachmentPr
 const ArtifactViewer = lazy(() => import("./components/artifacts/ArtifactViewer.js").then((module) => ({ default: module.ArtifactViewer })));
 import { SidebarBrowser } from "./components/browser/SidebarBrowser.js";
 import { AgentBrowserHost } from "./components/browser/AgentBrowserHost.js";
+import { VaultPromptHost } from "./components/vault/VaultPromptHost.js";
+import { ContextPanel } from "./components/context/ContextPanel.js";
 const XTermView = lazy(() => import("./components/terminal/XTermView.js").then((module) => ({ default: module.XTermView })));
 import { VisualFullscreenLayer } from "./components/common/VisualFullscreen.js";
 import { AgentView } from "./views/AgentView.js";
@@ -47,7 +52,8 @@ import { MemoryView } from "./views/MemoryView.js";
 import { useAppController, sortSessionsByUpdatedAt } from "./state/useAppController.js";
 import { getStoredThemeId, isThemeLight } from "./state/theme.js";
 import { getSessionUsage, getSessionContextUsage, fileIcon } from "./utils/format.js";
-import type { ChatAttachment, SessionRecord, UpdaterState, FileEntry, SupervisorConfig } from "./types.js";
+import { resolveWorkspaceArtifactPath } from "./utils/deliverables.js";
+import type { ChatAttachment, ProjectRecord, SessionRecord, UpdaterState, FileEntry, SupervisorConfig } from "./types.js";
 
 function groupHomeSessions(sessions: SessionRecord[]): Array<{ label: string; sessions: SessionRecord[] }> {
   const now = new Date();
@@ -165,6 +171,7 @@ export function App() {
     openProjectFromDialog,
     createSession,
     activateSession,
+    refreshActiveSession,
     deleteActiveSession,
     renameSession,
     gitStatus,
@@ -176,7 +183,9 @@ export function App() {
     workspacePreviewPath,
     setWorkspacePreviewPath,
     toggleFolder,
+    collapseAllFolders,
     loadWorkspace,
+    refreshWorkspaceFiles,
     refreshDiff,
     revertSingleFile,
     revertSingleHunk,
@@ -342,7 +351,109 @@ export function App() {
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [attachmentPreview, setAttachmentPreview] = useState<ChatAttachment | null>(null);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+  const [editingSessionProjectId, setEditingSessionProjectId] = useState<string | null>(null);
   const [editingSessionTitle, setEditingSessionTitle] = useState("");
+  const [pinnedProjectIds, setPinnedProjectIds] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem("nexus_pinned_projects");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const [pinnedSessionIds, setPinnedSessionIds] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem("nexus_pinned_sessions");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const [sidebarMenu, setSidebarMenu] = useState<
+    | { kind: "project"; project: ProjectRecord; anchorRect: DOMRect }
+    | { kind: "session"; project: ProjectRecord; session: SessionRecord; anchorRect: DOMRect }
+    | null
+  >(null);
+
+  const togglePinProject = useCallback((projectId: string) => {
+    setPinnedProjectIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(projectId)) next.delete(projectId);
+      else next.add(projectId);
+      try {
+        localStorage.setItem("nexus_pinned_projects", JSON.stringify([...next]));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const togglePinSession = useCallback((sessionId: string) => {
+    setPinnedSessionIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(sessionId)) next.delete(sessionId);
+      else next.add(sessionId);
+      try {
+        localStorage.setItem("nexus_pinned_sessions", JSON.stringify([...next]));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const copySidebarText = useCallback((value: string) => {
+    if (!value) return;
+    void navigator.clipboard?.writeText(value).catch(() => {});
+  }, []);
+
+  const handleCreateProjectSession = useCallback(
+    async (projectId: string) => {
+      setExpandedProjects((prev) => (prev.has(projectId) ? prev : new Set(prev).add(projectId)));
+      const sess = await createSession(projectId);
+      if (sess) {
+        setProjectSessions((prev) => {
+          const existing = prev[projectId] || [];
+          const withoutDup = existing.filter((item) => item.id !== sess.id);
+          return { ...prev, [projectId]: sortSessionsByUpdatedAt([sess, ...withoutDup]) };
+        });
+      }
+      setCodeMainTab("agent");
+    },
+    [createSession]
+  );
+
+  const handleForkProjectSession = useCallback(
+    async (projectId: string, session: SessionRecord) => {
+      if (typeof api?.forkSession !== "function") return;
+      try {
+        const forked = await api.forkSession(projectId, session.id, session.messages?.length ?? 0);
+        if (!forked) return;
+        setProjectSessions((prev) => {
+          const existing = prev[projectId] || [];
+          return { ...prev, [projectId]: sortSessionsByUpdatedAt([forked, ...existing]) };
+        });
+        await openProjectSession(projectId, forked.id);
+      } catch (err) {
+        console.error("Failed to fork session", err);
+      }
+    },
+    [api, openProjectSession]
+  );
+
+  const orderedProjects = useMemo(() => {
+    if (pinnedProjectIds.size === 0) return projects;
+    const pinned: ProjectRecord[] = [];
+    const rest: ProjectRecord[] = [];
+    for (const p of projects) {
+      if (pinnedProjectIds.has(p.id)) pinned.push(p);
+      else rest.push(p);
+    }
+    return [...pinned, ...rest];
+  }, [projects, pinnedProjectIds]);
   const [currentThemeId, setCurrentThemeId] = useState(() => getStoredThemeId());
 
   useEffect(() => {
@@ -377,7 +488,6 @@ export function App() {
   }, []);
 
   const isLightTheme = isThemeLight(currentThemeId);
-  const [codeSideTab, setCodeSideTab] = useState<"tasks" | "files">("tasks");
   const [codeMainTab, setCodeMainTab] = useState<"agent" | "editor" | "diff" | "terminal" | "browser" | "memory">("agent");
   const [codeSelectedArtifact, setCodeSelectedArtifact] = useState<string | null>(null);
   const [codeSidebarExpanded, setCodeSidebarExpanded] = useState(false);
@@ -441,9 +551,12 @@ export function App() {
   const [codeRightSidebarOpen, setCodeRightSidebarOpen] = useState(false);
   const [codeRightSidebarTab, setCodeRightSidebarTab] = useState<string>("inspector");
   const [inspectorTabOpen, setInspectorTabOpen] = useState(true);
+  const [filesTabOpen, setFilesTabOpen] = useState(true);
+  const [filesTreeCollapsed, setFilesTreeCollapsed] = useState(false);
   const [diffTabOpen, setDiffTabOpen] = useState(false);
   const [terminalTabOpen, setTerminalTabOpen] = useState(false);
   const [memoryTabOpen, setMemoryTabOpen] = useState(false);
+  const [contextTabOpen, setContextTabOpen] = useState(true);
   const [appPanelsByMode, setAppPanelsByMode] = useState<{
     home: string[];
     code: string[];
@@ -535,14 +648,16 @@ export function App() {
       if (codeRightSidebarTab !== tabId) return;
       if (remaining.length > 0) {
         setCodeRightSidebarTab(`app:${remaining[remaining.length - 1]}`);
-      } else if (openFiles.length > 0) {
-        setCodeRightSidebarTab("editor");
+      } else if (filesTabOpen) {
+        setCodeRightSidebarTab("files");
       } else if (diffTabOpen) {
         setCodeRightSidebarTab("diff");
       } else if (terminalTabOpen) {
         setCodeRightSidebarTab("terminal");
       } else if (inspectorTabOpen) {
         setCodeRightSidebarTab("inspector");
+      } else if (contextTabOpen) {
+        setCodeRightSidebarTab("context");
       } else if (memoryTabOpen) {
         setCodeRightSidebarTab("memory");
       } else if (codeSelectedArtifact) {
@@ -556,10 +671,11 @@ export function App() {
     [
       appPanelsByMode.code,
       codeRightSidebarTab,
-      openFiles.length,
+      filesTabOpen,
       diffTabOpen,
       terminalTabOpen,
       inspectorTabOpen,
+      contextTabOpen,
       memoryTabOpen,
       codeSelectedArtifact,
       codeBrowserTabs,
@@ -624,14 +740,16 @@ export function App() {
     const remaining = appPanelsByMode.code;
     if (remaining.length > 0) {
       setCodeRightSidebarTab(`app:${remaining[remaining.length - 1]}`);
-    } else if (openFiles.length > 0) {
-      setCodeRightSidebarTab("editor");
+    } else if (filesTabOpen) {
+      setCodeRightSidebarTab("files");
     } else if (diffTabOpen) {
       setCodeRightSidebarTab("diff");
     } else if (terminalTabOpen) {
       setCodeRightSidebarTab("terminal");
     } else if (inspectorTabOpen) {
       setCodeRightSidebarTab("inspector");
+    } else if (contextTabOpen) {
+      setCodeRightSidebarTab("context");
     } else if (memoryTabOpen) {
       setCodeRightSidebarTab("memory");
     } else if (codeSelectedArtifact) {
@@ -644,10 +762,11 @@ export function App() {
   }, [
     appPanelsByMode.code,
     codeRightSidebarTab,
-    openFiles.length,
+    filesTabOpen,
     diffTabOpen,
     terminalTabOpen,
     inspectorTabOpen,
+    contextTabOpen,
     memoryTabOpen,
     codeSelectedArtifact,
     codeBrowserTabs,
@@ -695,6 +814,58 @@ export function App() {
       tabsScrollRef.current.scrollLeft += e.deltaY;
     }
   };
+
+  const workspaceFileCount = useMemo(
+    () =>
+      files.filter(
+        (entry) =>
+          entry.kind === "file" &&
+          !entry.path.startsWith(".nexus/") &&
+          !entry.path.startsWith(".deepagents/") &&
+          entry.path !== ".nexus" &&
+          entry.path !== ".deepagents"
+      ).length,
+    [files]
+  );
+
+  const ensureFilesSplitWidth = useCallback(() => {
+    setCodeRightSidebarWidth((curr) => {
+      if (curr >= 680) return curr;
+      const next = Math.max(680, Math.min(Math.floor(window.innerWidth * 0.52), 720));
+      try {
+        localStorage.setItem("nexus_code_right_sidebar_width", String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleOpenCodeFile = useCallback(
+    (filePath: string) => {
+      void openFile(filePath);
+      if (!isKnownBinaryFile(filePath)) {
+        setFilesTabOpen(true);
+        setCodeRightSidebarOpen(true);
+        setCodeRightSidebarTab("files");
+        if (!codeSidebarExpanded) ensureFilesSplitWidth();
+      }
+    },
+    [openFile, codeSidebarExpanded, ensureFilesSplitWidth]
+  );
+
+  const handleCloseOpenFile = useCallback(
+    (filePath: string) => {
+      const remaining = openFiles.filter((f) => f !== filePath);
+      closeFile(filePath);
+      if (activeFile === filePath) {
+        const fallback = remaining[remaining.length - 1] || "";
+        if (fallback) void openFile(fallback);
+        else setActiveFile("");
+      }
+    },
+    [openFiles, activeFile, closeFile, openFile, setActiveFile]
+  );
 
   const diffTotals = useMemo(() => {
     return (diff || []).reduce(
@@ -771,14 +942,16 @@ export function App() {
     if (codeRightSidebarTab === "agent-browser") {
       if (codeBrowserTabs.length > 0) {
         setCodeRightSidebarTab(codeBrowserTabs[codeBrowserTabs.length - 1].id);
-      } else if (openFiles.length > 0) {
-        setCodeRightSidebarTab("editor");
+      } else if (filesTabOpen) {
+        setCodeRightSidebarTab("files");
       } else if (diffTabOpen) {
         setCodeRightSidebarTab("diff");
       } else if (inspectorTabOpen) {
         setCodeRightSidebarTab("inspector");
       } else if (terminalTabOpen) {
         setCodeRightSidebarTab("terminal");
+      } else if (contextTabOpen) {
+        setCodeRightSidebarTab("context");
       } else if (memoryTabOpen) {
         setCodeRightSidebarTab("memory");
       } else if (codeSelectedArtifact) {
@@ -787,18 +960,20 @@ export function App() {
         setCodeRightSidebarOpen(false);
       }
     }
-  }, [codeRightSidebarTab, codeBrowserTabs, openFiles, diffTabOpen, inspectorTabOpen, terminalTabOpen, memoryTabOpen, codeSelectedArtifact]);
+  }, [codeRightSidebarTab, codeBrowserTabs, diffTabOpen, inspectorTabOpen, filesTabOpen, terminalTabOpen, contextTabOpen, memoryTabOpen, codeSelectedArtifact]);
 
   const closeSidebarTab = useCallback(
-    (tab: "inspector" | "diff" | "editor" | "terminal" | "browser" | "artifact" | "memory" | string, filePath?: string) => {
+    (tab: "inspector" | "files" | "diff" | "editor" | "terminal" | "browser" | "artifact" | "memory" | string, filePath?: string) => {
       let nextOpenFiles = openFiles;
       let nextInspector = inspectorTabOpen;
+      let nextFiles = filesTabOpen;
       let nextDiff = diffTabOpen;
       let nextTerminal = terminalTabOpen;
       let nextUserTabs = codeBrowserTabs;
       let nextAgentBrowser = agentBrowserTab.active;
       let nextArtifact = Boolean(codeSelectedArtifact);
       let nextMemory = memoryTabOpen;
+      let nextContext = contextTabOpen;
 
       if (tab === "editor" && filePath) {
         nextOpenFiles = openFiles.filter((f) => f !== filePath);
@@ -816,6 +991,9 @@ export function App() {
       } else if (tab === "inspector") {
         nextInspector = false;
         setInspectorTabOpen(false);
+      } else if (tab === "files") {
+        nextFiles = false;
+        setFilesTabOpen(false);
       } else if (tab === "diff") {
         nextDiff = false;
         setDiffTabOpen(false);
@@ -837,6 +1015,9 @@ export function App() {
       } else if (tab === "memory") {
         nextMemory = false;
         setMemoryTabOpen(false);
+      } else if (tab === "context") {
+        nextContext = false;
+        setContextTabOpen(false);
       }
 
       const wasActive =
@@ -844,11 +1025,8 @@ export function App() {
         (codeRightSidebarTab === tab);
 
       if (wasActive) {
-        if (nextOpenFiles.length > 0) {
-          setCodeRightSidebarTab("editor");
-          if (filePath && activeFile === filePath) {
-            void openFile(nextOpenFiles[nextOpenFiles.length - 1]);
-          }
+        if (nextFiles) {
+          setCodeRightSidebarTab("files");
         } else if (nextDiff) {
           setCodeRightSidebarTab("diff");
         } else if (nextInspector) {
@@ -859,6 +1037,8 @@ export function App() {
           setCodeRightSidebarTab(nextUserTabs[nextUserTabs.length - 1].id);
         } else if (nextAgentBrowser) {
           setCodeRightSidebarTab("agent-browser");
+        } else if (nextContext) {
+          setCodeRightSidebarTab("context");
         } else if (nextMemory) {
           setCodeRightSidebarTab("memory");
         } else if (nextArtifact) {
@@ -868,7 +1048,7 @@ export function App() {
         }
       }
     },
-    [openFiles, activeFile, inspectorTabOpen, diffTabOpen, terminalTabOpen, codeBrowserTabs, agentBrowserTab.active, codeSelectedArtifact, memoryTabOpen, codeRightSidebarTab, setOpenFiles, setActiveFile]
+    [openFiles, activeFile, inspectorTabOpen, filesTabOpen, diffTabOpen, terminalTabOpen, codeBrowserTabs, agentBrowserTab.active, codeSelectedArtifact, contextTabOpen, memoryTabOpen, codeRightSidebarTab, setOpenFiles, setActiveFile]
   );
 
   // Fetch daemons for the Inspector Background Tasks list
@@ -917,6 +1097,8 @@ export function App() {
     if (typeof api?.onBrowserAgentActivity === "function") {
       const unsub = api.onBrowserAgentActivity((payload) => {
         if (!payload?.url) return;
+        if (payload.scope && payload.scope !== "code") return;
+        if (payload.autoFollow === false) return;
         let hostTitle = "Agent";
         try {
           const parsed = new URL(payload.url);
@@ -992,8 +1174,13 @@ export function App() {
   }, [api]);
   const [approvalQueue, setApprovalQueue] = useState<Array<{ id: string; runId?: string; command: string; cwd: string; reason: string; approvalKey?: string }>>([]);
   const approvalRequest = approvalQueue[0] ?? null;
-  const [userQuestion, setUserQuestion] = useState<{ id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> } | null>(null);
+  const [userQuestionQueue, setUserQuestionQueue] = useState<Array<{ id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> }>>([]);
+  const userQuestion = userQuestionQueue[0] ?? null;
   const [questionAnswers, setQuestionAnswers] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    setQuestionAnswers({});
+  }, [userQuestion?.id]);
 
   useEffect(() => {
     void api.getAppVersion().then(setAppVersion).catch(() => {});
@@ -1016,15 +1203,13 @@ export function App() {
   }, [api]);
   useEffect(() => {
     const applyQuestion = (request: { id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> }) => {
-      setQuestionAnswers({});
-      setUserQuestion(request);
+      setUserQuestionQueue((prev) => (prev.some((item) => item.id === request.id) ? prev : [...prev, request]));
     };
     const off = (api as unknown as { onUserQuestionRequest?: (l: (r: { id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> }) => void) => () => void }).onUserQuestionRequest?.(applyQuestion);
     void (api as unknown as { getPendingUserQuestions?: () => Promise<Array<{ id: string; sessionId: string; questions: Array<{ header: string; question: string; options: string[] }> }>> }).getPendingUserQuestions?.()
       .then((pending) => {
         if (!Array.isArray(pending) || !pending.length) return;
-        // Restore the most recent waiting question (only if none is showing yet).
-        setUserQuestion((current) => current ?? pending[pending.length - 1]);
+        pending.forEach(applyQuestion);
       })
       .catch(() => {});
     return off;
@@ -1162,23 +1347,165 @@ export function App() {
     return groupHomeSessions(filteredHomeSessions);
   }, [filteredHomeSessions]);
 
-  const handleStartRename = (session: { id: string; title: string }) => {
+  const handleStartRename = (session: { id: string; title: string }, projectId?: string) => {
     setEditingSessionId(session.id);
+    setEditingSessionProjectId(projectId ?? null);
     setEditingSessionTitle(session.title);
   };
 
   const handleCommitRename = () => {
     if (editingSessionId && editingSessionTitle.trim()) {
       const nextTitle = editingSessionTitle.trim();
+      const targetProjectId = editingSessionProjectId;
+      const targetSessionId = editingSessionId;
       if (area === "home") {
-        void api.updateHomeSession(editingSessionId, { title: nextTitle }).then(() => home.refreshSessions());
+        void api.updateHomeSession(targetSessionId, { title: nextTitle }).then(() => home.refreshSessions());
       } else {
-        void renameSession(editingSessionId, nextTitle);
+        void renameSession(targetSessionId, nextTitle, targetProjectId || undefined).then((updated) => {
+          if (updated && targetProjectId) {
+            setProjectSessions((prev) => {
+              const list = prev[targetProjectId];
+              if (!list) return prev;
+              return {
+                ...prev,
+                [targetProjectId]: sortSessionsByUpdatedAt(
+                  list.map((s) => (s.id === updated.id ? updated : s))
+                ),
+              };
+            });
+          }
+        });
       }
     }
     setEditingSessionId(null);
+    setEditingSessionProjectId(null);
     setEditingSessionTitle("");
   };
+
+  const sidebarMenuItems = useMemo<SidebarMenuItem[]>(() => {
+    if (!sidebarMenu) return [];
+    if (sidebarMenu.kind === "project") {
+      const proj = sidebarMenu.project;
+      const isPinned = pinnedProjectIds.has(proj.id);
+      return [
+        {
+          id: "pin-project",
+          label: isPinned ? "Unpin project" : "Pin project",
+          icon: isPinned ? <PinOff size={14} /> : <Pin size={14} />,
+          onSelect: () => togglePinProject(proj.id),
+        },
+        {
+          id: "new-session",
+          label: "New conversation",
+          icon: <Plus size={14} />,
+          onSelect: () => void handleCreateProjectSession(proj.id),
+        },
+        {
+          id: "copy-name",
+          label: "Copy project name",
+          icon: <Copy size={14} />,
+          onSelect: () => copySidebarText(proj.name),
+        },
+        {
+          id: "copy-path",
+          label: "Copy project path",
+          icon: <Copy size={14} />,
+          onSelect: () => copySidebarText(proj.root),
+        },
+        {
+          id: "project-rules",
+          label: "Project rules",
+          icon: <SlidersHorizontal size={14} />,
+          onSelect: () => {
+            if (activeProject?.id !== proj.id) {
+              void activateProject(proj.id).then(() => setShowRulesModal(true));
+            } else {
+              setShowRulesModal(true);
+            }
+          },
+        },
+        {
+          id: "open-explorer",
+          label: "Show in Explorer",
+          icon: <FolderOpen size={14} />,
+          onSelect: () => void api.openProjectFolder?.(proj.id),
+        },
+        { type: "separator", id: "sep-proj-danger" },
+        {
+          id: "delete-project",
+          label: "Delete project",
+          icon: <Trash2 size={14} />,
+          danger: true,
+          onSelect: () => void handleDeleteProject(proj.id),
+        },
+      ];
+    }
+
+    const { project: proj, session: sess } = sidebarMenu;
+    const isSessPinned = pinnedSessionIds.has(sess.id);
+    const isProjPinned = pinnedProjectIds.has(proj.id);
+    return [
+      {
+        id: "rename-session",
+        label: "Rename",
+        icon: <Pencil size={14} />,
+        onSelect: () => handleStartRename({ id: sess.id, title: sess.title || "" }, proj.id),
+      },
+      {
+        id: "pin-session",
+        label: isSessPinned ? "Unpin conversation" : "Pin conversation",
+        icon: isSessPinned ? <PinOff size={14} /> : <Pin size={14} />,
+        onSelect: () => togglePinSession(sess.id),
+      },
+      {
+        id: "pin-session-project",
+        label: isProjPinned ? "Unpin project" : "Pin project",
+        icon: isProjPinned ? <PinOff size={14} /> : <Pin size={14} />,
+        onSelect: () => togglePinProject(proj.id),
+      },
+      { type: "separator", id: "sep-sess-mid" },
+      {
+        id: "copy-session-title",
+        label: "Copy title",
+        icon: <Copy size={14} />,
+        onSelect: () => copySidebarText(sess.title || "Untitled task"),
+      },
+      {
+        id: "fork-session",
+        label: "Fork conversation",
+        icon: <GitFork size={14} />,
+        disabled: !(sess.messages?.length),
+        onSelect: () => void handleForkProjectSession(proj.id, sess),
+      },
+      {
+        id: "export-session",
+        label: "Export HTML",
+        icon: <Download size={14} />,
+        onSelect: () => void api.exportSession?.(sess.id),
+      },
+      { type: "separator", id: "sep-sess-danger" },
+      {
+        id: "delete-session",
+        label: "Delete",
+        icon: <Trash2 size={14} />,
+        danger: true,
+        onSelect: () => void handleDeleteSession(proj.id, sess.id),
+      },
+    ];
+  }, [
+    sidebarMenu,
+    pinnedProjectIds,
+    pinnedSessionIds,
+    togglePinProject,
+    togglePinSession,
+    handleCreateProjectSession,
+    handleForkProjectSession,
+    copySidebarText,
+    activeProject?.id,
+    activateProject,
+    setShowRulesModal,
+    api,
+  ]);
 
   return (
     <div className={`app-root ${isLightTheme ? "theme-light" : ""}`} data-theme={currentThemeId}>
@@ -1348,7 +1675,18 @@ export function App() {
                                 <button
                                   className="btn btn-icon-sm btn-ghost"
                                   title="Delete"
-                                  onClick={() => void home.deleteChat(s.id)}
+                                  onClick={() =>
+                                    setConfirmDialog({
+                                      title: `Delete chat "${s.title || "Untitled chat"}"?`,
+                                      message: "This permanently deletes this chat and its messages. It can't be undone.",
+                                      confirmLabel: "Delete chat",
+                                      danger: true,
+                                      onConfirm: () => {
+                                        setConfirmDialog(null);
+                                        void home.deleteChat(s.id);
+                                      },
+                                    })
+                                  }
                                 >
                                   <Trash2 size={12} />
                                 </button>
@@ -1363,7 +1701,7 @@ export function App() {
               </>
             )}
 
-            {/* CODE MODE: Task Sessions & File Explorer */}
+            {/* CODE MODE: Task Sessions */}
             {area === "code" && (
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 <div className="history-group-title">Active Workspace</div>
@@ -1382,27 +1720,7 @@ export function App() {
                   <Plus size={13} style={{ color: "var(--text-tertiary)", flexShrink: 0 }} />
                 </button>
 
-                <div className="mode-switcher" style={{ marginTop: 4 }}>
-                  <button
-                    type="button"
-                    className={`mode-pill ${codeSideTab === "tasks" ? "active mode-code" : ""}`}
-                    onClick={() => setCodeSideTab("tasks")}
-                  >
-                    <MessageSquare size={12} />
-                    <span>Tasks ({sortedSessions.length})</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`mode-pill ${codeSideTab === "files" ? "active mode-code" : ""}`}
-                    onClick={() => setCodeSideTab("files")}
-                  >
-                    <Folder size={12} />
-                    <span>Files ({files.length})</span>
-                  </button>
-                </div>
-
-                {codeSideTab === "tasks" ? (
-                  <>
+                <>
                     <div className="tasklist-head">
                       <span>Task list</span>
                       <button
@@ -1423,21 +1741,29 @@ export function App() {
                         onChange={(e) => setTaskSearch(e.target.value)}
                       />
                     )}
-                    {projects.map((p) => {
+                    {orderedProjects.map((p) => {
                       const isActiveProject = activeProject?.id === p.id;
                       const isExpanded = expandedProjects.has(p.id);
+                      const isProjPinned = pinnedProjectIds.has(p.id);
+                      const isProjMenuOpen = sidebarMenu?.kind === "project" && sidebarMenu.project.id === p.id;
                       const projSessions = projectSessions[p.id];
                       const allSessions = projSessions || [];
-                      const filtered = taskSearch
+                      const filteredRaw = taskSearch
                         ? allSessions.filter((s) => (s.title || "Untitled task").toLowerCase().includes(taskSearch.toLowerCase()))
                         : allSessions;
+                      const filtered = pinnedSessionIds.size === 0
+                        ? filteredRaw
+                        : [
+                            ...filteredRaw.filter((s) => pinnedSessionIds.has(s.id)),
+                            ...filteredRaw.filter((s) => !pinnedSessionIds.has(s.id)),
+                          ];
                       const showAll = fullyShownProjects.has(p.id) || Boolean(taskSearch);
                       const visible = showAll ? filtered : filtered.slice(0, 4);
                       const hiddenCount = filtered.length - visible.length;
                       return (
                         <div key={p.id} className="project-tree">
                           <div
-                            className={`history-item project-row ${isActiveProject ? "active" : ""}`}
+                            className={`history-item project-row ${isActiveProject ? "active" : ""} ${isProjMenuOpen ? "menu-open" : ""}`}
                             onClick={() => {
                               toggleProjectExpanded(p.id);
                             }}
@@ -1446,13 +1772,34 @@ export function App() {
                             {isExpanded ? <ChevronDown size={12} style={{ flexShrink: 0 }} /> : <ChevronRight size={12} style={{ flexShrink: 0 }} />}
                             <FolderOpen size={13} style={{ flexShrink: 0, color: "var(--accent-code)" }} />
                             <span className="history-item-label">{p.name}</span>
+                            {isProjPinned && <Pin size={10} className="sidebar-pin-indicator" aria-label="Pinned project" />}
                             <div className="history-actions" onClick={(e) => e.stopPropagation()}>
                               <button
-                                className="btn btn-icon-sm btn-ghost"
-                                title="Delete project"
-                                onClick={() => void handleDeleteProject(p.id)}
+                                type="button"
+                                className={`btn btn-icon-sm btn-ghost sidebar-row-menu-btn ${isProjMenuOpen ? "active" : ""}`}
+                                title="Project options"
+                                aria-label="Project options"
+                                aria-haspopup="menu"
+                                aria-expanded={isProjMenuOpen}
+                                onClick={(e) => {
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  setSidebarMenu((curr) =>
+                                    curr?.kind === "project" && curr.project.id === p.id
+                                      ? null
+                                      : { kind: "project", project: p, anchorRect: rect }
+                                  );
+                                }}
                               >
-                                <Trash2 size={12} />
+                                <MoreVertical size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-icon-sm btn-ghost"
+                                title="New conversation in project"
+                                aria-label="New conversation in project"
+                                onClick={() => void handleCreateProjectSession(p.id)}
+                              >
+                                <Plus size={13} />
                               </button>
                             </div>
                           </div>
@@ -1460,6 +1807,9 @@ export function App() {
                             <div className="project-sessions">
                               {visible.map((s) => {
                                 const isActive = activeSession?.id === s.id && isActiveProject;
+                                const isEditing = editingSessionId === s.id;
+                                const isSessPinned = pinnedSessionIds.has(s.id);
+                                const isSessMenuOpen = sidebarMenu?.kind === "session" && sidebarMenu.session.id === s.id;
                                 const isSessRunning = runningSessionIds?.has(s.id);
                                 const needsApproval = approvalQueue.some((req) => req.runId === s.id);
                                 const sessEvents = liveEventsBySession?.[s.id] || [];
@@ -1469,7 +1819,7 @@ export function App() {
                                 return (
                                   <div
                                     key={s.id}
-                                    className={`history-item ${isActive ? "active" : ""}`}
+                                    className={`history-item ${isActive ? "active" : ""} ${isSessMenuOpen ? "menu-open" : ""}`}
                                     role="button"
                                     tabIndex={0}
                                     onClick={() => void openProjectSession(p.id, s.id)}
@@ -1480,33 +1830,66 @@ export function App() {
                                       }
                                     }}
                                   >
-                                    <MessageSquare size={12} style={{ flexShrink: 0 }} />
-                                    <span className="history-item-label">{s.title || "Untitled task"}</span>
-                                    {needsApproval ? (
-                                      <span className="session-live-badge approval" title="Waiting for command approval">
-                                        Approval
-                                      </span>
-                                    ) : isSessRunning ? (
-                                      <span className="session-live-badge running" title="Agent run in progress">
-                                        <span className="session-live-dot" />
-                                        {stepTotal > 0 ? `${stepDone}/${stepTotal}` : "Running"}
-                                      </span>
-                                    ) : isActive && diff.length > 0 ? (
-                                      <span className="session-live-badge diff" title={`${diff.length} changed file(s)`}>
-                                        {diff.length}Δ
-                                      </span>
+                                    {isEditing ? (
+                                      <input
+                                        className="input"
+                                        style={{ padding: "2px 6px", fontSize: "0.8rem", width: "100%" }}
+                                        value={editingSessionTitle}
+                                        autoFocus
+                                        onChange={(e) => setEditingSessionTitle(e.target.value)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter") handleCommitRename();
+                                          else if (e.key === "Escape") {
+                                            setEditingSessionId(null);
+                                            setEditingSessionProjectId(null);
+                                          }
+                                        }}
+                                        onBlur={handleCommitRename}
+                                        onClick={(e) => e.stopPropagation()}
+                                      />
                                     ) : (
-                                      <span className="session-time">{relativeTime(s.updatedAt || s.createdAt)}</span>
+                                      <>
+                                        <MessageSquare size={12} style={{ flexShrink: 0 }} />
+                                        <span className="history-item-label">{s.title || "Untitled task"}</span>
+                                        {isSessPinned && <Pin size={10} className="sidebar-pin-indicator" aria-label="Pinned conversation" />}
+                                        {needsApproval ? (
+                                          <span className="session-live-badge approval" title="Waiting for command approval">
+                                            Approval
+                                          </span>
+                                        ) : isSessRunning ? (
+                                          <span className="session-live-badge running" title="Agent run in progress">
+                                            <span className="session-live-dot" />
+                                            {stepTotal > 0 ? `${stepDone}/${stepTotal}` : "Running"}
+                                          </span>
+                                        ) : isActive && diff.length > 0 ? (
+                                          <span className="session-live-badge diff" title={`${diff.length} changed file(s)`}>
+                                            {diff.length}Δ
+                                          </span>
+                                        ) : (
+                                          <span className="session-time">{relativeTime(s.updatedAt || s.createdAt)}</span>
+                                        )}
+                                        <div className="history-actions" onClick={(e) => e.stopPropagation()}>
+                                          <button
+                                            type="button"
+                                            className={`btn btn-icon-sm btn-ghost sidebar-row-menu-btn ${isSessMenuOpen ? "active" : ""}`}
+                                            title="Conversation options"
+                                            aria-label="Conversation options"
+                                            aria-haspopup="menu"
+                                            aria-expanded={isSessMenuOpen}
+                                            onClick={(e) => {
+                                              const rect = e.currentTarget.getBoundingClientRect();
+                                              setSidebarMenu((curr) =>
+                                                curr?.kind === "session" && curr.session.id === s.id
+                                                  ? null
+                                                  : { kind: "session", project: p, session: s, anchorRect: rect }
+                                              );
+                                            }}
+                                          >
+                                            <MoreVertical size={13} />
+                                          </button>
+                                        </div>
+                                      </>
                                     )}
-                                    <div className="history-actions" onClick={(e) => e.stopPropagation()}>
-                                      <button
-                                        className="btn btn-icon-sm btn-ghost"
-                                        title="Delete session"
-                                        onClick={() => void handleDeleteSession(p.id, s.id)}
-                                      >
-                                        <Trash2 size={12} />
-                                      </button>
-                                    </div>
                                   </div>
                                 );
                               })}
@@ -1527,53 +1910,7 @@ export function App() {
                         </div>
                       );
                     })}
-                  </>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 1, marginTop: 4 }}>
-                    {visibleFiles.map((entry: FileEntry) => {
-                      const isFolder = entry.kind === "folder";
-                      const isOpen = expandedFolders.has(entry.path);
-                      const isSelected = activeFile === entry.path;
-                      const parts = entry.path.split("/");
-                      const name = parts[parts.length - 1] || entry.path;
-                      const depth = Math.max(0, parts.length - 1);
-                      return (
-                        <button
-                          key={entry.path}
-                          type="button"
-                          className={`tree-row ${isSelected ? "active" : ""}`}
-                          style={{ paddingLeft: `${8 + depth * 12}px` }}
-                          onClick={() => {
-                            if (isFolder) {
-                              toggleFolder(entry.path);
-                            } else {
-                              void openFile(entry.path);
-                              setCodeRightSidebarOpen(true);
-                              setCodeRightSidebarTab("editor");
-                            }
-                          }}
-                        >
-                          <span className="twist">
-                            {isFolder ? (isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />) : null}
-                          </span>
-                          <span className="ficon">
-                            {isFolder ? <Folder size={13} /> : fileIcon(name)}
-                          </span>
-                          <span className="fname">{name}</span>
-                          {!isFolder && gitStatus[entry.path] && (
-                            <span
-                              className={`tree-git-badge git-${gitStatus[entry.path].trim().charAt(0).toLowerCase()}`}
-                              style={{ marginLeft: "auto", fontSize: 10, fontWeight: 600, opacity: 0.85, paddingRight: 4 }}
-                              title={`Git status: ${gitStatus[entry.path]}`}
-                            >
-                              {gitStatus[entry.path]}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                </>
               </div>
             )}
 
@@ -1676,6 +2013,7 @@ export function App() {
                   contextUsage={getSessionContextUsage(home.activeSession)}
                   activeSessionId={home.activeSession?.id}
                   sessionTitle={home.activeSession?.title}
+                  onRefreshActiveSession={() => (home.activeSession?.id ? home.selectChat(home.activeSession.id) : undefined)}
                   appPanels={appPanelsByMode.home}
                   appPanelRequest={homeAppPanelRequest}
                   appPanelSessionId={home.activeSession?.id || "default"}
@@ -1754,8 +2092,10 @@ export function App() {
                           setCodeRightSidebarTab("diff");
                         }}
                         onOpenEditor={() => {
+                          setFilesTabOpen(true);
                           setCodeRightSidebarOpen(true);
-                          setCodeRightSidebarTab("editor");
+                          setCodeRightSidebarTab("files");
+                          if (!codeSidebarExpanded && activeFile) ensureFilesSplitWidth();
                         }}
                         onOpenTerminal={() => {
                           setTerminalTabOpen(true);
@@ -1776,7 +2116,7 @@ export function App() {
                           setCodeRightSidebarOpen((prev) => {
                             const next = !prev;
                             if (next) {
-                              if (!inspectorTabOpen && !diffTabOpen && !terminalTabOpen && codeBrowserTabs.length === 0 && !agentBrowserTab.active && openFiles.length === 0 && !codeSelectedArtifact) {
+                              if (!inspectorTabOpen && !filesTabOpen && !diffTabOpen && !terminalTabOpen && codeBrowserTabs.length === 0 && !agentBrowserTab.active && !codeSelectedArtifact && !memoryTabOpen && !contextTabOpen) {
                                 setInspectorTabOpen(true);
                                 setCodeRightSidebarTab("inspector");
                               }
@@ -1797,8 +2137,10 @@ export function App() {
                       <AgentView
                         hasProject={Boolean(activeProject)}
                         projectName={activeProject?.name}
+                        projectRoot={activeProject?.root}
                         gitBranch={gitBranch || undefined}
                         onOpenProject={openProjectFromDialog}
+                        onRefreshActiveSession={refreshActiveSession}
                         activeFile={activeFile}
                         messages={currentMessages}
                         draft={draft}
@@ -1823,8 +2165,10 @@ export function App() {
                           setCodeRightSidebarTab("diff");
                         }}
                         onOpenEditor={() => {
+                          setFilesTabOpen(true);
                           setCodeRightSidebarOpen(true);
-                          setCodeRightSidebarTab("editor");
+                          setCodeRightSidebarTab("files");
+                          if (!codeSidebarExpanded && activeFile) ensureFilesSplitWidth();
                         }}
                         onOpenTerminal={() => {
                           setTerminalTabOpen(true);
@@ -1871,7 +2215,12 @@ export function App() {
                         onOpenImage={openImagePreview}
                         onOpenAttachment={(a) => setAttachmentPreview(a)}
                         onOpenArtifact={(art) => {
-                          setCodeSelectedArtifact(art.path || art.filename || art.name);
+                          const target = resolveWorkspaceArtifactPath(
+                            art.path || art.filename || art.name,
+                            files,
+                            activeProject?.root
+                          );
+                          setCodeSelectedArtifact(target);
                           setCodeRightSidebarTab("artifact");
                           setCodeRightSidebarOpen(true);
                         }}
@@ -1885,8 +2234,10 @@ export function App() {
                         activeSession={activeSession}
                         onOpenFile={(filePath) => {
                           void openFileAtLine(filePath, 1, 1);
+                          setFilesTabOpen(true);
                           setCodeRightSidebarOpen(true);
-                          setCodeRightSidebarTab("editor");
+                          setCodeRightSidebarTab("files");
+                          if (!codeSidebarExpanded) ensureFilesSplitWidth();
                         }}
                         onSteer={(msg?: string) => void steerSession(msg)}
                         isolateWorktree={isolateWorktree}
@@ -1953,70 +2304,32 @@ export function App() {
                               </div>
                             )}
 
-                            {openFiles.length > 0 ? (
-                              openFiles.map((filePath) => (
-                                <div
-                                  key={filePath}
-                                  role="button"
-                                  tabIndex={0}
-                                  className={`sidebar-tab ${codeRightSidebarTab === "editor" && activeFile === filePath ? "active" : ""}`}
-                                  onClick={() => {
-                                    if (activeFile !== filePath) void openFile(filePath);
-                                    setCodeRightSidebarTab("editor");
+                            {filesTabOpen && (
+                              <div
+                                role="button"
+                                tabIndex={0}
+                                className={`sidebar-tab ${codeRightSidebarTab === "files" ? "active" : ""}`}
+                                onClick={() => setCodeRightSidebarTab("files")}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") setCodeRightSidebarTab("files");
+                                }}
+                                title="Workspace Files & Editor (auto-updating)"
+                              >
+                                <Folder size={12} />
+                                <span className="sidebar-tab-text">Files</span>
+                                {workspaceFileCount > 0 && <span className="sidebar-tab-badge">{workspaceFileCount}</span>}
+                                <button
+                                  type="button"
+                                  className="sidebar-tab-close-btn"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    closeSidebarTab("files");
                                   }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter" || e.key === " ") {
-                                      if (activeFile !== filePath) void openFile(filePath);
-                                      setCodeRightSidebarTab("editor");
-                                    }
-                                  }}
-                                  title={filePath}
+                                  title="Close Files"
                                 >
-                                  <FileCode2 size={12} />
-                                  <span className="sidebar-tab-text">{filePath.split("/").pop() || filePath}</span>
-                                  {dirtyFiles?.[filePath] && (
-                                    <span className="monaco-dirty-dot" title="Unsaved changes" style={{ marginLeft: 4 }}>●</span>
-                                  )}
-                                  <button
-                                    type="button"
-                                    className="sidebar-tab-close-btn"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      closeSidebarTab("editor", filePath);
-                                    }}
-                                    title={`Close ${filePath.split("/").pop()}`}
-                                  >
-                                    <X size={11} />
-                                  </button>
-                                </div>
-                              ))
-                            ) : (
-                              codeRightSidebarTab === "editor" && (
-                                <div
-                                  role="button"
-                                  tabIndex={0}
-                                  className="sidebar-tab active"
-                                  onClick={() => setCodeRightSidebarTab("editor")}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter" || e.key === " ") setCodeRightSidebarTab("editor");
-                                  }}
-                                  title="Editor"
-                                >
-                                  <FileCode2 size={12} />
-                                  <span className="sidebar-tab-text">Editor</span>
-                                  <button
-                                    type="button"
-                                    className="sidebar-tab-close-btn"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      closeSidebarTab("editor");
-                                    }}
-                                    title="Close Editor"
-                                  >
-                                    <X size={11} />
-                                  </button>
-                                </div>
-                              )
+                                  <X size={11} />
+                                </button>
+                              </div>
                             )}
 
                             {diffTabOpen && (
@@ -2185,6 +2498,33 @@ export function App() {
                               </div>
                             )}
 
+                            {contextTabOpen && (
+                              <div
+                                role="button"
+                                tabIndex={0}
+                                className={`sidebar-tab ${codeRightSidebarTab === "context" ? "active" : ""}`}
+                                onClick={() => setCodeRightSidebarTab("context")}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") setCodeRightSidebarTab("context");
+                                }}
+                                title="Context window"
+                              >
+                                <Gauge size={12} />
+                                <span className="sidebar-tab-text">Context</span>
+                                <button
+                                  type="button"
+                                  className="sidebar-tab-close-btn"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    closeSidebarTab("context");
+                                  }}
+                                  title="Close Context"
+                                >
+                                  <X size={11} />
+                                </button>
+                              </div>
+                            )}
+
                             {appPanelsByMode.code.map((panelAppId) => {
                               const meta = getAppPluginMeta(panelAppId);
                               if (!meta) return null;
@@ -2267,6 +2607,19 @@ export function App() {
                                     type="button"
                                     className="sidebar-tab-add-item"
                                     onClick={() => {
+                                      setFilesTabOpen(true);
+                                      setCodeRightSidebarTab("files");
+                                      setCodeRightSidebarOpen(true);
+                                      setShowAddTabMenu(false);
+                                    }}
+                                  >
+                                    <Folder size={13} />
+                                    <span>Files</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="sidebar-tab-add-item"
+                                    onClick={() => {
                                       setTerminalTabOpen(true);
                                       setCodeRightSidebarTab("terminal");
                                       setCodeRightSidebarOpen(true);
@@ -2290,18 +2643,6 @@ export function App() {
                                     type="button"
                                     className="sidebar-tab-add-item"
                                     onClick={() => {
-                                      setCodeRightSidebarTab("editor");
-                                      setCodeRightSidebarOpen(true);
-                                      setShowAddTabMenu(false);
-                                    }}
-                                  >
-                                    <FileCode2 size={13} />
-                                    <span>Editor</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="sidebar-tab-add-item"
-                                    onClick={() => {
                                       setMemoryTabOpen(true);
                                       setCodeRightSidebarTab("memory");
                                       setCodeRightSidebarOpen(true);
@@ -2310,6 +2651,19 @@ export function App() {
                                   >
                                     <Brain size={13} />
                                     <span>Memory</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="sidebar-tab-add-item"
+                                    onClick={() => {
+                                      setContextTabOpen(true);
+                                      setCodeRightSidebarTab("context");
+                                      setCodeRightSidebarOpen(true);
+                                      setShowAddTabMenu(false);
+                                    }}
+                                  >
+                                    <Gauge size={13} />
+                                    <span>Context</span>
                                   </button>
                                 </div>,
                                 document.body
@@ -2360,7 +2714,11 @@ export function App() {
                                 setDiffTabOpen(true);
                                 setCodeRightSidebarTab("diff");
                               }}
-                              onOpenEditor={() => setCodeRightSidebarTab("editor")}
+                              onOpenFiles={() => {
+                                setFilesTabOpen(true);
+                                setCodeRightSidebarTab("files");
+                                setCodeRightSidebarOpen(true);
+                              }}
                               onOpenTerminal={() => {
                                 setTerminalTabOpen(true);
                                 setCodeRightSidebarTab("terminal");
@@ -2372,6 +2730,11 @@ export function App() {
                                 setMemoryTabOpen(true);
                                 setCodeRightSidebarTab("memory");
                               }}
+                              onOpenContext={() => {
+                                setContextTabOpen(true);
+                                setCodeRightSidebarTab("context");
+                                setCodeRightSidebarOpen(true);
+                              }}
                               onNavigateUrl={(url) => {
                                 addUserBrowserTab(url);
                               }}
@@ -2379,27 +2742,63 @@ export function App() {
                             />
                           </div>
 
-                          {/* Sidebar Tab 2: Code Editor */}
-                          {(openFiles.length > 0 || codeRightSidebarTab === "editor") && (
+                          {/* Sidebar Tab 1b: Unified Workspace Files + Editor Split */}
+                          {filesTabOpen && (
                             <div
                               style={{
-                                display: codeRightSidebarTab === "editor" ? "flex" : "none",
+                                display: codeRightSidebarTab === "files" ? "flex" : "none",
                                 flex: 1,
                                 minHeight: 0,
                                 width: "100%",
                                 height: "100%",
+                                overflow: "hidden",
                               }}
                             >
-                              <MonacoEditorView
+                              <CodeFilesPanel
+                                projectName={activeProject?.name}
+                                files={files}
+                                visibleFiles={visibleFiles}
+                                expandedFolders={expandedFolders}
                                 activeFile={activeFile}
-                                openFiles={openFiles}
-                                setActiveFile={setActiveFile}
-                                setOpenFiles={setOpenFiles}
-                                content={fileContent}
-                                setContent={setFileContent}
-                                dirty={dirty}
-                                save={() => void saveFile()}
-                                revealLocation={revealLocation}
+                                gitStatus={gitStatus}
+                                onToggleFolder={toggleFolder}
+                                onCollapseAll={collapseAllFolders}
+                                onOpenFile={handleOpenCodeFile}
+                                onRefresh={() => void refreshWorkspaceFiles()}
+                                hasOpenFile={Boolean(activeFile)}
+                                treeCollapsed={filesTreeCollapsed}
+                                onToggleTreeCollapsed={() => setFilesTreeCollapsed((prev) => !prev)}
+                                editorNode={
+                                  <Suspense fallback={null}>
+                                    <MonacoEditorView
+                                      activeFile={activeFile}
+                                      openFiles={openFiles}
+                                      setActiveFile={setActiveFile}
+                                      setOpenFiles={setOpenFiles}
+                                      content={fileContent}
+                                      setContent={setFileContent}
+                                      dirty={dirty}
+                                      dirtyFiles={dirtyFiles}
+                                      save={() => void saveFile()}
+                                      onSelectFile={(fp) => void openFile(fp)}
+                                      onCloseFile={handleCloseOpenFile}
+                                      leadingControl={
+                                        filesTreeCollapsed ? (
+                                          <button
+                                            type="button"
+                                            className="code-files-icon-btn"
+                                            onClick={() => setFilesTreeCollapsed(false)}
+                                            title="Show file tree"
+                                            aria-label="Show file tree"
+                                          >
+                                            <PanelLeft size={13} />
+                                          </button>
+                                        ) : null
+                                      }
+                                      revealLocation={revealLocation}
+                                    />
+                                  </Suspense>
+                                }
                               />
                             </div>
                           )}
@@ -2457,8 +2856,10 @@ export function App() {
                                 isVisible={codeRightSidebarTab === "terminal"}
                                 onOpenFileAtLine={(filePath, line, col) => {
                                   void openFileAtLine(filePath, line, col);
+                                  setFilesTabOpen(true);
                                   setCodeRightSidebarOpen(true);
-                                  setCodeRightSidebarTab("editor");
+                                  setCodeRightSidebarTab("files");
+                                  if (!codeSidebarExpanded) ensureFilesSplitWidth();
                                 }}
                                 onFixInAgent={(selection) => {
                                   const prompt = `Fix this terminal error:\n\`\`\`\n${selection.slice(0, 4000)}\n\`\`\``;
@@ -2565,7 +2966,7 @@ export function App() {
                                     setCodeRightSidebarTab("inspector");
                                   }}
                                   onDownload={(path: string) => {
-                                    void (api.downloadWorkspaceFile ? api.downloadWorkspaceFile(path) : api.downloadHomeFile(path));
+                                    void api.downloadWorkspaceFile?.(path);
                                   }}
                                   onRefine={(prompt: string) => void submit(prompt)}
                                 />
@@ -2591,6 +2992,34 @@ export function App() {
                                 session={activeSession}
                                 onRemoveFact={(fact) => void removeProjectFact(fact)}
                                 onClearSessionMemory={() => void clearSessionMemory()}
+                              />
+                            </div>
+                          )}
+
+                          {/* Sidebar Tab: Context window */}
+                          {contextTabOpen && (
+                            <div
+                              style={{
+                                display: codeRightSidebarTab === "context" ? "flex" : "none",
+                                flexDirection: "column",
+                                flex: 1,
+                                minHeight: 0,
+                                width: "100%",
+                                height: "100%",
+                                overflow: "hidden",
+                              }}
+                            >
+                              <ContextPanel
+                                contextUsage={currentSessionContextUsage}
+                                sessionUsage={currentSessionUsage}
+                                activeSession={activeSession}
+                                activeSessionId={activeSession?.id}
+                                providerId={selectedProviderId}
+                                model={selectedModel}
+                                providers={providers}
+                                definitions={providerDefinitions}
+                                running={running}
+                                onCompacted={refreshActiveSession}
                               />
                             </div>
                           )}
@@ -2717,6 +3146,7 @@ export function App() {
                   })}
                   audioOverviews={notebook.audioOverviews}
                   generatingAudio={notebook.generatingAudio}
+                  audioSteps={notebook.activeNotebook ? notebook.stepsByChat[`nbaudio:${notebook.activeNotebook.id}`] || [] : []}
                   onGenerateAudio={(topic) => void notebook.generateAudioOverview(topic, selectedProviderId, selectedModel)}
                   onDeleteAudio={(audio) => setConfirmDialog({
                     title: `Delete audio overview "${audio.title}"?`,
@@ -2970,7 +3400,10 @@ export function App() {
           onOpenContextTab={(tab) => {
             if (area !== "code") void enterCode();
             setCodeRightSidebarOpen(true);
-            if (tab === "diff") {
+            if (tab === "files") {
+              setFilesTabOpen(true);
+              setCodeRightSidebarTab("files");
+            } else if (tab === "diff") {
               setDiffTabOpen(true);
               setCodeRightSidebarTab("diff");
             } else if (tab === "terminal") {
@@ -3193,7 +3626,7 @@ export function App() {
                 className="btn btn-secondary"
                 onClick={() => {
                   const id = userQuestion.id;
-                  setUserQuestion(null);
+                  setUserQuestionQueue((prev) => prev.filter((item) => item.id !== id));
                   void (api as unknown as { resolveUserQuestion: (id: string, a: null, c: boolean) => Promise<unknown> }).resolveUserQuestion(id, null, true);
                 }}
               >
@@ -3204,7 +3637,7 @@ export function App() {
                 onClick={() => {
                   const id = userQuestion.id;
                   const answers = { ...questionAnswers };
-                  setUserQuestion(null);
+                  setUserQuestionQueue((prev) => prev.filter((item) => item.id !== id));
                   void (api as unknown as { resolveUserQuestion: (id: string, a: Record<string, string>) => Promise<unknown> }).resolveUserQuestion(id, answers);
                 }}
               >
@@ -3270,6 +3703,7 @@ export function App() {
           title={confirmDialog.title}
           message={confirmDialog.message}
           confirmLabel={confirmDialog.confirmLabel}
+          danger={confirmDialog.danger}
           onConfirm={() => {
             confirmDialog.onConfirm();
             setConfirmDialog(null);
@@ -3299,6 +3733,17 @@ export function App() {
 
       {/* Background Agent Webviews Host for real in-browser navigation & inspection */}
       <AgentBrowserHost />
+
+      {sidebarMenu && (
+        <SidebarContextMenu
+          anchorRect={sidebarMenu.anchorRect}
+          items={sidebarMenuItems}
+          onClose={() => setSidebarMenu(null)}
+        />
+      )}
+
+      {/* Global Vault unlock + fill-confirmation prompts (metadata only) */}
+      <VaultPromptHost />
     </div>
   );
 }

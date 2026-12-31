@@ -70,6 +70,70 @@ type Feedback = {
   message: string;
 };
 
+type DesktopAppExternalMcpStatus = {
+  serverId: string;
+  serverName: string;
+  presetId: string;
+  presetLabel: string;
+  transport: "stdio" | "http" | "sse";
+  target: string;
+  configured: boolean;
+  enabled: boolean;
+  requiresAuth: boolean;
+  setupHint: string;
+  docsUrl?: string;
+  matchedCustomServer?: boolean;
+};
+
+type DesktopAppMcpField = {
+  key: string;
+  target: "env" | "header";
+  label: string;
+  placeholder?: string;
+  help?: string;
+  secret?: boolean;
+  required?: boolean;
+  prefix?: string;
+};
+
+type DesktopAppMcpPresetOption = {
+  id: string;
+  label: string;
+  description: string;
+  transport: "stdio" | "http" | "sse";
+  command?: string;
+  args?: string[];
+  url?: string;
+  defaultEnv?: Record<string, string>;
+  defaultHeaders?: Record<string, string>;
+  requiresAuth: boolean;
+  fields: DesktopAppMcpField[];
+  setupHint: string;
+  docsUrl?: string;
+};
+
+type DesktopAppMcpConfigState = {
+  app: DesktopApp;
+  spec: {
+    appId: string;
+    serverId: string;
+    serverName: string;
+    defaultPresetId: string;
+    presets: DesktopAppMcpPresetOption[];
+  };
+  presetId: string;
+  fieldValues: Record<string, string>;
+  storedFields: Record<string, boolean>;
+  showAdvanced: boolean;
+  customUrl: string;
+  customCommand: string;
+  customArgsText: string;
+  testing: boolean;
+  saving: boolean;
+  testResult: { ok: boolean; tools: string[]; error?: string } | null;
+  error: string | null;
+};
+
 type DesktopApp = {
   id: string;
   name: string;
@@ -86,6 +150,7 @@ type DesktopApp = {
   opensFiles: boolean;
   vaults?: string[];
   mcpServer?: { id: string; title: string; description: string; tools: string[] };
+  externalMcp?: DesktopAppExternalMcpStatus;
   modes?: string[];
 };
 
@@ -106,8 +171,9 @@ function desktopAppIcon(appId: string, size = 18) {
       return <Library size={size} />;
     case "pdf":
       return <FileText size={size} />;
+    case "design":
+      return <PencilRuler size={size} />;
     case "linkedin":
-    case "figma":
       return <Globe size={size} />;
     case "freecad":
       return <Boxes size={size} />;
@@ -401,6 +467,8 @@ export function PluginMarketplace({
   const [installChecking, setInstallChecking] = useState(false);
   const [installPageOpened, setInstallPageOpened] = useState(false);
   const [copiedCommand, setCopiedCommand] = useState(false);
+  const [mcpConfigModal, setMcpConfigModal] = useState<DesktopAppMcpConfigState | null>(null);
+  const [mcpConfigLoading, setMcpConfigLoading] = useState(false);
 
   const isCustomRegistry = Boolean(
     registryUrl.trim() && registryUrl.trim() !== DEFAULT_PLUGIN_REGISTRY_URL
@@ -521,6 +589,142 @@ export function PluginMarketplace({
     } catch { /* clipboard unavailable — command stays selectable */ }
   }
 
+  async function openMcpConfigModal(app: DesktopApp) {
+    if (typeof api.getDesktopAppMcpConfig !== "function") return;
+    setMcpConfigLoading(true);
+    setFeedback(null);
+    try {
+      const cfg = await api.getDesktopAppMcpConfig(app.id);
+      const activePreset =
+        cfg.spec.presets.find((preset) => preset.id === cfg.presetId) || cfg.spec.presets[0];
+      const fieldValues: Record<string, string> = {};
+      for (const field of activePreset.fields) {
+        if (field.secret === false) {
+          const raw = field.target === "header" ? cfg.server?.headers?.[field.key] : cfg.server?.env?.[field.key];
+          if (raw) fieldValues[field.key] = raw;
+        }
+      }
+      setMcpConfigModal({
+        app,
+        spec: cfg.spec,
+        presetId: activePreset.id,
+        fieldValues,
+        storedFields: cfg.storedFields || {},
+        showAdvanced: false,
+        customUrl: cfg.server?.transport !== "stdio" ? cfg.server?.url || activePreset.url || "" : activePreset.url || "",
+        customCommand: cfg.server?.transport === "stdio" ? cfg.server?.command || activePreset.command || "" : activePreset.command || "",
+        customArgsText:
+          cfg.server?.transport === "stdio" && cfg.server?.args?.length
+            ? cfg.server.args.join("\n")
+            : (activePreset.args || []).join("\n"),
+        testing: false,
+        saving: false,
+        testResult: null,
+        error: null,
+      });
+    } catch (error) {
+      setFeedback({
+        type: "error",
+        message: error instanceof Error ? error.message : `Could not load MCP settings for ${app.name}.`,
+      });
+    } finally {
+      setMcpConfigLoading(false);
+    }
+  }
+
+  function selectMcpPreset(nextPresetId: string) {
+    setMcpConfigModal((prev) => {
+      if (!prev) return prev;
+      const preset = prev.spec.presets.find((entry) => entry.id === nextPresetId);
+      if (!preset) return prev;
+      return {
+        ...prev,
+        presetId: preset.id,
+        customUrl: preset.url || "",
+        customCommand: preset.command || "",
+        customArgsText: (preset.args || []).join("\n"),
+        testResult: null,
+        error: null,
+      };
+    });
+  }
+
+  function buildMcpConfigPayload(state: DesktopAppMcpConfigState) {
+    const preset = state.spec.presets.find((entry) => entry.id === state.presetId) || state.spec.presets[0];
+    const trimmedArgs = state.customArgsText
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const useAdvanced = state.showAdvanced;
+    return {
+      appId: state.app.id,
+      presetId: preset.id,
+      fieldValues: state.fieldValues,
+      ...(useAdvanced
+        ? preset.transport === "stdio"
+          ? {
+              transport: "stdio" as const,
+              command: state.customCommand.trim() || preset.command,
+              args: trimmedArgs,
+            }
+          : {
+              transport: preset.transport,
+              url: state.customUrl.trim() || preset.url,
+            }
+        : {}),
+    };
+  }
+
+  async function handleTestMcpConfig() {
+    if (!mcpConfigModal) return;
+    setMcpConfigModal((prev) => (prev ? { ...prev, testing: true, testResult: null, error: null } : prev));
+    try {
+      const result = await api.testDesktopAppMcpConfig(buildMcpConfigPayload(mcpConfigModal));
+      setMcpConfigModal((prev) => (prev ? { ...prev, testing: false, testResult: result } : prev));
+    } catch (error) {
+      setMcpConfigModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              testing: false,
+              error: error instanceof Error ? error.message : "MCP connection test failed.",
+            }
+          : prev
+      );
+    }
+  }
+
+  async function handleSaveMcpConfig() {
+    if (!mcpConfigModal) return;
+    setMcpConfigModal((prev) => (prev ? { ...prev, saving: true, error: null } : prev));
+    try {
+      const preset =
+        mcpConfigModal.spec.presets.find((entry) => entry.id === mcpConfigModal.presetId) ||
+        mcpConfigModal.spec.presets[0];
+      const list = await api.saveDesktopAppMcpConfig({
+        ...buildMcpConfigPayload(mcpConfigModal),
+        enabled: true,
+      });
+      if (Array.isArray(list)) setApps(list as DesktopApp[]);
+      const appName = mcpConfigModal.app.name;
+      setMcpConfigModal(null);
+      setFeedback({
+        type: "success",
+        message: `"${appName}" MCP server saved and enabled (${preset.label}). Tools load on the next agent run.`,
+      });
+    } catch (error) {
+      setMcpConfigModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              saving: false,
+              error: error instanceof Error ? error.message : "Could not save MCP settings.",
+            }
+          : prev
+      );
+    }
+  }
+
   async function handleConnectApp(app: DesktopApp) {
     if (!app.installed) {
       openInstallModal(app);
@@ -530,14 +734,29 @@ export function PluginMarketplace({
     setFeedback(null);
     try {
       const list = await api.connectDesktopApp(app.id);
-      if (Array.isArray(list)) setApps(list as DesktopApp[]);
-      setFeedback({
-        type: "success",
-        message:
-          app.id === "obsidian"
-            ? `"${app.name}" connected. The agent can now search, read, and write notes in your vaults.`
-            : `"${app.name}" connected. The agent can now open files in ${app.name}.`,
-      });
+      const nextList = Array.isArray(list) ? (list as DesktopApp[]) : [];
+      if (nextList.length) setApps(nextList);
+      const refreshed = nextList.find((entry) => entry.id === app.id);
+      if (refreshed?.externalMcp && (!refreshed.externalMcp.configured || !refreshed.externalMcp.enabled)) {
+        setFeedback({
+          type: "info",
+          message: `Finish setting up ${app.name}'s MCP server to enable its tools.`,
+        });
+        void openMcpConfigModal(refreshed);
+      } else if (refreshed?.externalMcp) {
+        setFeedback({
+          type: "success",
+          message: `"${app.name}" connected via MCP (${refreshed.externalMcp.presetLabel}).`,
+        });
+      } else {
+        setFeedback({
+          type: "success",
+          message:
+            app.id === "obsidian"
+              ? `"${app.name}" connected. The agent can now search, read, and write notes in your vaults.`
+              : `"${app.name}" connected. The agent can now use ${app.name}.`,
+        });
+      }
     } catch (error) {
       setFeedback({
         type: "error",
@@ -1007,159 +1226,238 @@ export function PluginMarketplace({
   const renderAppRow = (app: DesktopApp) => {
     const isBusy = appBusy === app.id;
     const statusLabel = app.connected ? "Connected" : app.installed ? "Installed" : "Not installed";
+    const appModes = normalizeAppModeList(app.modes);
+    const hasMetaFooter = Boolean(app.mcpServer || (app.vaults && app.vaults.length > 0));
+    const extNeedsSetup = Boolean(
+      app.externalMcp && app.connected && (!app.externalMcp.configured || !app.externalMcp.enabled)
+    );
+    const hasAnyMcp = Boolean(app.mcpServer || app.externalMcp);
+    const mcpPillTitle = app.mcpServer
+      ? `MCP server: ${app.mcpServer.id} — ${app.mcpServer.description}`
+      : app.externalMcp
+        ? extNeedsSetup
+          ? `MCP server needs setup — ${app.externalMcp.setupHint}`
+          : `MCP server: ${app.externalMcp.serverName} (${app.externalMcp.presetLabel})`
+        : "";
+    const triggerPrimaryAction = () => {
+      if (!app.installed) {
+        openInstallModal(app);
+      } else if (!app.connected) {
+        void handleConnectApp(app);
+      } else if (extNeedsSetup) {
+        void openMcpConfigModal(app);
+      } else if (app.mcpServer && onOpenAppPanel) {
+        onOpenAppPanel(app.id, appModes);
+      } else if (onUseAppWithAgent) {
+        onUseAppWithAgent(app.id, app.name, appModes);
+      } else {
+        void handleLaunchApp(app);
+      }
+    };
     return (
       <div
         key={app.id}
         className={`mkt-row mkt-app-row${app.connected ? " installed" : ""}`}
         role="button"
         tabIndex={0}
-        onClick={() => {
-          if (!app.installed) openInstallModal(app);
-          else if (!app.connected) void handleConnectApp(app);
-        }}
+        onClick={triggerPrimaryAction}
         onKeyDown={(event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
           event.preventDefault();
-          if (!app.installed) openInstallModal(app);
-          else if (!app.connected) void handleConnectApp(app);
+          triggerPrimaryAction();
         }}
         aria-label={`${app.name} — ${statusLabel}`}
         title={app.description}
       >
-        <div className={`mkt-row-icon app-${app.id}`}>{desktopAppIcon(app.id)}</div>
-        <div className="mkt-row-info">
-          <div className="mkt-row-title-line">
-            <span className="mkt-row-name">{app.name}</span>
-            <span className={`mkt-status-pill ${app.connected ? "connected" : app.installed ? "installed" : "missing"}`}>
-              {app.connected && <Check size={10} />}
-              {statusLabel}
-            </span>
-            {app.mcpServer && (
-              <span
-                className="mkt-mcp-pill"
-                title={`MCP server: ${app.mcpServer.id} — ${app.mcpServer.description}`}
+        <div className="mkt-app-card-main">
+          <div className={`mkt-row-icon app-${app.id}`}>{desktopAppIcon(app.id)}</div>
+          <div className="mkt-row-info">
+            <div className="mkt-row-title-line">
+              <span className="mkt-row-name">{app.name}</span>
+              <span className={`mkt-status-pill ${app.connected ? "connected" : app.installed ? "installed" : "missing"}`}>
+                {app.connected && <Check size={10} />}
+                {statusLabel}
+              </span>
+              {hasAnyMcp && (() => {
+                const shortPreset = app.externalMcp && !extNeedsSetup
+                  ? app.externalMcp.presetId === "local-desktop"
+                    ? "Desktop"
+                    : app.externalMcp.presetId === "remote-official"
+                      ? "Remote"
+                      : app.externalMcp.presetId === "stdio-token"
+                        ? "API Key"
+                        : app.externalMcp.presetId === "local-sse"
+                          ? "Legacy SSE"
+                          : app.externalMcp.matchedCustomServer
+                            ? "Custom"
+                            : ""
+                  : "";
+                return (
+                  <span
+                    className={`mkt-mcp-pill${extNeedsSetup ? " needs-setup" : ""}`}
+                    title={mcpPillTitle}
+                  >
+                    {extNeedsSetup ? "MCP · Setup" : shortPreset ? `MCP · ${shortPreset}` : "MCP"}
+                  </span>
+                );
+              })()}
+            </div>
+            <p className="mkt-row-desc mkt-app-desc">{app.description}</p>
+          </div>
+          <div className="mkt-row-actions" onClick={(event) => event.stopPropagation()}>
+            {!app.installed && (
+              <button
+                type="button"
+                className="mkt-action-btn install"
+                onClick={() => openInstallModal(app)}
+                title={`Install ${app.name}`}
               >
-                MCP
-              </span>
+                <Download size={12} />
+                <span>Install</span>
+              </button>
             )}
-            {app.mcpServer && (
-              <span className="mkt-mode-chips" role="group" aria-label={`${app.name} modes`}>
-                {APP_PLUGIN_MODE_ORDER.map((mode) => {
-                  const modes = normalizeAppModeList(app.modes);
-                  const active = modes.includes(mode);
-                  return (
+            {app.installed && !app.connected && (
+              <button
+                type="button"
+                className="mkt-action-btn accent"
+                onClick={() => void handleConnectApp(app)}
+                disabled={isBusy}
+                title={`Connect ${app.name}`}
+              >
+                {isBusy && <Loader2 size={12} className="spin" />}
+                <span>Connect</span>
+              </button>
+            )}
+            {app.installed && app.connected && (
+              <>
+                {app.mcpServer && onOpenAppPanel ? (
+                  <button
+                    type="button"
+                    className="mkt-action-btn accent"
+                    onClick={() => onOpenAppPanel(app.id, appModes)}
+                    title={`Open ${app.name} in the sidebar workspace (${appModes.map(appModeLabel).join("/")} mode)`}
+                  >
+                    <Sparkles size={12} />
+                    <span>Open</span>
+                  </button>
+                ) : extNeedsSetup ? (
+                  <>
                     <button
-                      key={mode}
                       type="button"
-                      className={`mkt-mode-chip${active ? " active" : ""}`}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void toggleAppMode(app, mode);
-                      }}
-                      disabled={isBusy}
-                      aria-pressed={active}
-                      title={
-                        active
-                          ? `${appModeLabel(mode)} mode enabled — click to remove ${app.name} from ${appModeLabel(mode)} mode`
-                          : `Enable ${app.name} in ${appModeLabel(mode)} mode`
-                      }
+                      className="mkt-action-btn accent"
+                      onClick={() => void openMcpConfigModal(app)}
+                      disabled={mcpConfigLoading}
+                      title={`Configure the ${app.name} MCP server`}
                     >
-                      {appModeLabel(mode)}
+                      <Settings size={12} />
+                      <span>Configure MCP</span>
                     </button>
-                  );
-                })}
-              </span>
+                    <button
+                      type="button"
+                      className="mkt-icon-btn"
+                      onClick={() => void handleLaunchApp(app)}
+                      title={`Launch ${app.name} externally`}
+                      aria-label={`Launch ${app.name} externally`}
+                    >
+                      <ExternalLink size={12} />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="mkt-action-btn accent"
+                      onClick={() => {
+                        if (onUseAppWithAgent) onUseAppWithAgent(app.id, app.name, appModes);
+                        else void handleLaunchApp(app);
+                      }}
+                      title={`Ask the agent to use ${app.name} for a task — opens the agent composer with a starter prompt`}
+                    >
+                      <Sparkles size={12} />
+                      <span>Use with agent</span>
+                    </button>
+                    {app.externalMcp && (
+                      <button
+                        type="button"
+                        className="mkt-icon-btn"
+                        onClick={() => void openMcpConfigModal(app)}
+                        disabled={mcpConfigLoading}
+                        title={`Configure ${app.name} MCP server`}
+                        aria-label={`Configure ${app.name} MCP server`}
+                      >
+                        <Settings size={12} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="mkt-icon-btn"
+                      onClick={() => void handleLaunchApp(app)}
+                      title={`Launch ${app.name} externally`}
+                      aria-label={`Launch ${app.name} externally`}
+                    >
+                      <ExternalLink size={12} />
+                    </button>
+                  </>
+                )}
+              </>
             )}
+            <Toggle
+              checked={app.connected}
+              disabled={isBusy}
+              onChange={(next) => {
+                if (next) {
+                  if (!app.installed) openInstallModal(app);
+                  else void handleConnectApp(app);
+                } else {
+                  void handleDisconnectApp(app);
+                }
+              }}
+              title={
+                app.connected
+                  ? `Connected — toggle off to disconnect ${app.name}`
+                  : app.installed
+                    ? `Toggle on to connect ${app.name}`
+                    : `Install ${app.name} first`
+              }
+            />
+          </div>
+        </div>
+        {hasMetaFooter && (
+          <div className="mkt-app-card-meta" onClick={(event) => event.stopPropagation()}>
+            {app.mcpServer ? (
+              <div className="mkt-app-meta-left">
+                <span className="mkt-app-meta-label">Modes</span>
+                <span className="mkt-mode-chips" role="group" aria-label={`${app.name} modes`}>
+                  {APP_PLUGIN_MODE_ORDER.map((mode) => {
+                    const active = appModes.includes(mode);
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`mkt-mode-chip${active ? " active" : ""}`}
+                        onClick={() => void toggleAppMode(app, mode)}
+                        disabled={isBusy}
+                        aria-pressed={active}
+                        title={
+                          active
+                            ? `${appModeLabel(mode)} mode enabled — click to remove ${app.name} from ${appModeLabel(mode)} mode`
+                            : `Enable ${app.name} in ${appModeLabel(mode)} mode`
+                        }
+                      >
+                        {appModeLabel(mode)}
+                      </button>
+                    );
+                  })}
+                </span>
+              </div>
+            ) : <span />}
             {app.vaults && app.vaults.length > 0 && (
               <span className="mkt-vault-pill" title={`Obsidian vaults:\n${app.vaults.join("\n")}`}>
                 Vault: {app.vaults[0].split(/[\\/]/).pop()}
               </span>
             )}
           </div>
-          <p className="mkt-row-desc">{app.description}</p>
-        </div>
-        <div className="mkt-row-actions" onClick={(event) => event.stopPropagation()}>
-          {!app.installed && (
-            <button
-              type="button"
-              className="mkt-action-btn install"
-              onClick={() => openInstallModal(app)}
-              title={`Install ${app.name}`}
-            >
-              <Download size={12} />
-              <span>Install</span>
-            </button>
-          )}
-          {app.installed && !app.connected && (
-            <button
-              type="button"
-              className="mkt-action-btn primary"
-              onClick={() => void handleConnectApp(app)}
-              disabled={isBusy}
-              title={`Connect ${app.name}`}
-            >
-              {isBusy && <Loader2 size={12} className="spin" />}
-              <span>Connect</span>
-            </button>
-          )}
-          {app.installed && app.connected && (
-            <>
-              <button
-                type="button"
-                className="mkt-action-btn primary"
-                onClick={() => {
-                  if (onUseAppWithAgent) onUseAppWithAgent(app.id, app.name, normalizeAppModeList(app.modes));
-                  else if (app.mcpServer && onOpenAppPanel) onOpenAppPanel(app.id, normalizeAppModeList(app.modes));
-                  else void handleLaunchApp(app);
-                }}
-                title={`Ask the agent to use ${app.name} for a task — opens the agent composer with a starter prompt`}
-              >
-                <Sparkles size={12} />
-                <span>Use with agent</span>
-              </button>
-              {app.mcpServer && onOpenAppPanel && (
-                <button
-                  type="button"
-                  className="mkt-action-btn"
-                  onClick={() => onOpenAppPanel(app.id, normalizeAppModeList(app.modes))}
-                  title={`Open the in-app ${app.mcpServer.title} workspace (${normalizeAppModeList(app.modes).map(appModeLabel).join("/")} mode) — the agent can also open and edit files itself`}
-                >
-                  <span>Workspace</span>
-                </button>
-              )}
-              {!app.mcpServer && (
-                <button
-                  type="button"
-                  className="mkt-icon-btn"
-                  onClick={() => void handleLaunchApp(app)}
-                  title={`Launch ${app.name} externally`}
-                  aria-label={`Launch ${app.name} externally`}
-                >
-                  <ExternalLink size={12} />
-                </button>
-              )}
-            </>
-          )}
-          <Toggle
-            checked={app.connected}
-            disabled={isBusy}
-            onChange={(next) => {
-              if (next) {
-                if (!app.installed) openInstallModal(app);
-                else void handleConnectApp(app);
-              } else {
-                void handleDisconnectApp(app);
-              }
-            }}
-            title={
-              app.connected
-                ? `Connected — toggle off to disconnect ${app.name}`
-                : app.installed
-                  ? `Toggle on to connect ${app.name}`
-                  : `Install ${app.name} first`
-            }
-          />
-        </div>
+        )}
       </div>
     );
   };
@@ -1334,16 +1632,9 @@ export function PluginMarketplace({
                 <span className="mkt-section-rule" />
               </div>
               <p className="mkt-apps-hint">
-                Connected apps are <strong>tools for the agent</strong> — connect an app and ask for the work in chat; the
-                agent uses it itself (Word / Excel / PowerPoint / PDF through MCP tools, CLI apps like Claude Code, Codex,
-                LibreOffice, Blender, FreeCAD headlessly, and web apps like Figma in the built-in Browser).
-                <strong> Use with agent</strong> switches to the app&apos;s configured mode and pre-fills a starter
-                prompt; <strong>Workspace</strong> on document apps only shows the in-app preview; the launch icon opens
-                the external app manually. Use the <strong>Home / Code / Notebook</strong> chips to choose which modes
-                each plugin appears in. If an app isn&apos;t installed, use Install to get it from the official source,
-                then check again — Nexus connects it automatically.
+                Connect Figma, Notion, GitHub, Slack, Discord, Postman, Docker, Zotero, Blender, and Office apps directly via MCP servers — no browser clicking required. Choose which modes (Home, Code, Notebook) each document MCP plugin appears in.
               </p>
-              <div className="mkt-rows-grid">{visibleApps.map((app) => renderAppRow(app))}</div>
+              <div className="mkt-apps-grid">{visibleApps.map((app) => renderAppRow(app))}</div>
             </section>
           </div>
         )
@@ -1710,7 +2001,7 @@ export function PluginMarketplace({
             {/* Dev Root Directory */}
             <div className="config-section-card">
               <div className="config-card-header">
-                <FolderCode size={16} className="text-orange" />
+                <FolderCode size={16} style={{ color: "var(--orange, #e5aa64)" }} />
                 <div>
                   <h4>Local Dev Auto-Discovery Folder</h4>
                   <p>Every subfolder containing a <code>manifest.json</code> is automatically listed in your catalog.</p>
@@ -1749,6 +2040,223 @@ export function PluginMarketplace({
           </div>
         </Modal>
       )}
+
+      {/* Configure MCP Server Modal */}
+      {mcpConfigModal && (() => {
+        const activePreset =
+          mcpConfigModal.spec.presets.find((entry) => entry.id === mcpConfigModal.presetId) ||
+          mcpConfigModal.spec.presets[0];
+        return (
+          <Modal
+            title={`Configure ${mcpConfigModal.app.name} MCP`}
+            subtitle={`Server id: ${mcpConfigModal.spec.serverId} · tools exposed as mcp__${mcpConfigModal.spec.serverName}__*`}
+            onClose={() => setMcpConfigModal(null)}
+            wide
+          >
+            <div className="mkt-mcp-modal-body">
+              <div className="mkt-mcp-presets" role="radiogroup" aria-label={`${mcpConfigModal.app.name} MCP presets`}>
+                {mcpConfigModal.spec.presets.map((preset) => {
+                  const selected = preset.id === activePreset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`mkt-mcp-preset-btn${selected ? " active" : ""}`}
+                      onClick={() => selectMcpPreset(preset.id)}
+                    >
+                      <div className="mkt-mcp-preset-head">
+                        <strong>{preset.label}</strong>
+                        <span className="mkt-mcp-preset-transport">{preset.transport.toUpperCase()}</span>
+                      </div>
+                      <small>{preset.description}</small>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mkt-mcp-hint-box">
+                <Info size={14} style={{ flex: "none", marginTop: 1 }} />
+                <div className="mkt-mcp-hint-text">
+                  <span>{activePreset.setupHint}</span>
+                  {activePreset.docsUrl && (
+                    <button
+                      type="button"
+                      className="mkt-mcp-docs-link"
+                      onClick={() => void api.openExternal(activePreset.docsUrl!)}
+                    >
+                      <ExternalLink size={11} />
+                      <span>Setup guide</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {activePreset.fields.length > 0 && (
+                <div className="mkt-mcp-fields">
+                  {activePreset.fields.map((field) => {
+                    const isSaved = Boolean(mcpConfigModal.storedFields[field.key]);
+                    const isSecret = field.secret !== false;
+                    return (
+                      <label key={field.key} className="mkt-mcp-field">
+                        <span className="mkt-mcp-field-label">
+                          <strong>{field.label}</strong>
+                          <span className="mkt-mcp-field-key">{field.key}</span>
+                          {isSaved && <span className="mkt-mcp-saved-badge">Saved</span>}
+                        </span>
+                        <input
+                          type={isSecret ? "password" : "text"}
+                          value={mcpConfigModal.fieldValues[field.key] || ""}
+                          placeholder={
+                            isSaved
+                              ? "Saved (leave blank to keep)"
+                              : field.placeholder || ""
+                          }
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setMcpConfigModal((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    fieldValues: { ...prev.fieldValues, [field.key]: value },
+                                    testResult: null,
+                                  }
+                                : prev
+                            );
+                          }}
+                        />
+                        {field.help && <small>{field.help}</small>}
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="mkt-mcp-advanced">
+                <button
+                  type="button"
+                  className="mkt-mcp-advanced-toggle"
+                  onClick={() =>
+                    setMcpConfigModal((prev) => (prev ? { ...prev, showAdvanced: !prev.showAdvanced } : prev))
+                  }
+                >
+                  <ChevronDown size={13} className={mcpConfigModal.showAdvanced ? "mkt-more-chev open" : "mkt-more-chev"} />
+                  <span>Advanced connection overrides</span>
+                </button>
+                {mcpConfigModal.showAdvanced && (
+                  <div className="mkt-mcp-fields">
+                    {activePreset.transport === "stdio" ? (
+                      <>
+                        <label className="mkt-mcp-field">
+                          <span className="mkt-mcp-field-label"><strong>Command</strong></span>
+                          <input
+                            type="text"
+                            value={mcpConfigModal.customCommand}
+                            onChange={(event) =>
+                              setMcpConfigModal((prev) => (prev ? { ...prev, customCommand: event.target.value, testResult: null } : prev))
+                            }
+                            placeholder={activePreset.command || "npx"}
+                          />
+                        </label>
+                        <label className="mkt-mcp-field">
+                          <span className="mkt-mcp-field-label"><strong>Arguments</strong> <small>one per line</small></span>
+                          <textarea
+                            rows={3}
+                            value={mcpConfigModal.customArgsText}
+                            onChange={(event) =>
+                              setMcpConfigModal((prev) => (prev ? { ...prev, customArgsText: event.target.value, testResult: null } : prev))
+                            }
+                            placeholder={(activePreset.args || []).join("\n")}
+                          />
+                        </label>
+                      </>
+                    ) : (
+                      <label className="mkt-mcp-field">
+                        <span className="mkt-mcp-field-label"><strong>Endpoint URL</strong></span>
+                        <input
+                          type="text"
+                          value={mcpConfigModal.customUrl}
+                          onChange={(event) =>
+                            setMcpConfigModal((prev) => (prev ? { ...prev, customUrl: event.target.value, testResult: null } : prev))
+                          }
+                          placeholder={activePreset.url || "http://127.0.0.1:3845/mcp"}
+                        />
+                      </label>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="mkt-mcp-test-row">
+                {(() => {
+                  const isOAuthPreset =
+                    activePreset.transport === "http" &&
+                    !activePreset.requiresAuth &&
+                    Boolean(activePreset.url?.startsWith("https://"));
+                  return (
+                    <button
+                      type="button"
+                      className="mkt-btn"
+                      disabled={mcpConfigModal.testing || mcpConfigModal.saving}
+                      onClick={() => void handleTestMcpConfig()}
+                    >
+                      {mcpConfigModal.testing ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
+                      <span>
+                        {mcpConfigModal.testing
+                          ? isOAuthPreset
+                            ? "Waiting for browser sign-in…"
+                            : "Testing…"
+                          : isOAuthPreset
+                            ? "Sign in & Test"
+                            : "Test connection"}
+                      </span>
+                    </button>
+                  );
+                })()}
+                {mcpConfigModal.testResult?.ok && (
+                  <small className="fetch-ok">
+                    Connected · {mcpConfigModal.testResult.tools.length} tool{mcpConfigModal.testResult.tools.length === 1 ? "" : "s"}
+                    {mcpConfigModal.testResult.tools.length > 0
+                      ? `: ${mcpConfigModal.testResult.tools.slice(0, 8).join(", ")}${mcpConfigModal.testResult.tools.length > 8 ? ` (+${mcpConfigModal.testResult.tools.length - 8} more)` : ""}`
+                      : ""}
+                  </small>
+                )}
+                {mcpConfigModal.testResult && !mcpConfigModal.testResult.ok && (
+                  <small className="fetch-error">{mcpConfigModal.testResult.error || "Connection failed."}</small>
+                )}
+              </div>
+
+              {mcpConfigModal.error && (
+                <div className="mkt-install-msg warn">
+                  <AlertCircle size={13} />
+                  <span>{mcpConfigModal.error}</span>
+                </div>
+              )}
+
+              <div className="mkt-install-footer">
+                <button
+                  type="button"
+                  className="mkt-btn"
+                  onClick={() => setMcpConfigModal(null)}
+                  disabled={mcpConfigModal.saving}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="mkt-action-btn accent"
+                  onClick={() => void handleSaveMcpConfig()}
+                  disabled={mcpConfigModal.saving}
+                >
+                  {mcpConfigModal.saving ? <Loader2 size={12} className="spin" /> : <Check size={12} />}
+                  <span>{mcpConfigModal.saving ? "Saving…" : "Save & Enable"}</span>
+                </button>
+              </div>
+            </div>
+          </Modal>
+        );
+      })()}
 
       {/* Confirmation Modal */}
       {confirmTarget && (

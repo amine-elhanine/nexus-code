@@ -55,11 +55,20 @@ function validateSecretsMap(raw: unknown): Record<string, string> {
   return out;
 }
 
+import { sanitizePluginRegistrySave } from "../security-sanitizers.js";
+
+export { sanitizePluginRegistrySave };
+
 export function registerPluginRoutes(ctx: MainIpcContext): void {
+  let lastPickedDevRoot: string | null = null;
   ipcMain.handle("plugins:marketplace:list", () => listMarketplace(ctx.active().projectRoot || undefined));
   ipcMain.handle("plugins:installed:list", () => discoverPlugins(ctx.active().projectRoot || undefined));
   ipcMain.handle("plugins:registry:get", () => getPluginRegistryConfig());
-  ipcMain.handle("plugins:registry:save", (_event, config) => savePluginRegistryConfig(config));
+  ipcMain.handle("plugins:registry:save", async (_event, config) => {
+    const existing = await getPluginRegistryConfig();
+    const sanitized = sanitizePluginRegistrySave(existing, config, lastPickedDevRoot);
+    return savePluginRegistryConfig(sanitized);
+  });
   ipcMain.handle("plugins:developer:pick-and-publish", async () => {
     const result = await dialog.showOpenDialog({ properties: ["openDirectory"] });
     if (result.canceled || !result.filePaths[0]) return null;
@@ -70,6 +79,7 @@ export function registerPluginRoutes(ctx: MainIpcContext): void {
   ipcMain.handle("plugins:devroot:pick", async () => {
     const result = await dialog.showOpenDialog({ properties: ["openDirectory"] });
     if (result.canceled || !result.filePaths[0]) return null;
+    lastPickedDevRoot = result.filePaths[0];
     return result.filePaths[0];
   });
   ipcMain.handle("plugins:developer:remove", async (_event, id: string) => {

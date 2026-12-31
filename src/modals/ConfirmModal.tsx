@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { X, Trash2, Check } from "lucide-react";
 
 export function ConfirmModal({
@@ -19,6 +19,14 @@ export function ConfirmModal({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onCancel();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onCancel]);
+
   return (
     <div className="modal-layer confirm-layer" onClick={onCancel}>
       <div className="modal-card confirm-card" onClick={(event) => event.stopPropagation()}>

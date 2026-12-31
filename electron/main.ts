@@ -6,18 +6,26 @@
 // test/ipc-adversarial.
 
 import { app, BrowserWindow, ipcMain, shell, session, protocol, net, Notification, Tray, Menu, nativeImage } from "electron";
+import dns from "node:dns";
+import nodeNet from "node:net";
 import path from "node:path";
+
+// Prefer IPv4 on dual-stack hosts (Windows + undici Happy Eyeballs 250ms default
+// can stall/ETIMEDOUT on unreachable IPv6 routes like api.telegram.org).
+try { dns.setDefaultResultOrder("ipv4first"); } catch { /* ignore */ }
+try { nodeNet.setDefaultAutoSelectFamilyAttemptTimeout?.(1500); } catch { /* ignore */ }
 import { existsSync, promises as fs } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { setApprovalNotifier, cancelCommandApprovals } from "./approval-service.js";
 import { getAppSettings, listScheduledJobs, saveScheduledJobs, listChannels, getGatewayBindings, saveGatewayBindings } from "./store.js";
 import { cancelCommandRun } from "./command-service.js";
-import { ScheduledJobsService } from "./scheduled-jobs-service.js";
+import { ScheduledJobsService, setActiveScheduledJobsService } from "./scheduled-jobs-service.js";
 import { createScheduledJobExecutor } from "./scheduled-runner.js";
 import { registerSchedulerRoutes } from "./ipc/scheduler-routes.js";
-import { GatewayService } from "./gateway/gateway-service.js";
+import { GatewayService, setActiveGatewayService } from "./gateway/gateway-service.js";
 import { createGatewayRunner } from "./gateway/gateway-runner.js";
 import { registerChannelRoutes } from "./ipc/channel-routes.js";
+import { acquireDaemonLock, type DaemonLockHandle } from "./daemon-lock.js";
 import { onNotebookJobProgress, recoverInterruptedJobs } from "./notebook-jobs.js";
 import { recoverInterruptedGenerationJobs } from "./notebook-generation-jobs.js";
 import { terminalService } from "./terminal-service.js";
@@ -47,10 +55,18 @@ import { registerMigrationRoutes } from "./ipc/migration-routes.js";
 import { registerDesktopAppsRoutes } from "./ipc/desktop-apps-routes.js";
 import { registerAppPluginsRoutes } from "./ipc/app-plugins-routes.js";
 import { registerSettingsRoutes } from "./ipc/settings-routes.js";
-import { registerWorkspaceRoutes } from "./ipc/workspace-routes.js";
+import { registerWorkspaceRoutes, syncWorkspaceWatcher, stopWorkspaceWatcher } from "./ipc/workspace-routes.js";
 import { registerTerminalRoutes } from "./ipc/terminal-routes.js";
 import { registerBrowserRoutes } from "./ipc/browser-routes.js";
+import { registerVaultRoutes } from "./ipc/vault-routes.js";
 import { registerAgentRoutes } from "./ipc/agent-routes.js";
+import { registerProfileRoutes } from "./ipc/profile-routes.js";
+import { startApiServer, type RunningApiServer } from "./server/api-server.js";
+import { vaultService } from "./vault/vault-service.js";
+import { cancelPendingVaultConfirmations, clearVaultSessionGrants } from "./vault/vault-confirmation.js";
+import { cancelPendingHandoffs } from "./vault/handoff-service.js";
+import { cancelPendingUserQuestions } from "./ipc/user-questions.js";
+import { clearSteeringQueue } from "./agent/steering-queue.js";
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "nexus-attachment", privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -76,7 +92,7 @@ if (!hasSingleInstanceLock) {
   process.exit(0);
 } else {
   app.on("second-instance", () => {
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       if (!mainWindow.isVisible()) mainWindow.show();
       mainWindow.focus();
@@ -91,6 +107,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // pipelines are unchanged — see agent/builtin-tool-catalog.ts).
 ensureBuiltinToolCatalog();
 let mainWindow: BrowserWindow | null = null;
+function safeSend(channel: string, ...args: unknown[]): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, ...args);
+  }
+}
 let activeProjectId: string | null = null;
 let activeSessionId: string | null = null;
 let activeProjectRoot: string | null = null;
@@ -119,7 +140,7 @@ function ensureTray() {
       {
         label: "Open Nexus",
         click: () => {
-          if (mainWindow) {
+          if (mainWindow && !mainWindow.isDestroyed()) {
             if (mainWindow.isMinimized()) mainWindow.restore();
             mainWindow.show();
             mainWindow.focus();
@@ -130,7 +151,7 @@ function ensureTray() {
       { label: "Quit Nexus", click: () => { isQuitting = true; app.quit(); } },
     ]));
     tray.on("click", () => {
-      if (!mainWindow) return;
+      if (!mainWindow || mainWindow.isDestroyed()) return;
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
@@ -201,8 +222,8 @@ function createWindow() {
       plugins: true,
     },
   });
-  mainWindow.on("maximize", () => { mainWindow?.webContents.send("window:maximize-change", true); });
-  mainWindow.on("unmaximize", () => { mainWindow?.webContents.send("window:maximize-change", false); });
+  mainWindow.on("maximize", () => { safeSend("window:maximize-change", true); });
+  mainWindow.on("unmaximize", () => { safeSend("window:maximize-change", false); });
 
   const devMode = isDevMode();
   if (devMode) void mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL || "http://127.0.0.1:5173");
@@ -237,31 +258,33 @@ function createWindow() {
     webPreferences.sandbox = true;
     webPreferences.webSecurity = true;
     webPreferences.allowRunningInsecureContent = false;
+    webPreferences.plugins = false;
     const src = String(params?.src || "").trim();
     if (src && !/^(?:https?:|about:blank)/i.test(src)) {
       event.preventDefault();
     }
   });
+  mainWindow.on("closed", () => { mainWindow = null; });
   mainWindow.on("close", (event) => {
     // Background mode: closing the window hides it to the tray so scheduled
     // tasks keep firing. An explicit quit (tray menu / app.quit) still exits.
     if (!backgroundMode || isQuitting) return;
     event.preventDefault();
-    mainWindow?.hide();
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
   });
   setApprovalNotifier((request) => {
     // Chat-owned runs are answered with inline buttons by the gateway; the
     // desktop approval modal only handles runs initiated in the app.
     if (gatewayService?.ownsRun(request.runId)) return;
-    mainWindow?.webContents.send("command:approval-request", request);
+    safeSend("command:approval-request", request);
   });
-  onNotebookJobProgress((progress) => mainWindow?.webContents.send("notebook:progress", progress));
+  onNotebookJobProgress((progress) => safeSend("notebook:progress", progress));
 }
 
 // Agent events are tagged with the session they belong to, so the renderer can
 // route them to the right transcript even while several runs are live.
 function emit(event: AgentEvent) {
-  mainWindow?.webContents.send("agent:event", event);
+  safeSend("agent:event", event);
 }
 // Token/thinking deltas used to cross the process boundary one IPC message
 // per chunk — tens of thousands of tiny sends (each cloning its payload) on
@@ -304,9 +327,14 @@ const ipcContext: MainIpcContext = {
   window: () => mainWindow,
   active: () => ({ projectId: activeProjectId, sessionId: activeSessionId, projectRoot: activeProjectRoot }),
   setActive: (next) => {
+    const prevRoot = activeProjectRoot;
+    const prevSessionId = activeSessionId;
     if ("projectId" in next) activeProjectId = next.projectId ?? null;
     if ("sessionId" in next) activeSessionId = next.sessionId ?? null;
     if ("projectRoot" in next) activeProjectRoot = next.projectRoot ?? null;
+    if (activeProjectRoot !== prevRoot || activeSessionId !== prevSessionId) {
+      void syncWorkspaceWatcher(ipcContext).catch(() => {});
+    }
   },
   requireRoot,
   settings: {
@@ -322,13 +350,62 @@ const ipcContext: MainIpcContext = {
   emitFor,
 };
 
+let schedulerLock: DaemonLockHandle | null = null;
+let gatewayLock: DaemonLockHandle | null = null;
+let apiServer: RunningApiServer | null = null;
+
 app.whenReady().then(async () => {
   // Set standard Chrome desktop User-Agent to avoid webview blocks
   session.defaultSession.setUserAgent(CHROME_UA);
 
+  // Grant microphone access ONLY to the app's own renderer (exact appShellUrl
+  // or local Vite dev server in dev mode). External origins and webviews stay denied.
+  const appShellUrl = pathToFileURL(path.join(__dirname, "../dist/index.html")).href;
+  const devServerOrigin = (() => {
+    try {
+      return process.env.VITE_DEV_SERVER_URL ? new URL(process.env.VITE_DEV_SERVER_URL).origin : "";
+    } catch {
+      return "";
+    }
+  })();
+  const isTrustedAppOrigin = (rawUrl?: string, fallbackUrl?: string): boolean => {
+    const target = rawUrl === "file://" && fallbackUrl ? fallbackUrl : (rawUrl || fallbackUrl || "");
+    if (!target) return false;
+    if (target === appShellUrl || target.startsWith(`${appShellUrl}#`) || target.startsWith(`${appShellUrl}?`)) {
+      return true;
+    }
+    if (!isDevMode()) return false;
+    try {
+      const u = new URL(target);
+      if (devServerOrigin && u.origin === devServerOrigin) return true;
+      if (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost") && u.port === "5173") {
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    const perm = String(permission);
+    if (perm !== "media" && perm !== "audioCapture") return false;
+    return isTrustedAppOrigin(requestingOrigin, webContents?.getURL());
+  });
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const perm = String(permission);
+    if (perm !== "media" && perm !== "audioCapture") {
+      callback(false);
+      return;
+    }
+    const reqUrl = (details as { requestingUrl?: string })?.requestingUrl;
+    callback(isTrustedAppOrigin(reqUrl, webContents?.getURL()));
+  });
+
   // Window + approval/question routes (askUserBlocking is wired into ctx here)
   registerWindowRoutes(ipcContext);
-  ipcContext.askUserBlocking = registerUserQuestionRoutes(ipcContext);
+  ipcContext.askUserBlocking = registerUserQuestionRoutes(ipcContext, {
+    isGatewayOwnedRun: (sessionId) => Boolean(gatewayService?.ownsRun(sessionId)),
+  });
 
   // Two fully separate browser sessions — Home and Code share nothing
   // (cookies, storage, cache, logins). Each mode's visible tabs and the
@@ -336,22 +413,6 @@ app.whenReady().then(async () => {
   for (const partition of ["persist:browser-home", "persist:browser-code"]) {
     const browserSession = session.fromPartition(partition);
     browserSession.setUserAgent(CHROME_UA);
-    browserSession.webRequest.onHeadersReceived((details, callback) => {
-      const responseHeaders = { ...details.responseHeaders };
-      delete responseHeaders["x-frame-options"];
-      delete responseHeaders["X-Frame-Options"];
-      if (responseHeaders["content-security-policy"]) {
-        responseHeaders["content-security-policy"] = responseHeaders["content-security-policy"].map((csp) =>
-          csp.replace(/frame-ancestors[^;]+;?/gi, "")
-        );
-      }
-      if (responseHeaders["Content-Security-Policy"]) {
-        responseHeaders["Content-Security-Policy"] = responseHeaders["Content-Security-Policy"].map((csp) =>
-          csp.replace(/frame-ancestors[^;]+;?/gi, "")
-        );
-      }
-      callback({ responseHeaders });
-    });
   }
 
   protocol.handle("nexus-visual", (request) => handleVisualProtocolRequest(request));
@@ -403,10 +464,106 @@ app.whenReady().then(async () => {
   registerAppPluginsRoutes(ipcContext);
   setActiveWorkspaceRootProvider(() => ipcContext.active().projectRoot || undefined);
   void hydratePersistedPlugins(app.getVersion()).catch(() => undefined);
-  registerSettingsRoutes(ipcContext);
+  let apiServerPort: number | null = null;
+  let apiServerSyncChain: Promise<void> = Promise.resolve();
+  const syncApiServer = (cfg: { apiServerEnabled?: boolean; apiServerPort?: number }) => {
+    const run = apiServerSyncChain.then(async () => {
+      const enabled = Boolean(cfg.apiServerEnabled);
+      const port = Number(cfg.apiServerPort) || 8787;
+      if (!enabled) {
+        if (apiServer) {
+          const prev = apiServer;
+          apiServer = null;
+          apiServerPort = null;
+          await prev.close().catch(() => undefined);
+        }
+        return;
+      }
+      if (apiServer && apiServerPort === port) return;
+      if (apiServer) {
+        const prev = apiServer;
+        apiServer = null;
+        apiServerPort = null;
+        await prev.close().catch(() => undefined);
+      }
+      const srv = await startApiServer({
+        host: "127.0.0.1",
+        port,
+        version: app.getVersion(),
+        listModels: async () => {
+          const { listProviders } = await import("./store.js");
+          const providers = await listProviders().catch(() => []);
+          return [...new Set(providers.filter((p) => p.enabled !== false).flatMap((p) => p.models || []))];
+        },
+        runner: async (input) => {
+          const { listProviders, getAppSettings: readAppSettings } = await import("./store.js");
+          const { runProjectAgent } = await import("./agent-service.js");
+          const { getAgentBackend, endCommandRun } = await import("./command-service.js");
+          const [providers, currentSettings] = await Promise.all([
+            listProviders().catch(() => []),
+            readAppSettings().catch(() => ({} as { defaultProviderId?: string; defaultModel?: string; defaultEffort?: string })),
+          ]);
+          const enabledProviders = providers.filter((p) => p.enabled !== false);
+          const requested = (input.model || "").trim();
+          const isVirtualModel = !requested || requested === "nexus-home" || requested === "nexus-code";
+          let provider = isVirtualModel ? undefined : enabledProviders.find((p) => (p.models || []).includes(requested));
+          let model = provider ? requested : "";
+          let effort: string | undefined;
+          if (!provider && currentSettings.defaultProviderId) {
+            const defProv = enabledProviders.find((p) => p.id === currentSettings.defaultProviderId);
+            if (defProv) {
+              provider = defProv;
+              model = currentSettings.defaultModel && (defProv.models || []).includes(currentSettings.defaultModel)
+                ? currentSettings.defaultModel
+                : (defProv.models?.[0] || "");
+              effort = currentSettings.defaultEffort || undefined;
+            }
+          }
+          if (!provider) {
+            provider = enabledProviders[0];
+            model = provider?.models?.[0] || "gpt-4.1-mini";
+          }
+          if (!provider) throw new Error("No enabled provider configured in Nexus.");
+          const root = input.mode === "code" ? (input.projectRoot || activeProjectRoot || await ensureHomeDir()) : await ensureHomeDir();
+          const sid = input.sessionId || `api-${Date.now().toString(36)}`;
+          const { backend } = await getAgentBackend({ id: "api", name: "api", root, createdAt: "", updatedAt: "", memory: "", sessions: [] }, { runId: sid, readOnly: false });
+          try {
+            const res = await runProjectAgent({
+              projectRoot: root,
+              telemetryRoot: root,
+              sessionId: sid,
+              request: input.request,
+              settings: { provider, model: model || "gpt-4.1-mini", baseUrl: provider.baseUrl, ...(effort ? { effort } : {}) },
+              memory: { projectMemory: "", sessionMemory: "" },
+              history: input.history,
+              mode: "auto",
+              agentBackend: backend,
+              taskKind: input.mode === "code" ? "code" : "general",
+              skillsMode: input.mode === "code" ? "code" : "home",
+              onEvent: (ev) => input.onEvent?.(ev),
+              isCancelled: () => input.signal.aborted,
+            });
+            return { response: String(res.response || ""), usage: res.usage };
+          } finally {
+            endCommandRun(sid);
+          }
+        },
+      });
+      apiServer = srv;
+      apiServerPort = port;
+      console.log(`[api-server] listening on ${srv.url}`);
+    }).catch((err) => console.error("[api-server] sync failed:", err));
+    apiServerSyncChain = run;
+    return run;
+  };
+  registerSettingsRoutes(ipcContext, {
+    onAppSettingsSaved: (saved) => syncApiServer(saved),
+  });
   registerWorkspaceRoutes(ipcContext);
   registerTerminalRoutes(ipcContext);
   registerBrowserRoutes(ipcContext);
+  registerVaultRoutes(ipcContext);
+  registerProfileRoutes(ipcContext);
   registerAgentRoutes(ipcContext);
   registerHomeRunRoutes(ipcContext);
 
@@ -418,9 +575,15 @@ app.whenReady().then(async () => {
     cancelActiveRun: (sessionId) => {
       cancelCommandRun(sessionId);
       cancelCommandApprovals(sessionId);
+      cancelPendingUserQuestions(sessionId);
+      vaultService.cancelUnlockRequests(sessionId);
+      cancelPendingVaultConfirmations(sessionId);
+      clearVaultSessionGrants(sessionId);
+      cancelPendingHandoffs(sessionId);
+      clearSteeringQueue(sessionId);
     },
     onChanged: (jobs) => {
-      mainWindow?.webContents.send("scheduler:changed", jobs);
+      safeSend("scheduler:changed", jobs);
     },
     onRunFinished: (job, run) => {
       const body = run.status === "success"
@@ -434,7 +597,17 @@ app.whenReady().then(async () => {
           }).show();
         }
       } catch { /* notifications are best-effort */ }
-      mainWindow?.webContents.send("scheduler:run-finished", { jobId: job.id, run });
+      safeSend("scheduler:run-finished", { jobId: job.id, run });
+    },
+    onDeliver: async (job, run, response) => {
+      if (!job.deliverTo || !gatewayService) return;
+      const prefix = run.status === "success"
+        ? `⏰ Scheduled task "${job.name}" completed:\n\n`
+        : `⏰ Scheduled task "${job.name}" ${run.status}:\n\n`;
+      const res = await gatewayService.deliverToChannel(job.deliverTo.channelId, job.deliverTo.chatId, {
+        text: `${prefix}${response}`,
+      });
+      if (!res.ok) console.error(`[scheduler] channel delivery failed for "${job.name}":`, res.error);
     },
     onEvent: (_jobId, sessionId, event) => {
       if (sessionId && event && typeof event === "object") {
@@ -442,6 +615,7 @@ app.whenReady().then(async () => {
       }
     },
   });
+  setActiveScheduledJobsService(scheduledJobsService);
   registerSchedulerRoutes(ipcContext, scheduledJobsService, {
     onBackgroundModeChanged: (enabled) => {
       backgroundMode = enabled;
@@ -462,13 +636,19 @@ app.whenReady().then(async () => {
     cancelRun: (sessionId) => {
       cancelCommandRun(sessionId);
       cancelCommandApprovals(sessionId);
+      cancelPendingUserQuestions(sessionId);
+      vaultService.cancelUnlockRequests(sessionId);
+      cancelPendingVaultConfirmations(sessionId);
+      clearVaultSessionGrants(sessionId);
+      cancelPendingHandoffs(sessionId);
+      clearSteeringQueue(sessionId);
     },
     logger: (message) => console.log(message),
     onChanged: (status) => {
-      mainWindow?.webContents.send("gateway:status", status);
+      safeSend("gateway:status", status);
     },
     onRunFinished: (info) => {
-      mainWindow?.webContents.send("gateway:run-finished", info);
+      safeSend("gateway:run-finished", info);
       try {
         if (Notification.isSupported()) {
           const body = info.error ? info.error : info.cancelled ? "Run cancelled." : (info.result?.response || "Run finished.");
@@ -481,17 +661,53 @@ app.whenReady().then(async () => {
     },
   });
   registerChannelRoutes(ipcContext, gatewayService);
-  void listChannels()
-    .then((channels) => gatewayService?.reload(channels))
+  setActiveGatewayService(gatewayService);
+  void acquireDaemonLock("gateway", { owner: "desktop" })
+    .then(async (lock) => {
+      if (!lock.acquired) {
+        console.warn(`[gateway] another gateway process (PID ${lock.holder?.pid ?? "unknown"}) owns the lock; skipping desktop polling to prevent conflicts.`);
+        return;
+      }
+      gatewayLock = lock.handle;
+      const channels = await listChannels();
+      await gatewayService?.reload(channels);
+    })
     .catch((error) => console.error("[gateway] failed to start:", error));
 
   backgroundMode = (await getAppSettings().catch(() => ({})) as { runInBackground?: boolean }).runInBackground === true;
   if (backgroundMode) ensureTray();
 
-  createWindow();
-  void scheduledJobsService.start().catch((error) => {
-    console.error("[scheduler] failed to start:", error);
+  // Optional OpenAI-compatible HTTP API server (loopback only by default).
+  const initialAppSettings = await getAppSettings().catch(() => ({}) as { apiServerEnabled?: boolean; apiServerPort?: number });
+  if (initialAppSettings.apiServerEnabled) {
+    void syncApiServer(initialAppSettings);
+  }
+
+  app.on("web-contents-created", (_event, contents) => {
+    if (contents.getType() !== "webview") return;
+    contents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:/i.test(url)) void shell.openExternal(url);
+      return { action: "deny" };
+    });
+    contents.on("will-navigate", (navEvent, url) => {
+      const target = String(url || "").trim();
+      if (!/^(?:https?:|about:blank)/i.test(target)) {
+        navEvent.preventDefault();
+      }
+    });
   });
+
+  createWindow();
+  void acquireDaemonLock("scheduler", { owner: "desktop" })
+    .then(async (lock) => {
+      if (!lock.acquired) {
+        console.warn(`[scheduler] another scheduler process (PID ${lock.holder?.pid ?? "unknown"}) owns the lock; skipping desktop cron loop.`);
+        return;
+      }
+      schedulerLock = lock.handle;
+      await scheduledJobsService?.start();
+    })
+    .catch((error) => console.error("[scheduler] failed to start:", error));
   // Silent startup update check (packaged builds only — dev runs report
   // up-to-date locally). Delayed so it never slows down launch.
   if (app.isPackaged) {
@@ -500,7 +716,7 @@ app.whenReady().then(async () => {
     }, 15000);
   }
   app.on("activate", () => {
-    if (mainWindow && !mainWindow.isVisible()) {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
       mainWindow.show();
       mainWindow.focus();
       return;
@@ -545,10 +761,15 @@ app.on("will-quit", (event) => {
         daemonService.stopAllDaemons(),
         stopAllPluginProcesses(),
         shutdownMcp(),
+        vaultService.lock("shutdown"),
+        gatewayLock?.release(),
+        schedulerLock?.release(),
+        apiServer?.close(),
       ]);
     } catch { /* allSettled never rejects; belt for listener errors */ }
     terminalService.killAll();
     agentBrowserService.destroy();
+    stopWorkspaceWatcher();
     shutdownChildrenDone = true;
     app.quit();
   })();

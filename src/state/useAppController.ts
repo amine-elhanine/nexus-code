@@ -218,6 +218,12 @@ export function useAppController() {
   const [customCommands, setCustomCommands] = useState<SlashCommand[]>([]);
   // Area: "home" = general assistant, "code" = repo coding agent, "notebook" = isolated RAG notebooks.
   const [area, setArea] = useState<"home" | "code" | "notebook">("home");
+  const areaRef = useRef<"home" | "code" | "notebook">(area);
+  areaRef.current = area;
+  const workspaceStaleRef = useRef(false);
+  const refreshInFlightRef = useRef(false);
+  const refreshPendingPathsRef = useRef<{ all: boolean; paths: Set<string> }>({ all: false, paths: new Set() });
+  const loadWorkspaceRef = useRef<(options?: { autoOpenFirst?: boolean; changedPaths?: string[] }) => Promise<void>>(async () => {});
   const [showDaemonsModal, setShowDaemonsModal] = useState(false);
   const [showMcp, setShowMcp] = useState(false);
   const [showSkills, setShowSkills] = useState(false);
@@ -347,6 +353,21 @@ export function useAppController() {
       if (Array.isArray(initialSkills)) setInstalledSkills(initialSkills as SkillInfo[]);
       if (projectList[0]) {
         await activateProject(projectList[0].id);
+      } else {
+        const appCfg = await api.getAppSettings?.().catch(() => null);
+        const defProv = appCfg?.defaultProviderId
+          ? providerList.find((p) => p.id === appCfg.defaultProviderId && p.enabled !== false)
+          : undefined;
+        if (defProv && appCfg?.defaultModel && (!defProv.models.length || defProv.models.includes(appCfg.defaultModel))) {
+          setSelectedProviderId(defProv.id);
+          setSelectedModel(appCfg.defaultModel);
+          setSelectedEffort(appCfg.defaultEffort || "");
+        } else if (providerList.length > 0) {
+          const first = providerList.find((p) => p.enabled !== false) || providerList[0];
+          setSelectedProviderId(first.id);
+          setSelectedModel(first.models[0] || "");
+          setSelectedEffort("");
+        }
       }
     });
 
@@ -394,8 +415,9 @@ export function useAppController() {
         });
       },
       reconcile: (bucket) => {
-        void api.listSessions(activeProjectRef.current?.id || "").then((fresh) => {
-          if (!fresh) return;
+        const projectId = activeProjectRef.current?.id || "";
+        void api.listSessions(projectId).then((fresh) => {
+          if (!fresh || activeProjectRef.current?.id !== projectId) return;
           setSessions(sortSessionsByUpdatedAt(fresh as unknown as SessionRecord[]));
           const freshCurrent = (fresh as unknown as SessionRecord[]).find((s) => s.id === bucket);
           if (freshCurrent) {
@@ -418,7 +440,25 @@ export function useAppController() {
       const sid = event.sessionId;
       if (sid) {
         const isCodeSession = activeSessionRef.current?.id === sid || sessionsRef.current.some((s) => s.id === sid);
-        if (!isCodeSession) return;
+        if (!isCodeSession) {
+          if (event.type === "assistant" || event.type === "error") {
+            setRunningSessionIds((current) => {
+              if (!current.has(sid)) return current;
+              const next = new Set(current);
+              next.delete(sid);
+              return next;
+            });
+            clearRunStartedAt(sid);
+            clearSessionStream(sid);
+            delete thinkingAccRef.current[sid];
+            if (sid in liveEventsRef.current) {
+              const { [sid]: _dropped, ...rest } = liveEventsRef.current;
+              liveEventsRef.current = rest;
+              setLiveEvents(rest);
+            }
+          }
+          return;
+        }
       }
       handleAgentEvent(event);
     });
@@ -427,9 +467,19 @@ export function useAppController() {
     const onCustomSkillsUpdated = () => { void refreshSkills(); };
     window.addEventListener("skills:updated", onCustomSkillsUpdated);
 
+    const offWorkspaceChanged = api.onWorkspaceChanged?.((payload) => {
+      if (areaRef.current === "code" && activeProjectRef.current) {
+        void refreshWorkspaceFiles(payload?.paths);
+      } else {
+        workspaceStaleRef.current = true;
+      }
+    });
+
     return () => {
+      handleAgentEvent.dispose();
       if (typeof unsubAgent === "function") unsubAgent();
       unsubSkills?.();
+      if (typeof offWorkspaceChanged === "function") offWorkspaceChanged();
       window.removeEventListener("skills:updated", onCustomSkillsUpdated);
     };
   }, []);
@@ -443,24 +493,38 @@ export function useAppController() {
     setWorkspacePreviewPath(null);
     setDiff([]);
     setGitBranch("No Git repository");
+    setWorktreeStatus(null);
   }
 
-  async function loadGit() {
+  async function loadGit(projectIdAtStart?: string) {
     try {
       const [info, statusEntries, branchInfo] = await Promise.all([
         api.getGit(),
         api.getWorkspaceGitStatus().catch(() => []),
         api.listBranches?.().catch(() => null) ?? Promise.resolve(null),
       ]);
-      setGitBranch(branchInfo?.current || info.branch);
-      if (branchInfo?.branches) setBranches(branchInfo.branches);
+      if (projectIdAtStart !== undefined && activeProjectRef.current?.id !== projectIdAtStart) return;
+      const nextBranch = branchInfo?.current || info.branch;
+      setGitBranch((prev) => (prev === nextBranch ? prev : nextBranch));
+      if (branchInfo?.branches) {
+        const nextBranches = branchInfo.branches;
+        setBranches((prev) =>
+          prev.length === nextBranches.length && prev.every((b, i) => b === nextBranches[i]) ? prev : nextBranches
+        );
+      }
       const map: Record<string, string> = {};
       for (const entry of statusEntries || []) map[entry.path] = entry.code;
-      setGitStatus(map);
+      setGitStatus((prev) => {
+        const prevKeys = Object.keys(prev);
+        const nextKeys = Object.keys(map);
+        if (prevKeys.length === nextKeys.length && nextKeys.every((k) => prev[k] === map[k])) return prev;
+        return map;
+      });
     } catch {
-      setGitBranch("No Git repository");
-      setBranches([]);
-      setGitStatus({});
+      if (projectIdAtStart !== undefined && activeProjectRef.current?.id !== projectIdAtStart) return;
+      setGitBranch((prev) => (prev === "No Git repository" ? prev : "No Git repository"));
+      setBranches((prev) => (prev.length === 0 ? prev : []));
+      setGitStatus((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     }
   }
 
@@ -473,6 +537,66 @@ export function useAppController() {
       cancelled = true;
     };
   }, [area]);
+
+  useEffect(() => {
+    if (area !== "code" || !activeProject?.id) return;
+    void api.watchWorkspace?.().catch(() => {});
+    if (workspaceStaleRef.current) {
+      workspaceStaleRef.current = false;
+      void refreshWorkspaceFiles();
+    }
+    const handleFocus = () => {
+      if (areaRef.current === "code" && activeProjectRef.current) {
+        void refreshWorkspaceFiles();
+      }
+    };
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, [area, activeProject?.id]);
+
+  function applySessionModelOrFallback(
+    sessionModel: SessionRecord["model"] | undefined,
+    providerList: ProviderConfig[],
+    appCfg?: { defaultProviderId?: string; defaultModel?: string; defaultEffort?: string } | null,
+    preserveCurrent = false,
+  ) {
+    const targetProvider = sessionModel ? providerList.find((p) => p.id === sessionModel.providerId && p.enabled !== false) : undefined;
+    const isValid = targetProvider && sessionModel ? targetProvider.models.includes(sessionModel.model) : false;
+    if (isValid && sessionModel) {
+      setSelectedProviderId(sessionModel.providerId);
+      setSelectedModel(sessionModel.model);
+      setSelectedEffort(sessionModel.effort || "");
+      return;
+    }
+    if (preserveCurrent && selectedProviderId && selectedModel) {
+      const currProvider = providerList.find((p) => p.id === selectedProviderId && p.enabled !== false);
+      if (currProvider && currProvider.models.includes(selectedModel)) {
+        return;
+      }
+    }
+    const defaultProvider = appCfg?.defaultProviderId
+      ? providerList.find((p) => p.id === appCfg.defaultProviderId && p.enabled !== false)
+      : undefined;
+    const defaultModelValid = defaultProvider && appCfg?.defaultModel
+      ? (!defaultProvider.models.length || defaultProvider.models.includes(appCfg.defaultModel))
+      : false;
+    if (defaultProvider && defaultModelValid && appCfg?.defaultModel) {
+      setSelectedProviderId(defaultProvider.id);
+      setSelectedModel(appCfg.defaultModel);
+      setSelectedEffort(appCfg.defaultEffort || "");
+    } else if (providerList.length > 0) {
+      const first = providerList.find((p) => p.enabled !== false) || providerList[0];
+      setSelectedProviderId(first.id);
+      setSelectedModel(first.models[0] || "");
+      setSelectedEffort("");
+    } else {
+      setSelectedProviderId("");
+      setSelectedModel("");
+      setSelectedEffort("");
+    }
+  }
 
   async function activateProject(projectId: string, targetSessionId?: string) {
     resetWorkspace();
@@ -489,22 +613,8 @@ export function useAppController() {
     setSessions(sortSessionsByUpdatedAt(result.project.sessions));
     const currentProviders = await api.listProviders();
     setProviders(currentProviders);
-    const sessionModel = chosenSession?.model;
-    const targetProvider = sessionModel ? currentProviders.find((p) => p.id === sessionModel.providerId) : undefined;
-    const isValid = targetProvider && sessionModel ? targetProvider.models.includes(sessionModel.model) : false;
-    if (isValid && sessionModel) {
-      setSelectedProviderId(sessionModel.providerId);
-      setSelectedModel(sessionModel.model);
-      setSelectedEffort(sessionModel.effort || "");
-    } else if (currentProviders.length > 0) {
-      setSelectedProviderId(currentProviders[0].id);
-      setSelectedModel(currentProviders[0].models[0] || "");
-      setSelectedEffort("");
-    } else {
-      setSelectedProviderId("");
-      setSelectedModel("");
-      setSelectedEffort("");
-    }
+    const appCfg = await api.getAppSettings?.().catch(() => null);
+    applySessionModelOrFallback(chosenSession?.model, currentProviders, appCfg, false);
     void api.getProjectRules(projectId).then(setProjectRules).catch(() => setProjectRules(null));
     void api.listCustomCommands(area).then((c) => setCustomCommands(c as SlashCommand[])).catch(() => {});
     void refreshSkills();
@@ -516,62 +626,120 @@ export function useAppController() {
     await loadWorkspace();
   }
 
-  async function loadWorkspace() {
+  async function loadWorkspace(options?: { autoOpenFirst?: boolean; changedPaths?: string[] }) {
+    const autoOpenFirst = options?.autoOpenFirst ?? true;
+    const changedPaths = options?.changedPaths;
+    const projectIdAtStart = activeProjectRef.current?.id;
     // activeFile/dirty are read through refs: this runs as a post-run refresh
     // from submit's closure, where the captured state is the value from RUN
     // START — a file opened or edits typed during a long run were invisible,
     // and `dirty === false` from the stale closure let the reload overwrite
     // the user's unsaved buffer. (Same ref pattern as activeSessionRef.)
     const currentActiveFile = activeFileRef.current;
-    const currentDirty = dirtyRef.current;
     try {
       const paths = await api.listWorkspace();
+      if (activeProjectRef.current?.id !== projectIdAtStart) return;
       const mapped = paths.map((p) => ({
         path: p.replace(/\\/g, "/").replace(/\/$/, ""),
         kind: p.endsWith("/") ? ("folder" as const) : ("file" as const),
       }));
-      setFiles(mapped);
-      // Reloads happen after agent runs, undos and reverts. Keep the user's
-      // editor intact: retain open tabs and the active file, re-reading its
-      // content from disk so agent edits surface — unless the buffer has
-      // unsaved edits, which win. Only fall back to the first file when
-      // nothing valid is open. Project switches reset explicitly via
-      // resetWorkspace() before calling this.
-      setOpenFiles((current) => current.filter((file) => mapped.some((entry) => entry.path === file && entry.kind === "file")));
+      setFiles((prev) =>
+        prev.length === mapped.length && prev.every((item, i) => item.path === mapped[i].path && item.kind === mapped[i].kind)
+          ? prev
+          : mapped
+      );
+      const validFileSet = new Set(mapped.filter((entry) => entry.kind === "file").map((entry) => entry.path));
+      // Reloads happen after agent runs, undos, reverts and watcher events.
+      // Keep the user's editor intact: retain open tabs and the active file,
+      // re-reading its content from disk so external/agent edits surface —
+      // unless the buffer has unsaved edits, which win. Only fall back to the
+      // first file when autoOpenFirst is enabled and nothing valid is open.
+      // Project switches reset explicitly via resetWorkspace() before calling this.
+      setOpenFiles((current) => {
+        const next = current.filter((file) => validFileSet.has(file));
+        return next.length === current.length ? current : next;
+      });
       setFileBuffers((prev) => {
+        let changed = false;
         const next: Record<string, { content: string; saved: string }> = {};
         for (const [p, b] of Object.entries(prev)) {
-          if (mapped.some((entry) => entry.path === p && entry.kind === "file")) {
+          if (validFileSet.has(p)) {
             next[p] = b;
+          } else {
+            changed = true;
           }
         }
-        return next;
+        return changed ? next : prev;
       });
-      if (currentActiveFile && mapped.some((entry) => entry.path === currentActiveFile && entry.kind === "file")) {
+      if (currentActiveFile && validFileSet.has(currentActiveFile)) {
         const activeBuf = fileBuffersRef.current[currentActiveFile];
-        if (!activeBuf || activeBuf.content === activeBuf.saved) {
+        const normChanged = changedPaths?.length
+          ? new Set(changedPaths.map((p) => p.replace(/\\/g, "/").replace(/^\.\//, "")))
+          : null;
+        const shouldReread = !normChanged || normChanged.has(currentActiveFile);
+        if (shouldReread && (!activeBuf || activeBuf.content === activeBuf.saved)) {
           try {
             const result = await api.readFile(currentActiveFile);
-            setFileBuffers((prev) => ({ ...prev, [currentActiveFile]: { content: result.content, saved: result.content } }));
+            if (activeProjectRef.current?.id !== projectIdAtStart) return;
+            setFileBuffers((prev) => {
+              const existing = prev[currentActiveFile];
+              if (existing && existing.content !== existing.saved) return prev;
+              if (existing && existing.content === result.content && existing.saved === result.content) return prev;
+              return { ...prev, [currentActiveFile]: { content: result.content, saved: result.content } };
+            });
           } catch { /* keep the current buffer */ }
         }
-      } else {
+      } else if (autoOpenFirst) {
         // Auto-picking a tab on reload must never land on a binary file —
         // those live in the previewer, not the editor.
         const first = mapped.find((item) => item.kind === "file" && !isKnownBinaryFile(item.path));
         if (first) await openFile(first.path);
       }
-      await loadGit();
+      await loadGit(projectIdAtStart);
+      if (activeProjectRef.current?.id !== projectIdAtStart) return;
       // Keep the Undo button / diff counts truthful right after (re)load.
       try {
-        setDiff(await api.getDiff());
+        const nextDiff = await api.getDiff();
+        if (activeProjectRef.current?.id !== projectIdAtStart) return;
+        setDiff((prev) => (JSON.stringify(prev) === JSON.stringify(nextDiff) ? prev : nextDiff));
       } catch {
-        /* diff stays empty */
+        /* diff stays unchanged */
       }
     } catch {
-      setFiles([]);
-      setGitBranch("No Git repository");
+      if (activeProjectRef.current?.id !== projectIdAtStart) return;
+      setFiles((prev) => (prev.length === 0 ? prev : []));
+      setGitBranch((prev) => (prev === "No Git repository" ? prev : "No Git repository"));
     }
+  }
+  loadWorkspaceRef.current = loadWorkspace;
+
+  async function refreshWorkspaceFiles(changedPaths?: string[]) {
+    if (refreshInFlightRef.current) {
+      if (!changedPaths?.length) {
+        refreshPendingPathsRef.current.all = true;
+      } else {
+        for (const p of changedPaths) refreshPendingPathsRef.current.paths.add(p);
+      }
+      return;
+    }
+    refreshInFlightRef.current = true;
+    let nextPaths = changedPaths;
+    try {
+      while (true) {
+        await loadWorkspaceRef.current({ autoOpenFirst: false, changedPaths: nextPaths });
+        const pending = refreshPendingPathsRef.current;
+        if (!pending.all && pending.paths.size === 0) break;
+        nextPaths = pending.all ? undefined : [...pending.paths];
+        pending.all = false;
+        pending.paths.clear();
+      }
+    } finally {
+      refreshInFlightRef.current = false;
+    }
+  }
+
+  function collapseAllFolders() {
+    setExpandedFolders(new Set());
   }
 
   function toggleFolder(folder: string) {
@@ -611,7 +779,7 @@ export function useAppController() {
 
   function deleteProjectSession(projectId: string, sessionId: string, onDeleted?: (projectId: string, sessionId: string) => void) {
     const proj = projects.find((p) => p.id === projectId);
-    const projSessList = (projectId === activeProject?.id ? sessions : []) as SessionRecord[];
+    const projSessList = (projectId === activeProject?.id ? sessions : (proj?.sessions || [])) as SessionRecord[];
     const sess = projSessList.find((s) => s.id === sessionId);
     setConfirmDialog({
       title: `Delete session "${sess?.title || "session"}"?`,
@@ -645,6 +813,9 @@ export function useAppController() {
                   setSelectedModel("");
                   setSelectedEffort("");
                 }
+                void refreshWorktreeStatus(nextSession.id);
+              } else {
+                setWorktreeStatus(null);
               }
             }
           }
@@ -661,16 +832,21 @@ export function useAppController() {
     deleteProjectSession(activeProject.id, sessionId);
   }
 
-  async function renameSession(sessionId: string, title: string) {
-    if (!activeProject) return;
+  async function renameSession(sessionId: string, title: string, targetProjectId?: string) {
+    const pid = targetProjectId || activeProject?.id;
+    if (!pid) return null;
     const next = title.trim().slice(0, 80);
-    if (!next) return;
+    if (!next) return null;
     try {
-      const updated = await api.updateSession(activeProject.id, sessionId, { title: next });
-      setSessions((current) => sortSessionsByUpdatedAt(current.map((s) => (s.id === updated.id ? updated : s))));
-      setActiveSession((current) => (current && current.id === updated.id ? updated : current));
+      const updated = await api.updateSession(pid, sessionId, { title: next });
+      if (pid === activeProject?.id) {
+        setSessions((current) => sortSessionsByUpdatedAt(current.map((s) => (s.id === updated.id ? updated : s))));
+        setActiveSession((current) => (current && current.id === updated.id ? updated : current));
+      }
+      return updated;
     } catch (error) {
       console.error(error);
+      return null;
     }
   }
 
@@ -682,21 +858,36 @@ export function useAppController() {
     setActiveProject(result.project);
     setActiveSession(result.session);
     setSessions(sortSessionsByUpdatedAt(result.project.sessions));
-    setSelectedProviderId(result.session.model?.providerId || "");
-    setSelectedModel(result.session.model?.model || "");
-    setSelectedEffort(result.session.model?.effort || "");
+    const currentProviders = await api.listProviders();
+    setProviders(currentProviders);
+    const appCfg = await api.getAppSettings?.().catch(() => null);
+    applySessionModelOrFallback(result.session.model, currentProviders, appCfg, false);
+    void api.getProjectRules(result.project.id).then(setProjectRules).catch(() => setProjectRules(null));
+    void api.listCustomCommands(area).then((c) => setCustomCommands(c as SlashCommand[])).catch(() => {});
+    void refreshSkills();
+    if (result.session?.id) {
+      void api.getWorktreeStatus(result.session.id).then(setWorktreeStatus).catch(() => setWorktreeStatus(null));
+    } else {
+      setWorktreeStatus(null);
+    }
     await loadWorkspace();
   }
 
-  async function createSession() {
-    if (!activeProject) return;
-    const sess = await api.createSession(activeProject.id, "New coding task");
+  async function createSession(targetProjectId?: string) {
+    const pid = targetProjectId || activeProject?.id;
+    if (!pid) return null;
+    const sess = await api.createSession(pid, "New coding task");
+    if (pid !== activeProject?.id) {
+      await activateProject(pid, sess.id);
+      setView("chat");
+      return sess;
+    }
     setSessions((current) => sortSessionsByUpdatedAt([sess, ...current]));
     setActiveSession(sess);
-    setSelectedProviderId(sess.model?.providerId || "");
-    setSelectedModel(sess.model?.model || "");
-    setSelectedEffort(sess.model?.effort || "");
+    applySessionModelOrFallback(sess.model, providers, null, true);
+    void refreshWorktreeStatus(sess.id);
     setView("chat");
+    return sess;
   }
 
   async function truncateSession(fromIndex: number) {
@@ -804,6 +995,7 @@ export function useAppController() {
     setActiveSession(sess);
     setWorkspacePreviewPath(null);
     void refreshWorktreeStatus(sessionId);
+    void loadWorkspace({ autoOpenFirst: false });
     const targetProvider = sess.model ? providers.find((p) => p.id === sess.model?.providerId) : undefined;
     const isValid = targetProvider && sess.model ? targetProvider.models.includes(sess.model.model) : false;
     if (isValid && sess.model) {
@@ -939,6 +1131,7 @@ export function useAppController() {
       const without = current.filter((s) => s.id !== session.id);
       return [updatedSess, ...without];
     });
+    const runProjectId = activeProject.id;
     try {
       await api.runAgent({
         request,
@@ -948,25 +1141,29 @@ export function useAppController() {
         model: selectedModel || undefined,
         effort: selectedEffort || undefined,
         sessionId: session.id,
-        projectId: activeProject?.id,
+        projectId: runProjectId,
         mode: mode.toLowerCase(),
         useWorktree: isolateWorktree,
       });
       // The final assistant message and transcript are persisted by the main
       // process; refresh from the store so usage/checkpoint state is exact.
       try {
-        if (activeProject) {
-          const freshSessions = await api.listSessions(activeProject.id);
-          setSessions(sortSessionsByUpdatedAt(freshSessions as unknown as SessionRecord[]));
-          const freshCurrent = (freshSessions as unknown as SessionRecord[]).find((s) => s.id === session.id);
-          if (freshCurrent) {
-            setActiveSession((prev) => (prev && prev.id === session.id ? { ...prev, messages: freshCurrent.messages, usage: freshCurrent.usage, checkpointId: freshCurrent.checkpointId, checkpointIds: freshCurrent.checkpointIds } : prev));
+        if (activeProjectRef.current?.id === runProjectId) {
+          const freshSessions = await api.listSessions(runProjectId);
+          if (activeProjectRef.current?.id === runProjectId) {
+            setSessions(sortSessionsByUpdatedAt(freshSessions as unknown as SessionRecord[]));
+            const freshCurrent = (freshSessions as unknown as SessionRecord[]).find((s) => s.id === session.id);
+            if (freshCurrent) {
+              setActiveSession((prev) => (prev && prev.id === session.id ? { ...prev, messages: freshCurrent.messages, usage: freshCurrent.usage, checkpointId: freshCurrent.checkpointId, checkpointIds: freshCurrent.checkpointIds } : prev));
+            }
+            const wt = await api.getWorktreeStatus(session.id);
+            if (activeProjectRef.current?.id === runProjectId) {
+              setWorktreeStatus(wt);
+            }
           }
-          const wt = await api.getWorktreeStatus(session.id);
-          setWorktreeStatus(wt);
+          await refreshDiff();
+          await loadWorkspace();
         }
-        await refreshDiff();
-        await loadWorkspace();
       } catch {
         /* sidebar keeps its current list */
       }
@@ -1000,16 +1197,18 @@ export function useAppController() {
       // This keeps the transcript intact across a model switch, which replaces
       // the view with the server session via updateSession.
       try {
-        if (activeProject) {
-          const fresh = await api.listSessions(activeProject.id);
-          const freshCurrent = (fresh as unknown as SessionRecord[]).find((s) => s.id === session.id);
-          if (freshCurrent) {
-            setActiveSession((current) => {
-              if (!current || current.id !== session.id) return current;
-              const serverMessages = freshCurrent.messages || [];
-              if (serverMessages.length < current.messages.length) return current;
-              return { ...current, messages: serverMessages, usage: freshCurrent.usage, checkpointId: freshCurrent.checkpointId, checkpointIds: freshCurrent.checkpointIds };
-            });
+        if (activeProjectRef.current?.id === runProjectId) {
+          const fresh = await api.listSessions(runProjectId);
+          if (activeProjectRef.current?.id === runProjectId) {
+            const freshCurrent = (fresh as unknown as SessionRecord[]).find((s) => s.id === session.id);
+            if (freshCurrent) {
+              setActiveSession((current) => {
+                if (!current || current.id !== session.id) return current;
+                const serverMessages = freshCurrent.messages || [];
+                if (serverMessages.length < current.messages.length) return current;
+                return { ...current, messages: serverMessages, usage: freshCurrent.usage, checkpointId: freshCurrent.checkpointId, checkpointIds: freshCurrent.checkpointIds };
+              });
+            }
           }
         }
       } catch { /* keep local reconciliation */ }
@@ -1222,9 +1421,13 @@ export function useAppController() {
       setSelectedModel("");
       setSelectedEffort("");
       if (activeProject && activeSession) {
-        const updated = await api.updateSession(activeProject.id, activeSession.id, { model: undefined });
-        setActiveSession(updated);
-        setSessions((current) => sortSessionsByUpdatedAt(current.map((s) => (s.id === updated.id ? updated : s))));
+        const targetProjectId = activeProject.id;
+        const targetSessionId = activeSession.id;
+        const updated = await api.updateSession(targetProjectId, targetSessionId, { model: undefined });
+        setActiveSession((curr) => (curr && curr.id === targetSessionId ? updated : curr));
+        if (activeProjectRef.current?.id === targetProjectId) {
+          setSessions((current) => sortSessionsByUpdatedAt(current.map((s) => (s.id === updated.id ? updated : s))));
+        }
       }
       return;
     }
@@ -1240,11 +1443,20 @@ export function useAppController() {
     setSelectedProviderId(providerId);
     setSelectedModel(model);
     setSelectedEffort(nextEffort);
+    void api.saveAppSettings?.({
+      defaultProviderId: providerId,
+      defaultModel: model,
+      defaultEffort: nextEffort || "",
+    }).catch(() => {});
     if (activeProject && activeSession) {
+      const targetProjectId = activeProject.id;
+      const targetSessionId = activeSession.id;
       const modelPayload = { providerId, model, effort: nextEffort || undefined };
-      const updated = await api.updateSession(activeProject.id, activeSession.id, { model: modelPayload });
-      setActiveSession(updated);
-      setSessions((current) => sortSessionsByUpdatedAt(current.map((s) => (s.id === updated.id ? updated : s))));
+      const updated = await api.updateSession(targetProjectId, targetSessionId, { model: modelPayload });
+      setActiveSession((curr) => (curr && curr.id === targetSessionId ? updated : curr));
+      if (activeProjectRef.current?.id === targetProjectId) {
+        setSessions((current) => sortSessionsByUpdatedAt(current.map((s) => (s.id === updated.id ? updated : s))));
+      }
     }
 
     if (prov && (!prov.modelEfforts || prov.modelEfforts[model] === undefined)) {
@@ -1259,11 +1471,22 @@ export function useAppController() {
 
   async function switchEffort(effort: string) {
     setSelectedEffort(effort);
+    if (selectedProviderId && selectedModel) {
+      void api.saveAppSettings?.({
+        defaultProviderId: selectedProviderId,
+        defaultModel: selectedModel,
+        defaultEffort: effort || "",
+      }).catch(() => {});
+    }
     if (activeProject && activeSession && selectedProviderId && selectedModel) {
+      const targetProjectId = activeProject.id;
+      const targetSessionId = activeSession.id;
       const modelPayload = { providerId: selectedProviderId, model: selectedModel, effort: effort || undefined };
-      const updated = await api.updateSession(activeProject.id, activeSession.id, { model: modelPayload });
-      setActiveSession(updated);
-      setSessions((current) => sortSessionsByUpdatedAt(current.map((s) => (s.id === updated.id ? updated : s))));
+      const updated = await api.updateSession(targetProjectId, targetSessionId, { model: modelPayload });
+      setActiveSession((curr) => (curr && curr.id === targetSessionId ? updated : curr));
+      if (activeProjectRef.current?.id === targetProjectId) {
+        setSessions((current) => sortSessionsByUpdatedAt(current.map((s) => (s.id === updated.id ? updated : s))));
+      }
     }
   }
 
@@ -1283,12 +1506,23 @@ export function useAppController() {
       setSelectedProviderId(fallbackId);
       setSelectedModel(fallbackModel);
       setSelectedEffort(fallbackEffort);
+      if (fallbackId && fallbackModel) {
+        void api.saveAppSettings?.({
+          defaultProviderId: fallbackId,
+          defaultModel: fallbackModel,
+          defaultEffort: fallbackEffort || "",
+        }).catch(() => {});
+      }
       if (activeProject && activeSession) {
+        const targetProjectId = activeProject.id;
+        const targetSessionId = activeSession.id;
         const modelPayload = fallbackId && fallbackModel ? { providerId: fallbackId, model: fallbackModel, effort: fallbackEffort || undefined } : undefined;
-        void api.updateSession(activeProject.id, activeSession.id, { model: modelPayload }).then((updated) => {
-          setActiveSession(updated);
-          setSessions((current) => sortSessionsByUpdatedAt(current.map((s) => (s.id === updated.id ? updated : s))));
-        });
+        void api.updateSession(targetProjectId, targetSessionId, { model: modelPayload }).then((updated) => {
+          setActiveSession((curr) => (curr && curr.id === targetSessionId ? updated : curr));
+          if (activeProjectRef.current?.id === targetProjectId) {
+            setSessions((current) => sortSessionsByUpdatedAt(current.map((s) => (s.id === updated.id ? updated : s))));
+          }
+        }).catch(() => {});
       }
     }
   }
@@ -1423,6 +1657,7 @@ export function useAppController() {
     openProjectFromDialog,
     createSession,
     activateSession,
+    refreshActiveSession,
     deleteActiveSession,
     renameSession,
     truncateSession,
@@ -1436,7 +1671,9 @@ export function useAppController() {
     refreshWorktreeStatus,
     createWorktreeForActiveSession,
     toggleFolder,
+    collapseAllFolders,
     loadWorkspace,
+    refreshWorkspaceFiles,
     refreshDiff,
     revertSingleFile,
     revertSingleHunk,

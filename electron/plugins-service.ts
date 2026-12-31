@@ -10,6 +10,7 @@ import JSZip from "jszip";
 import electronPkg from "electron";
 const app = (electronPkg as any)?.app || (electronPkg as any)?.default?.app;
 import { getPluginRegistryConfig, savePluginRegistryConfig, type PluginRegistryEntry } from "./store.js";
+import { safePublicFetch } from "./net-guard.js";
 
 export type PluginManifest = { id?: string; name?: string; description?: string; version?: string; author?: string; capabilities?: string[]; modes?: unknown };
 export type PluginInfo = { name: string; dir: string; manifest: PluginManifest };
@@ -71,13 +72,18 @@ export async function discoverPlugins(projectRoot?: string, options?: { skipGlob
         ? manifest.capabilities
         : detectedCaps;
       manifest = { ...manifest, capabilities: caps };
-      const id = safeId(
-        typeof manifest.id === "string" && manifest.id.trim()
-          ? manifest.id
-          : typeof manifest.name === "string" && manifest.name.trim()
-            ? manifest.name
-            : entry.name
-      );
+      let id: string;
+      try {
+        id = safeId(
+          typeof manifest.id === "string" && manifest.id.trim()
+            ? manifest.id
+            : typeof manifest.name === "string" && manifest.name.trim()
+              ? manifest.name
+              : entry.name
+        );
+      } catch {
+        continue;
+      }
       pluginMap.set(id, {
         name: typeof manifest.name === "string" && manifest.name.trim() ? manifest.name.trim() : entry.name,
         dir,
@@ -255,7 +261,7 @@ export async function listMarketplace(projectRoot?: string): Promise<Marketplace
   let remote: PluginRegistryEntry[] = [];
   if (config.registryUrl) {
     try {
-      const response = await fetch(config.registryUrl, { signal: AbortSignal.timeout(10_000) });
+      const response = await safePublicFetch(config.registryUrl, { timeoutMs: 10_000 });
       if (!response.ok) throw new Error(`Registry returned ${response.status}`);
       const payload = await response.json() as { plugins?: unknown[] } | unknown[];
       const entries = Array.isArray(payload) ? payload : Array.isArray(payload?.plugins) ? payload.plugins : [];
@@ -364,7 +370,14 @@ export async function removeMarketplacePlugin(id: string): Promise<void> {
 async function copyBundle(source: string, target: string) {
   const stat = await fs.stat(source).catch(() => null);
   if (!stat?.isDirectory()) throw new Error("Local plugin source is unavailable.");
-  await fs.cp(source, target, { recursive: true, force: true, filter: (file) => !path.basename(file).startsWith(".") || path.basename(file) === ".nexusignore" });
+  await fs.cp(source, target, {
+    recursive: true,
+    force: true,
+    filter: (file) => {
+      const base = path.basename(file);
+      return !base.startsWith(".") || base === ".nexusignore" || base === ".mcp.json";
+    },
+  });
 }
 
 export const MAX_PLUGIN_ARCHIVE_FILES = 500;
@@ -372,7 +385,7 @@ export const MAX_PLUGIN_ARCHIVE_BYTES = 50 * 1024 * 1024; // 50MB expanded
 export const MAX_PLUGIN_ARCHIVE_DOWNLOAD_BYTES = 25 * 1024 * 1024; // 25MB download
 
 async function extractZip(source: string, target: string) {
-  const response = await fetch(source, { signal: AbortSignal.timeout(30_000) });
+  const response = await safePublicFetch(source, { timeoutMs: 30_000 });
   if (!response.ok) throw new Error(`Plugin download failed (${response.status}).`);
   const contentLength = Number(response.headers.get("content-length") || 0);
   if (Number.isFinite(contentLength) && contentLength > MAX_PLUGIN_ARCHIVE_DOWNLOAD_BYTES) {

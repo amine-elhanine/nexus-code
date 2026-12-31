@@ -362,7 +362,7 @@
   align-items: center !important;
   padding: 8px !important;
   border-bottom: 1px solid var(--line, #1c2635) !important;
-  background: rgba(0, 0, 0, 0.2) !important;
+  background: var(--bg-surface-hover, rgba(0, 0, 0, 0.2)) !important;
 }
 
 .model-menu-search-box .model-search-icon {
@@ -1240,7 +1240,7 @@
 }
 
 .sidebar-tab:hover {
-  background: rgba(255, 255, 255, 0.05) !important;
+  background: var(--bg-surface-hover, rgba(255, 255, 255, 0.05)) !important;
   color: var(--text, #f0f4fc) !important;
 }
 
@@ -1272,7 +1272,7 @@
 }
 
 .sidebar-tab-close:hover {
-  background: rgba(255, 255, 255, 0.08) !important;
+  background: var(--bg-surface-active, rgba(255, 255, 255, 0.08)) !important;
   color: var(--text, #f0f4fc) !important;
 }
 
@@ -1906,7 +1906,8 @@
 }
 
 .app-root .history-item:hover .history-actions,
-.app-root .history-item.active .history-actions {
+.app-root .history-item.active .history-actions,
+.app-root .history-item.menu-open .history-actions {
   opacity: 1 !important;
   pointer-events: auto !important;
 }
@@ -2317,18 +2318,18 @@ body.sidebar-resizing-active webview {
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
-  background: rgba(18, 25, 38, 0.9) !important;
+  background: var(--bg-surface-elevated, rgba(18, 25, 38, 0.9)) !important;
   backdrop-filter: blur(12px) !important;
-  border: 1px solid rgba(71, 85, 105, 0.45) !important;
+  border: 1px solid var(--border-strong, rgba(71, 85, 105, 0.45)) !important;
   border-radius: 9999px !important;
   padding: 6px 14px !important;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3) !important;
+  box-shadow: var(--shadow-sm, 0 4px 16px rgba(0, 0, 0, 0.3)) !important;
   transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
 }
 
 .rollback-card:hover {
-  border-color: rgba(99, 102, 241, 0.5) !important;
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.4) !important;
+  border-color: var(--border-focus, rgba(99, 102, 241, 0.5)) !important;
+  box-shadow: var(--shadow-md, 0 6px 22px rgba(0, 0, 0, 0.4)) !important;
 }
 
 .rollback-summary {
@@ -2844,10 +2845,10 @@ body.sidebar-resizing-active webview {
   height: 28px !important;
   padding: 0 12px !important;
   border-radius: 9999px !important;
-  background: #20242b !important;
-  border: 1px solid rgba(255, 255, 255, 0.08) !important;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25) !important;
-  color: #d1d5db !important;
+  background: var(--bg-surface-elevated, #20242b) !important;
+  border: 1px solid var(--border-default, rgba(255, 255, 255, 0.08)) !important;
+  box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.25)) !important;
+  color: var(--text-primary, #d1d5db) !important;
   font-size: 12.5px !important;
   font-weight: 500 !important;
   cursor: pointer !important;
@@ -2859,19 +2860,19 @@ body.sidebar-resizing-active webview {
 /* Image 3: after hovered like that */
 .code-overview-pill:hover,
 .code-overview-pill.active {
-  background: #2a313c !important;
-  border-color: rgba(255, 255, 255, 0.16) !important;
-  color: #ffffff !important;
+  background: var(--bg-surface-hover, #2a313c) !important;
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.16)) !important;
+  color: var(--text-primary, #ffffff) !important;
 }
 
 .code-overview-icon {
-  color: #9ca3af !important;
+  color: var(--text-secondary, #9ca3af) !important;
   flex-shrink: 0 !important;
   transition: color 0.15s ease !important;
 }
 
 .code-overview-pill:hover .code-overview-icon {
-  color: #ffffff !important;
+  color: var(--text-primary, #ffffff) !important;
 }
 
 .code-overview-pill-label {
@@ -2890,12 +2891,12 @@ body.sidebar-resizing-active webview {
 
 .code-overview-pill-stats .diff-add,
 .git-tools-row-right .diff-add {
-  color: #4ade80 !important;
+  color: var(--diff-add-text, #4ade80) !important;
 }
 
 .code-overview-pill-stats .diff-del,
 .git-tools-row-right .diff-del {
-  color: #f87171 !important;
+  color: var(--diff-del-text, #f87171) !important;
 }
 
 /* Image 2: then expanded like that (Git tools card popover) */
@@ -2904,10 +2905,10 @@ body.sidebar-resizing-active webview {
   top: calc(100% + 8px) !important;
   right: 0 !important;
   width: 300px !important;
-  background: #1e2227 !important;
-  border: 1px solid #2d333b !important;
+  background: var(--bg-surface-elevated, #1e2227) !important;
+  border: 1px solid var(--border-strong, #2d333b) !important;
   border-radius: 12px !important;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.04) !important;
+  box-shadow: var(--shadow-lg, 0 16px 40px rgba(0, 0, 0, 0.65)) !important;
   padding: 12px 14px !important;
   z-index: 1000 !important;
   display: flex !important;
@@ -2938,7 +2939,7 @@ body.sidebar-resizing-active webview {
 .git-tools-title {
   font-size: 13.5px !important;
   font-weight: 500 !important;
-  color: #c9d1d9 !important;
+  color: var(--text-primary, #c9d1d9) !important;
   letter-spacing: -0.01em !important;
 }
 
@@ -2957,14 +2958,14 @@ body.sidebar-resizing-active webview {
   border-radius: 4px !important;
   background: transparent !important;
   border: none !important;
-  color: #8b949e !important;
+  color: var(--text-secondary, #8b949e) !important;
   cursor: pointer !important;
   transition: all 0.12s ease !important;
 }
 
 .git-tools-action-btn:hover {
-  background: rgba(255, 255, 255, 0.08) !important;
-  color: #ffffff !important;
+  background: var(--bg-surface-hover, rgba(255, 255, 255, 0.08)) !important;
+  color: var(--text-primary, #ffffff) !important;
 }
 
 /* Rows in Git tools card */
@@ -2979,35 +2980,35 @@ body.sidebar-resizing-active webview {
 }
 
 .git-tools-changes-row {
-  background: rgba(255, 255, 255, 0.05) !important;
+  background: var(--bg-surface-hover, rgba(255, 255, 255, 0.05)) !important;
 }
 
 .git-tools-changes-row:hover {
-  background: rgba(255, 255, 255, 0.09) !important;
+  background: var(--bg-surface-active, rgba(255, 255, 255, 0.09)) !important;
 }
 
 .git-tools-branch-row:hover,
 .git-tools-commit-row:hover {
-  background: rgba(255, 255, 255, 0.06) !important;
+  background: var(--bg-surface-hover, rgba(255, 255, 255, 0.06)) !important;
 }
 
 .git-tools-row-left {
   display: flex !important;
   align-items: center !important;
   gap: 8px !important;
-  color: #c9d1d9 !important;
+  color: var(--text-primary, #c9d1d9) !important;
   font-size: 12.5px !important;
 }
 
 .git-tools-row-text {
   font-weight: 500 !important;
-  color: #e6edf3 !important;
+  color: var(--text-primary, #e6edf3) !important;
 }
 
 .git-tools-branch-name {
   font-family: var(--font-mono, monospace) !important;
   font-size: 12px !important;
-  color: #c9d1d9 !important;
+  color: var(--text-primary, #c9d1d9) !important;
   max-width: 200px !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
@@ -3015,7 +3016,7 @@ body.sidebar-resizing-active webview {
 }
 
 .git-tools-chevron {
-  color: #8b949e !important;
+  color: var(--text-secondary, #8b949e) !important;
 }
 
 .git-tools-row-right {
@@ -3029,7 +3030,7 @@ body.sidebar-resizing-active webview {
 
 .git-tools-divider {
   height: 1px !important;
-  background: rgba(255, 255, 255, 0.07) !important;
+  background: var(--border-subtle, rgba(255, 255, 255, 0.07)) !important;
   margin: 4px 0 6px 0 !important;
 }
 
@@ -3044,13 +3045,13 @@ body.sidebar-resizing-active webview {
 .git-tools-progress-label {
   font-size: 12.5px !important;
   font-weight: 500 !important;
-  color: #8b949e !important;
+  color: var(--text-secondary, #8b949e) !important;
 }
 
 .git-tools-progress-stat {
   font-size: 12px !important;
   font-weight: 600 !important;
-  color: #4ade80 !important;
+  color: var(--success, #4ade80) !important;
 }
 
 .git-tools-progress-list {
@@ -3086,13 +3087,13 @@ body.sidebar-resizing-active webview {
 
 .git-tools-item-text {
   font-size: 12px !important;
-  color: #c9d1d9 !important;
+  color: var(--text-primary, #c9d1d9) !important;
   word-break: break-word !important;
 }
 
 .git-tools-item-text.completed {
   text-decoration: line-through !important;
-  color: #6e7681 !important;
+  color: var(--text-muted, #6e7681) !important;
 }
 
 
@@ -3434,7 +3435,8 @@ body.sidebar-resizing-active webview {
   flex-direction: column !important;
   width: 100% !important;
   height: 100% !important;
-  background: #0e1117 !important;
+  min-width: 0 !important;
+  background: var(--bg-surface, #0e1117) !important;
   overflow: hidden !important;
 }
 
@@ -3443,11 +3445,14 @@ body.sidebar-resizing-active webview {
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
-  padding: 6px 14px !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
-  background: #13161c !important;
+  flex-wrap: wrap !important;
+  gap: 6px !important;
+  padding: 6px 12px !important;
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.06)) !important;
+  background: var(--bg-surface, #13161c) !important;
   flex-shrink: 0 !important;
-  height: 38px !important;
+  height: auto !important;
+  min-height: 36px !important;
   box-sizing: border-box !important;
 }
 
@@ -3460,10 +3465,10 @@ body.sidebar-resizing-active webview {
 
 .app-root .git-diff-scope-select,
 .git-diff-scope-select {
-  background: rgba(255, 255, 255, 0.05) !important;
-  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  background: var(--bg-surface-hover, rgba(255, 255, 255, 0.05)) !important;
+  border: 1px solid var(--border-default, rgba(255, 255, 255, 0.08)) !important;
   border-radius: 6px !important;
-  color: #e5e7eb !important;
+  color: var(--text-primary, #e5e7eb) !important;
   font-size: 12px !important;
   font-weight: 500 !important;
   padding: 4px 10px !important;
@@ -3474,8 +3479,8 @@ body.sidebar-resizing-active webview {
 
 .app-root .git-diff-scope-select:hover,
 .git-diff-scope-select:hover {
-  background: rgba(255, 255, 255, 0.08) !important;
-  border-color: rgba(255, 255, 255, 0.14) !important;
+  background: var(--bg-surface-active, rgba(255, 255, 255, 0.08)) !important;
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.14)) !important;
 }
 
 .app-root .git-diff-toolbar-actions,
@@ -3492,7 +3497,7 @@ body.sidebar-resizing-active webview {
   gap: 5px !important;
   background: transparent !important;
   border: none !important;
-  color: #9ca3af !important;
+  color: var(--text-secondary, #9ca3af) !important;
   font-size: 12px !important;
   font-weight: 500 !important;
   cursor: pointer !important;
@@ -3511,11 +3516,12 @@ body.sidebar-resizing-active webview {
 .app-root .git-diff-file-list,
 .git-diff-file-list {
   flex: 1 !important;
+  min-height: 0 !important;
   overflow-y: auto !important;
   overflow-x: hidden !important;
   display: flex !important;
   flex-direction: column !important;
-  background: #0e1117 !important;
+  background: var(--bg-app, var(--surface)) !important;
   padding: 0 !important;
   margin: 0 !important;
   scrollbar-width: thin !important;
@@ -3551,9 +3557,10 @@ body.sidebar-resizing-active webview {
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
-  height: 36px !important;
-  min-height: 36px !important;
-  padding: 0 14px !important;
+  gap: 8px !important;
+  min-height: 38px !important;
+  height: auto !important;
+  padding: 6px 12px !important;
   background: transparent !important;
   cursor: pointer !important;
   user-select: none !important;
@@ -3596,20 +3603,23 @@ body.sidebar-resizing-active webview {
 .git-diff-file-name {
   font-size: 12.5px !important;
   font-weight: 600 !important;
-  color: #ffffff !important;
+  color: var(--text-primary, #f3f4f6) !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
   white-space: nowrap !important;
   letter-spacing: -0.01em !important;
 }
 
 .app-root .git-diff-file-dir,
 .git-diff-file-dir {
-  font-size: 12px !important;
+  font-size: 11px !important;
   font-weight: 400 !important;
-  color: #6b7280 !important;
+  color: var(--text-tertiary, #6b7280) !important;
   white-space: nowrap !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
-  margin-left: 2px !important;
+  margin-left: 0 !important;
 }
 
 .app-root .git-diff-file-right,
@@ -4486,8 +4496,8 @@ html.theme-light .app-root .sliding-plan-list::-webkit-scrollbar-thumb {
    Quiet, always-visible rows — dedicated class names so no other stylesheet
    layer can collapse or hide them (the old live group could). */
 .app-root .code-live-steps {
-  border: 1px solid rgba(99, 102, 241, 0.35) !important;
-  background: rgba(20, 26, 40, 0.85) !important;
+  border: 1px solid var(--border-strong, rgba(99, 102, 241, 0.35)) !important;
+  background: var(--bg-surface-elevated, rgba(20, 26, 40, 0.85)) !important;
   border-radius: 10px !important;
   padding: 8px 12px 10px !important;
   display: flex !important;
@@ -4538,7 +4548,7 @@ html.theme-light .app-root .sliding-plan-list::-webkit-scrollbar-thumb {
   min-height: 26px !important;
   padding: 1px 2px !important;
   font-size: 11.5px !important;
-  color: #e5e7eb !important;
+  color: var(--text-primary, #e5e7eb) !important;
 }
 
 .app-root .code-live-step-dot {
@@ -4548,8 +4558,8 @@ html.theme-light .app-root .sliding-plan-list::-webkit-scrollbar-thumb {
   width: 19px !important;
   height: 19px !important;
   border-radius: 5px !important;
-  background: rgba(255, 255, 255, 0.06) !important;
-  color: #9ca3af !important;
+  background: var(--bg-surface-hover, rgba(255, 255, 255, 0.06)) !important;
+  color: var(--text-secondary, #9ca3af) !important;
   flex-shrink: 0 !important;
 }
 
@@ -4575,7 +4585,7 @@ html.theme-light .app-root .sliding-plan-list::-webkit-scrollbar-thumb {
   overflow: hidden !important;
   text-overflow: ellipsis !important;
   white-space: nowrap !important;
-  color: #e5e7eb !important;
+  color: var(--text-primary, #e5e7eb) !important;
 }
 
 .app-root .code-live-step-detail {
@@ -4584,7 +4594,7 @@ html.theme-light .app-root .sliding-plan-list::-webkit-scrollbar-thumb {
   overflow: hidden !important;
   text-overflow: ellipsis !important;
   white-space: nowrap !important;
-  color: #6b7280 !important;
+  color: var(--text-secondary, #6b7280) !important;
   font-size: 11px !important;
 }
 

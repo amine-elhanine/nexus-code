@@ -56,6 +56,26 @@ export function isProtectedNexusStatePath(rawPath: string, projectRoot?: string)
   return false;
 }
 
+const PROTECTED_INSTRUCTION_FILES = new Set([
+  "agents.md",
+  "claude.md",
+  "soul.md",
+  ".nexus/memory.md",
+  ".nexus/soul.md",
+]);
+
+/**
+ * True when a path targets an agent instruction/identity file (AGENTS.md,
+ * CLAUDE.md, SOUL.md, .nexus/MEMORY.md, .nexus/skills/**) that should always
+ * require explicit user confirmation before edits (prompt-injection defense).
+ */
+export function isProtectedInstructionPath(rawPath: string, projectRoot?: string): boolean {
+  const stripped = normalizedRelStatePath(rawPath, projectRoot);
+  if (PROTECTED_INSTRUCTION_FILES.has(stripped)) return true;
+  if (stripped === ".nexus/skills" || stripped.startsWith(".nexus/skills/")) return true;
+  return false;
+}
+
 export function getBlockedStatePathReason(rawPath: string, projectRoot?: string): string | null {
   if (isLegacyStatePath(rawPath, projectRoot)) return LEGACY_STATE_REJECTION;
   if (isProtectedNexusStatePath(rawPath, projectRoot)) return PROTECTED_NEXUS_STATE_REJECTION;

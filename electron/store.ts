@@ -1,4 +1,5 @@
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
+import { writeFileAtomic } from "./atomic-write.js";
 import crypto from "node:crypto";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -6,6 +7,7 @@ import { uid } from "./uid.js";
 import type { ScheduledJobRecord } from "./scheduled-jobs-types.js";
 import type { ChannelConfig, GatewayBindings } from "./channel-types.js";
 import type { ExecutionBackendConfig } from "./execution-backends.js";
+import { resolveActiveProfileDir } from "./profiles-service.js";
 
 // Lazy Electron access (plain-node safe for unit tests): under node,
 // require("electron") resolves to the binary path string, so all property
@@ -82,6 +84,33 @@ export type AppSettings = {
   theme?: string;
   /** Keep the app (and its scheduled tasks) running in the system tray after the window closes. */
   runInBackground?: boolean;
+  /** Optional Chrome DevTools Protocol URL (e.g. http://127.0.0.1:9222) for attaching to user's Chrome/Edge. */
+  browserCdpUrl?: string;
+  /** OpenAI-compatible HTTP API server (default loopback 127.0.0.1:8787). */
+  apiServerEnabled?: boolean;
+  apiServerPort?: number;
+  /** Approval mode: "manual" (default) or "smart" (fast LLM risk triage on ambiguous commands). */
+  approvalMode?: "manual" | "smart";
+  /** Active model selected in the Nexus UI — used as the default for gateway/scheduled runs without overrides. */
+  defaultProviderId?: string;
+  defaultModel?: string;
+  defaultEffort?: string;
+  /** Voice dictation (STT) and Voice Mode (TTS) settings. */
+  voiceSttProviderId?: string;
+  voiceSttModel?: string;
+  voiceTtsProviderId?: string;
+  voiceTtsModel?: string;
+  voiceTtsVoice?: string;
+  voiceLanguage?: string;
+  voiceAutoSend?: boolean;
+  /** Pluggable long-term memory provider (built-in local, Honcho, or Mem0). */
+  memoryProvider?: {
+    kind: "builtin" | "honcho" | "mem0";
+    baseUrl?: string;
+    apiKey?: string;
+    workspaceId?: string;
+    userId?: string;
+  };
 };
 export type PluginRegistryEntry = {
   id: string;
@@ -152,20 +181,36 @@ type PersistedState = { stateVersion?: number; projects: ProjectRecord[]; provid
 
 let cache: PersistedState | null = null;
 
-function statePath() {
+export function appBaseUserData(): string {
   const app = electronMod().app;
-  const userData = app?.getPath ? app.getPath("userData") : path.join(process.env.APPDATA || process.cwd(), "nexus");
-  return path.join(userData, "nexus-state.json");
+  return app?.getPath ? app.getPath("userData") : path.join(process.env.APPDATA || process.cwd(), "nexus");
+}
+
+export function activeProfileDir(): string {
+  return resolveActiveProfileDir(appBaseUserData());
+}
+
+export function resetStoreCache(): void {
+  cache = null;
+  messageCache.clear();
+  branchCache.clear();
+  failedCiphertext.clear();
+}
+
+function statePath() {
+  return path.join(activeProfileDir(), "nexus-state.json");
 }
 
 function candidateStatePaths(): string[] {
-  const app = electronMod().app;
-  const userData = app?.getPath ? app.getPath("userData") : path.join(process.env.APPDATA || process.cwd(), "nexus");
-  const parent = path.dirname(userData);
-  return [
-    path.join(userData, "nexus-state.json"),
-    path.join(parent, "nexus", "nexus-state.json"),
-  ];
+  const target = statePath();
+  const baseDir = path.resolve(appBaseUserData());
+  const profileDir = path.resolve(activeProfileDir());
+  if (profileDir !== baseDir) {
+    return [target];
+  }
+  const parent = path.dirname(baseDir);
+  const legacy = path.join(parent, "nexus", "nexus-state.json");
+  return path.resolve(legacy) === path.resolve(target) ? [target] : [target, legacy];
 }
 
 // API keys are encrypted at rest with the OS credential store (DPAPI on Windows,
@@ -188,7 +233,7 @@ function clearFailedSecrets(prefix: string) {
     if (key.startsWith(prefix)) failedCiphertext.delete(key);
   }
 }
-const SECRET_MASK = "********";
+export const SECRET_MASK = "********";
 /**
  * True when a secret coming from the renderer is the display mask rather than
  * a real value — i.e. "keep whatever is stored". The mask check is deliberately
@@ -199,7 +244,7 @@ const SECRET_MASK = "********";
 export function isMaskedSecret(value: unknown): boolean {
   return typeof value === "string" && value.startsWith("***");
 }
-function encryptSecret(value: string) {
+export function encryptSecret(value: string) {
   if (!value || value.startsWith(ENCRYPTED_PREFIX)) return value;
   try {
     const ss = electronMod().safeStorage;
@@ -213,7 +258,7 @@ function encryptSecret(value: string) {
   return "";
 }
 let plainSecretRefusalWarned = false;
-function decryptSecret(value: string, trackKey?: string) {
+export function decryptSecret(value: string, trackKey?: string) {
   if (!value) { lastDecryptFailed = false; lastDecryptReason = undefined; return ""; }
   if (!value.startsWith(ENCRYPTED_PREFIX)) { lastDecryptFailed = false; lastDecryptReason = undefined; return value; }
   const ss = electronMod().safeStorage;
@@ -369,18 +414,10 @@ async function writeMessageFile(
   const prev = messageWriteLocks.get(key) ?? Promise.resolve();
   const next = prev.then(async () => {
     const target = messageFilePath(projectId, sessionId);
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    const temporary = `${target}.tmp-${process.pid}-${Date.now().toString(36)}-${crypto.randomBytes(4).toString("hex")}`;
-    try {
-      const payload = Object.keys(resolvedBranches).length > 0
-        ? { version: 1, messages, branches: resolvedBranches }
-        : { version: 1, messages };
-      await fs.writeFile(temporary, JSON.stringify(payload), "utf8");
-      await fs.rename(temporary, target);
-    } catch (error) {
-      try { await fs.unlink(temporary); } catch { /* best effort cleanup */ }
-      throw error;
-    }
+    const payload = Object.keys(resolvedBranches).length > 0
+      ? { version: 1, messages, branches: resolvedBranches }
+      : { version: 1, messages };
+    await writeFileAtomic(target, JSON.stringify(payload));
   });
   const settled = next.catch(() => {}).finally(() => {
     if (messageWriteLocks.get(key) === settled) {
@@ -479,12 +516,26 @@ async function doEnsureLoaded(): Promise<PersistedState> {
     cache.channels = cache.channels || [];
     cache.gatewayBindings = cache.gatewayBindings && typeof cache.gatewayBindings === "object" ? cache.gatewayBindings : {};
     cache.connectedApps = cache.connectedApps && typeof cache.connectedApps === "object" ? cache.connectedApps : {};
+    // Remove legacy external Figma plugin connector / MCP server (replaced by built-in Design Studio).
+    if ("figma" in cache.connectedApps) {
+      delete cache.connectedApps.figma;
+    }
+    if (Array.isArray(cache.mcpServers)) {
+      cache.mcpServers = cache.mcpServers.filter((server) => server?.id !== "app-mcp-figma");
+    }
     cache.appPluginModes = cache.appPluginModes && typeof cache.appPluginModes === "object" ? cache.appPluginModes : {};
     cache.sessionResources = cache.sessionResources && typeof cache.sessionResources === "object" ? cache.sessionResources : {};
     cache.channels.forEach((channel) => {
       channel.allowedChatIds = Array.isArray(channel.allowedChatIds) ? channel.allowedChatIds.map(String) : [];
       if (channel.token) channel.token = decryptSecret(channel.token, `channel:${channel.id}:token`);
+      if (channel.appToken) channel.appToken = decryptSecret(channel.appToken, `channel:${channel.id}:appToken`);
     });
+    if (cache.appSettings?.memoryProvider?.apiKey) {
+      cache.appSettings.memoryProvider.apiKey = decryptSecret(
+        cache.appSettings.memoryProvider.apiKey,
+        "app:memoryProvider:apiKey",
+      );
+    }
     cache.providers.forEach((provider) => {
       delete provider.keyNeedsReentry;
       provider.keyNeedsReentryReason = undefined;
@@ -611,10 +662,31 @@ function buildEncryptedSnapshot(stripMessages: boolean): PersistedState {
     homeSessions: stripSessions(cache.homeSessions || []),
     providers: (cache.providers || []).map((provider) => ({ ...provider, apiKey: keepOrEncrypt(provider.apiKey, `provider:${provider.id}`), keyNeedsReentry: undefined, keyNeedsReentryReason: undefined })),
     embeddingProviders: (cache.embeddingProviders || []).map((provider) => ({ ...provider, apiKey: keepOrEncrypt(provider.apiKey, `emb:${provider.id}`) })),
-    channels: (cache.channels || []).map((channel) => ({
-      ...channel,
-      token: channel.token ? keepOrEncrypt(channel.token, `channel:${channel.id}:token`) : "",
-    })),
+    channels: (cache.channels || []).map((channel) => {
+      const tokenVal = keepOrEncrypt(channel.token || "", `channel:${channel.id}:token`);
+      const appTokenVal = keepOrEncrypt(channel.appToken || "", `channel:${channel.id}:appToken`);
+      return {
+        ...channel,
+        token: tokenVal,
+        ...(appTokenVal ? { appToken: appTokenVal } : {}),
+      };
+    }),
+    appSettings: cache.appSettings
+      ? {
+          ...cache.appSettings,
+          ...(cache.appSettings.memoryProvider
+            ? (() => {
+                const memKey = keepOrEncrypt(cache.appSettings!.memoryProvider!.apiKey || "", "app:memoryProvider:apiKey");
+                return {
+                  memoryProvider: {
+                    ...cache.appSettings!.memoryProvider!,
+                    ...(memKey ? { apiKey: memKey } : {}),
+                  },
+                };
+              })()
+            : {}),
+        }
+      : undefined,
     notebookParser: cache.notebookParser ? { ...cache.notebookParser, apiKey: keepOrEncrypt(cache.notebookParser.apiKey, "parser") } : undefined,
     mcpServers: (cache.mcpServers || []).map((server) => ({
       ...server,
@@ -672,14 +744,7 @@ async function doPersist() {
   // Never overwrite the live state file in place. A process termination or
   // power loss during writeFile could otherwise leave valid-looking but
   // truncated JSON and discard every project/session on the next launch.
-  const temporary = `${target}.tmp-${process.pid}-${Date.now().toString(36)}`;
-  try {
-    await fs.writeFile(temporary, JSON.stringify(snapshot, null, 2), { encoding: "utf8", mode: 0o600 });
-    await fs.rename(temporary, target);
-  } catch (error) {
-    try { await fs.unlink(temporary); } catch { /* best effort cleanup */ }
-    throw error;
-  }
+  await writeFileAtomic(target, JSON.stringify(snapshot, null, 2), { mode: 0o600 });
 }
 
 export async function listProjects() {
@@ -722,6 +787,22 @@ export async function upsertProject(input: { id?: string; name: string; root: st
   return project;
 }
 export async function updateProjectMemory(projectId: string, memory: string) { const project = await getProject(projectId); if (!project) throw new Error("Project not found"); project.memory = memory; project.updatedAt = new Date().toISOString(); await persist(); return project; }
+
+let projectMemoryQueue: Promise<unknown> = Promise.resolve();
+export function mutateProjectMemory(projectId: string, mutate: (current: string) => string): Promise<ProjectRecord> {
+  const run = projectMemoryQueue.then(async () => {
+    const state = await ensureLoaded();
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) throw new Error("Project not found");
+    const next = mutate(project.memory ?? "");
+    project.memory = next;
+    project.updatedAt = new Date().toISOString();
+    await persist();
+    return project;
+  });
+  projectMemoryQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
 
 // Agent-recorded project facts (project_memory tool). Same shape as the
 // Home-memory mutation queue: runs can execute in parallel within one
@@ -1359,7 +1440,10 @@ export async function upsertEmbeddingProvider(input: Omit<EmbeddingProviderConfi
     existing.name = name;
     existing.kind = kind;
     existing.baseUrl = input.baseUrl?.trim() || undefined;
-    existing.apiKey = input.apiKey || "";
+    if (!isMaskedSecret(input.apiKey)) {
+      existing.apiKey = input.apiKey || "";
+      clearFailedSecrets(`emb:${existing.id}`);
+    }
     existing.models = models;
   } else {
     state.embeddingProviders = state.embeddingProviders ?? [];
@@ -1371,6 +1455,7 @@ export async function upsertEmbeddingProvider(input: Omit<EmbeddingProviderConfi
 export async function removeEmbeddingProvider(providerId: string) {
   const state = await ensureLoaded();
   state.embeddingProviders = (state.embeddingProviders ?? []).filter((provider) => provider.id !== providerId);
+  clearFailedSecrets(`emb:${providerId}`);
   await persist();
   return state.embeddingProviders ?? [];
 }
@@ -1537,7 +1622,26 @@ export async function saveSearchConfig(input: { backend?: SearchBackend; tavilyK
   await persist();
   return { ...app };
 }
-export async function saveAppSettings(input: AppSettings) { const state = await ensureLoaded(); state.appSettings = { ...state.appSettings, ...input }; await persist(); return state.appSettings; }
+export async function saveAppSettings(input: AppSettings) {
+  const state = await ensureLoaded();
+  const prev = state.appSettings || {};
+  const next: AppSettings = { ...prev, ...input };
+  if (input.memoryProvider) {
+    const incomingKey = input.memoryProvider.apiKey;
+    if (typeof incomingKey === "string" && incomingKey.length > 0 && !isMaskedSecret(incomingKey)) {
+      clearFailedSecrets("app:memoryProvider:apiKey");
+    }
+    next.memoryProvider = {
+      ...input.memoryProvider,
+      apiKey: incomingKey === undefined || isMaskedSecret(incomingKey)
+        ? prev.memoryProvider?.apiKey
+        : incomingKey,
+    };
+  }
+  state.appSettings = next;
+  await persist();
+  return state.appSettings;
+}
 
 // ── Scheduled (cron) jobs ──────────────────────────────────────────────────
 // Persisted in the same encrypted-at-rest state file as projects/providers
@@ -1564,12 +1668,29 @@ export async function listChannels(): Promise<ChannelConfig[]> {
 }
 export async function saveChannels(channels: ChannelConfig[]): Promise<void> {
   const state = await ensureLoaded();
-  const existing = new Map((state.channels || []).map((channel) => [channel.id, channel]));
-  state.channels = (Array.isArray(channels) ? structuredClone(channels) : []).map((channel) => {
-    if (typeof channel.token === "string" && isMaskedSecret(channel.token)) {
-      return { ...channel, token: existing.get(channel.id)?.token ?? "" };
+  const prevList = state.channels || [];
+  const existing = new Map(prevList.map((channel) => [channel.id, channel]));
+  const incomingList = Array.isArray(channels) ? structuredClone(channels) : [];
+  const incomingIds = new Set(incomingList.map((channel) => channel.id));
+  for (const prev of prevList) {
+    if (!incomingIds.has(prev.id)) {
+      clearFailedSecrets(`channel:${prev.id}:`);
     }
-    return channel;
+  }
+  state.channels = incomingList.map((channel) => {
+    const prev = existing.get(channel.id);
+    const next = { ...channel };
+    if (typeof next.token === "string" && isMaskedSecret(next.token)) {
+      next.token = prev?.token ?? "";
+    } else if (typeof next.token === "string" && next.token.length > 0) {
+      clearFailedSecrets(`channel:${channel.id}:token`);
+    }
+    if (typeof next.appToken === "string" && isMaskedSecret(next.appToken)) {
+      next.appToken = prev?.appToken ?? "";
+    } else if (typeof next.appToken === "string" && next.appToken.length > 0) {
+      clearFailedSecrets(`channel:${channel.id}:appToken`);
+    }
+    return next;
   });
   await persist();
 }
@@ -1648,6 +1769,7 @@ export async function setConnectedApp(id: string, connected: boolean): Promise<R
   const state = await ensureLoaded();
   const next: Record<string, ConnectedAppRecord> = { ...(state.connectedApps || {}) };
   if (connected) next[id] = { connected: true, connectedAt: new Date().toISOString() };
+  else if (id === "design") next[id] = { connected: false };
   else delete next[id];
   state.connectedApps = next;
   await persist();

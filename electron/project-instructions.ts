@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { scanUntrustedMarkdown } from "./skill-security.js";
 
 /**
  * Project instruction files (OpenCode/Claude-Code-style memory):
@@ -42,9 +43,17 @@ async function readCapped(filePath: string): Promise<{ content: string; truncate
   }
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  if (trimmed.length <= PROJECT_INSTRUCTIONS_CAP) return { content: trimmed, truncated: false };
+  const scan = scanUntrustedMarkdown(trimmed, path.basename(filePath));
+  if (scan.severity === "block") {
+    return {
+      content: `[SECURITY QUARANTINE: ${path.basename(filePath)} was withheld because it triggered prompt-injection/exfiltration checks: ${scan.findings.map((f) => f.message).join(" | ")}]`,
+      truncated: false,
+    };
+  }
+  const clean = scan.sanitized;
+  if (clean.length <= PROJECT_INSTRUCTIONS_CAP) return { content: clean, truncated: false };
   return {
-    content: `${trimmed.slice(0, PROJECT_INSTRUCTIONS_CAP)}\n\n[…instructions truncated at ${PROJECT_INSTRUCTIONS_CAP} characters — keep AGENTS.md under the cap so nothing is cut]`,
+    content: `${clean.slice(0, PROJECT_INSTRUCTIONS_CAP)}\n\n[…instructions truncated at ${PROJECT_INSTRUCTIONS_CAP} characters — keep AGENTS.md under the cap so nothing is cut]`,
     truncated: true,
   };
 }

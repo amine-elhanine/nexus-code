@@ -34,15 +34,19 @@ function commandExists(command: string): boolean {
   try {
     // Probe the executable directly. Using shell:true here triggers Node's
     // shell-argument deprecation warning and is unnecessary for `node`.
-    execFileSync(command, ["--version"], { stdio: "ignore" });
+    execFileSync(command, ["--version"], { stdio: "ignore", windowsHide: true });
     return true;
   } catch {
     return false;
   }
 }
 
+export function resolveHostScriptPath(rawPath: string): string {
+  return rawPath.replace(/app\.asar([\\/])/i, "app.asar.unpacked$1");
+}
+
 function hostScriptPath() {
-  return path.join(path.dirname(fileURLToPath(import.meta.url)), "pty-host.cjs");
+  return resolveHostScriptPath(path.join(path.dirname(fileURLToPath(import.meta.url)), "pty-host.cjs"));
 }
 
 // Terminals run through an out-of-process PTY host (electron/pty-host.cjs)
@@ -174,6 +178,11 @@ class TerminalService {
     const session = this.sessions.get(msg.id);
     if (!session) return;
     if (msg.ev === "data") session.onData(String(msg.data));
+    if (msg.ev === "error") {
+      session.alive = false;
+      session.onData(`\r\n[PTY error: ${String(msg.error || msg.message || "unknown error")}]\r\n`);
+      this.sessions.delete(session.id);
+    }
     if (msg.ev === "exit") {
       session.alive = false;
       session.onData(`\r\n[Process exited with code ${msg.code}]\r\n`);
@@ -203,6 +212,7 @@ class TerminalService {
       cwd,
       env: { ...scrubSecretEnv(), TERM: "xterm-256color", COLORTERM: "truecolor" },
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
     });
     const entry: SessionEntry = { id, cwd, mode: "pipes", cols: 80, rows: 24, alive: true, onData, proc };
     this.sessions.set(id, entry);
@@ -212,10 +222,12 @@ class TerminalService {
     proc.stderr?.on("data", (chunk: Buffer) => onData(chunk.toString("utf8")));
     proc.on("close", (code) => {
       entry.alive = false;
+      if (this.sessions.get(id) === entry) this.sessions.delete(id);
       onData(`\r\n[Process terminated with code ${code}]\r\n`);
     });
     proc.on("error", (err) => {
       entry.alive = false;
+      if (this.sessions.get(id) === entry) this.sessions.delete(id);
       onData(`\r\n[Terminal Error: ${err.message}]\r\n`);
     });
     return entry;
@@ -249,7 +261,9 @@ class TerminalService {
         this.send({ op: "kill", id });
       } else if (session.alive) {
         if (os.platform() === "win32" && session.proc?.pid) {
-          spawn("taskkill", ["/pid", String(session.proc.pid), "/T", "/F"]);
+          const killer = spawn("taskkill", ["/pid", String(session.proc.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+          killer.on("error", () => {});
+          killer.unref();
         } else {
           session.proc?.kill("SIGTERM");
         }
@@ -271,16 +285,21 @@ class TerminalService {
   }
 
   public killAll(): void {
-    this.shutdown = true;
+    // Send kill ops while this.shutdown is still false so this.send() actually
+    // delivers them to the PTY host before we close stdin and tear down.
     for (const id of [...this.sessions.keys()]) {
       this.killSession(id);
     }
+    this.shutdown = true;
     if (this.host) {
-      // Killing the host closes its stdin; destroy our end too so any
-      // buffered late write fails silently instead of raising EPIPE.
-      try { this.host.child.stdin?.destroy(); } catch { /* already gone */ }
-      try { this.host.child.kill(); } catch { /* already exited */ }
+      const hostChild = this.host.child;
       this.host = null;
+      try { hostChild.stdin?.end(); } catch { /* already gone */ }
+      const forceKill = setTimeout(() => {
+        try { hostChild.stdin?.destroy(); } catch { /* already gone */ }
+        try { hostChild.kill(); } catch { /* already exited */ }
+      }, 250);
+      forceKill.unref?.();
     }
   }
 

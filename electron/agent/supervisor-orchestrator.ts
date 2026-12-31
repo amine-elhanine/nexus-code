@@ -112,7 +112,7 @@ export function parseSupervisorReviewVerdict(rawText: string): { ok: boolean; is
       const summary = typeof parsed.summary === "string" ? parsed.summary.trim() : "";
       if (typeof explicitOk === "boolean") {
         return {
-          ok: explicitOk || !issuesRaw,
+          ok: explicitOk,
           issues: explicitOk ? "" : issuesRaw || summary || "Supervisor requested improvements.",
           summary,
         };
@@ -204,7 +204,10 @@ export function createSupervisorOrchestrator(opts: SupervisorOrchestratorOptions
         config.provider as ClientProviderConfig,
         config.modelName,
         config.effort ? { reasoningEffort: config.effort } : undefined,
-      );
+      ).catch((err) => {
+        cachedClientPromise = null;
+        throw err;
+      });
     }
     return cachedClientPromise;
   };
@@ -212,10 +215,13 @@ export function createSupervisorOrchestrator(opts: SupervisorOrchestratorOptions
   const invokeSupervisor = async (system: string, userPrompt: string, maxOutputTokens = 1200): Promise<{ text: string; usage?: AgentUsage }> => {
     if (isCancelled() || signal?.aborted) throw new Error("Cancelled");
     const client = await getClient();
+    const effectiveMaxOutput = config.effort && config.effort !== "none"
+      ? Math.max(maxOutputTokens, 4096)
+      : maxOutputTokens;
     const res = await client.complete({
       system,
       messages: [{ role: "user", content: userPrompt }],
-      maxOutputTokens,
+      maxOutputTokens: effectiveMaxOutput,
       reasoningEffort: config.effort,
       signal,
     });

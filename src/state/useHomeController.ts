@@ -112,7 +112,6 @@ export function useHomeController() {
   // Reasoning deltas accumulate per session into a single live "thinking"
   // step (Claude-Code-style) — cleared when a tool event or run end closes it.
   const thinkingAccRef = useRef<Record<string, string>>({});
-  liveEventsRef.current = liveEvents;
   // Guards re-submits within the same tick (before runningSessionIds state
   // propagates) — see submit below.
   const submitInflight = useInflightGuard();
@@ -269,18 +268,22 @@ export function useHomeController() {
             void refreshSessionFiles(fresh.id);
             return { ...prev, ...fresh, messages: serverMessages };
           });
-        });
+        }).catch(() => {});
         void refreshFiles();
         void refreshSessions();
       },
     });
-    return api.onAgentEvent((event) => {
+    const unsub = api.onAgentEvent((event) => {
       const bucket = event.sessionId || "unknown";
       // Verify whether this event belongs to a Home session
       const isHomeSession = sessionsRef.current.some((s) => s.id === bucket) || (activeSessionRef.current?.id === bucket);
       if (!isHomeSession && event.sessionId) return;
       handleAgentEvent(event);
     });
+    return () => {
+      handleAgentEvent.dispose();
+      if (typeof unsub === "function") unsub();
+    };
   }, [api, refreshFiles, refreshSessionFiles, refreshSessions]);
 
   const createChat = useCallback(async (title = "New chat") => {
@@ -450,6 +453,10 @@ export function useHomeController() {
       // optimistic user message below would already corrupt the transcript.
       if (submitInflight.has(sessionId)) return;
       submitInflight.start(sessionId);
+      const { [sessionId]: _droppedEvents, ...restEvents } = liveEventsRef.current;
+      liveEventsRef.current = restEvents;
+      delete thinkingAccRef.current[sessionId];
+      setLiveEvents(restEvents);
       const imagesToSend = [...attachedImages];
       const attachmentsToSend = [...attachments];
 
@@ -524,40 +531,59 @@ export function useHomeController() {
           return next;
         });
         clearRunStartedAt(sessionId);
-        const fresh = await api.activateHomeSession(sessionId);
-        if (fresh) {
-          // Same never-clobber AND never-hijack rule as the event path: if
-          // the user switched to another chat while this run finished, the
-          // completed session must not yank the view back.
-          setActiveSession((prev) => {
-            if (!prev || prev.id !== fresh.id) return prev;
-            const serverMessages = (fresh.messages || []) as ChatItem[];
-            if (serverMessages.length < prev.messages.length) return prev;
-            return fresh;
-          });
-          if (activeSessionRef.current?.id === fresh.id) {
-            void refreshSessionFiles(fresh.id);
+        try {
+          const fresh = await api.activateHomeSession(sessionId);
+          if (fresh) {
+            // Same never-clobber AND never-hijack rule as the event path: if
+            // the user switched to another chat while this run finished, the
+            // completed session must not yank the view back.
+            setActiveSession((prev) => {
+              if (!prev || prev.id !== fresh.id) return prev;
+              const serverMessages = (fresh.messages || []) as ChatItem[];
+              if (serverMessages.length < prev.messages.length) return prev;
+              return fresh;
+            });
+            if (activeSessionRef.current?.id === fresh.id) {
+              void refreshSessionFiles(fresh.id);
+            }
           }
+        } catch {
+          /* ignore reconcile errors so refreshes below still run */
         }
         void refreshFiles();
         void refreshSessions();
         void refreshHomeMemory();
       }
     },
-    [activeSessionRef, api, attachedImages, attachments, createChat, draft, refreshFiles, refreshHomeMemory, refreshSessionFiles, refreshSessions]
+    [activeSessionRef, api, attachedImages, attachments, clearRunStartedAt, createChat, draft, refreshFiles, refreshHomeMemory, refreshSessionFiles, refreshSessions]
   );
 
   const stopAgent = useCallback(async () => {
     const active = activeSessionRef.current;
     if (active) {
+      setRunningSessionIds((curr) => {
+        if (!curr.has(active.id)) return curr;
+        const next = new Set(curr);
+        next.delete(active.id);
+        return next;
+      });
+      clearRunStartedAt(active.id);
+      const { [active.id]: _droppedEvents, ...restEvents } = liveEventsRef.current;
+      liveEventsRef.current = restEvents;
+      delete thinkingAccRef.current[active.id];
+      setLiveEvents(restEvents);
       setStreamingBySession((curr) => {
         if (!curr[active.id]) return curr;
         const { [active.id]: _dropped, ...rest } = curr;
         return rest;
       });
-      await api.cancelHomeAgent(active.id);
+      try {
+        await api.cancelHomeAgent(active.id);
+      } catch {
+        /* already stopped */
+      }
     }
-  }, [api]);
+  }, [api, clearRunStartedAt]);
 
   const running = Boolean(activeSession && runningSessionIds.has(activeSession.id));
   const runStartedAt = activeSession ? (runStartedAtBySession[activeSession.id] ?? null) : null;

@@ -48,6 +48,11 @@ const CATALOG: BuiltinToolEntry[] = [
   { name: "browser_inspect", description: "Inspect and snapshot a page in the managed browser", modes: ALL },
   { name: "browser_act", description: "Act on a page (click/fill/navigate) in the managed browser", modes: ["home", "code"] },
   { name: "browser_fetch_api", description: "Fetch a JSON API in the managed browser partition", modes: ["home", "code"] },
+  // vault-tools.ts — secure local vault + human verification handoff
+  { name: "vault_list_entries", description: "List saved Vault entries as metadata only (never secret values)", modes: ["home", "code"] },
+  { name: "vault_fill", description: "Deterministically fill exact-origin vault secrets into the current HTTPS page without exposing values to the model", modes: ["home", "code"] },
+  { name: "vault_http_request", description: "Send an authenticated HTTPS API request injecting an exact-origin Vault credential without exposing values to the model", modes: ["home", "code"] },
+  { name: "browser_handoff", description: "Hand the agent browser to the user for 2FA/CAPTCHA/Cloudflare/email-phone verification and continue afterward", modes: ["home", "code"] },
   // websearch-tool.ts
   { name: "web_search", description: "Web search with content extraction", modes: ALL },
   { name: "web_image_search", description: "Image search for Home-mode visual deliverables", modes: ["home"] },
@@ -57,9 +62,16 @@ const CATALOG: BuiltinToolEntry[] = [
   { name: "run_background", description: "Start a background job (dev server etc.)", modes: ["code"] },
   { name: "job_status", description: "Inspect a background job's status/logs", modes: ["code"] },
   { name: "stop_background_job", description: "Terminate a running background job", modes: ["code"] },
+  // agent/schedule-tools.ts & agent/gateway-tools.ts (Phase 6 — always-on loop)
+  { name: "schedule_cronjob", description: "Create, list, pause, resume, delete, or trigger persistent scheduled tasks and one-shot reminders", modes: ["home", "code"] },
+  { name: "send_message", description: "Proactively send a message, file, or voice note to an allowlisted Telegram/Discord/Slack chat", modes: ["home", "code"] },
+  // agent/execute-code-tool.ts & agent/voice-tool.ts (Phase 7)
+  { name: "execute_code", description: "Run a JS or Python script that programmatically calls Nexus read/search/web/memory tools over local RPC", modes: ["home", "code"] },
+  { name: "text_to_speech", description: "Synthesize spoken audio (OpenAI/ElevenLabs/Edge TTS/Piper) and save into the workspace", modes: ["home", "code"] },
   // agent-service.ts project memory helper & self-improvement / artifact inspection
   { name: "project_memory", description: "Manage durable project memory facts", modes: ["code"] },
   { name: "learn_skill", description: "Create or update a reusable SKILL.md workflow from learned patterns", modes: ["home", "code"] },
+  { name: "skill_manage", description: "Full multi-file CRUD manager for skills (SKILL.md + scripts/references/templates/assets) with security scanning", modes: ["home", "code"] },
   { name: "inspect_artifact", description: "Inspect a generated artifact's structure and content for problems", modes: ["home", "code"] },
   { name: "run_data_analysis", description: "Execute Python or zero-config JavaScript data analysis, statistics, and chart generation in an isolated sandbox", modes: ["home", "code"] },
   // notebook-rag.ts grounded retrieval

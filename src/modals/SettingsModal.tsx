@@ -1,16 +1,17 @@
 import React, { useEffect, useState } from "react";
-import { Eye, EyeOff, KeyRound, FolderOpen, ChevronLeft, ChevronRight, Globe, Puzzle, Server, Terminal, Download, Upload, RefreshCw, Loader2, Check, BookOpen, Plus, Settings2, Trash2, X, Palette, FileText, Shield, ShieldCheck, Search, Sparkles, SlidersHorizontal, Store, Keyboard, HardDrive, Activity } from "lucide-react";
+import { Eye, EyeOff, KeyRound, FolderOpen, ChevronLeft, ChevronRight, Globe, Puzzle, Server, Terminal, Download, Upload, RefreshCw, Loader2, Check, BookOpen, Plus, Settings2, Trash2, X, Palette, FileText, Shield, ShieldCheck, Search, Sparkles, SlidersHorizontal, Store, Keyboard, HardDrive, Activity, Mic, Volume2 } from "lucide-react";
 import { Toggle } from "../components/common/Toggle.js";
 import { ProviderManager } from "../components/settings/ProviderManager.js";
 import { McpManager } from "../components/settings/McpManager.js";
 import { SkillsManager } from "../components/settings/SkillsManager.js";
+import { VaultSettings } from "../components/settings/VaultSettings.js";
 import { ProviderModelSelect } from "../components/settings/ProviderModelSelect.js";
 import { MemoryRow } from "../views/MemoryView.js";
 import { APP_THEMES, applyTheme, getStoredThemeId } from "../state/theme.js";
 import { resolveModelEfforts, formatEffortLabel } from "../utils/modelEfforts.js";
 import type { EmbeddingEndpointKind, EmbeddingProviderConfig, ProviderConfig, ProviderDefinition, SupervisorConfig, UpdaterState } from "../types.js";
 
-export type SettingsSection = "appearance" | "browser" | "providers" | "notebook" | "mcp" | "skills" | "rules" | "insights" | "services" | "updates" | "workspace" | "shortcuts" | "storage" | "migration";
+export type SettingsSection = "appearance" | "browser" | "vault" | "providers" | "voice" | "notebook" | "mcp" | "skills" | "rules" | "insights" | "services" | "updates" | "workspace" | "shortcuts" | "storage" | "migration";
 
 export function SettingsModal({
   area,
@@ -52,9 +53,9 @@ export function SettingsModal({
   initialSection?: string;
 }) {
 const VALID_SECTIONS = new Set<SettingsSection>([
-  "appearance", "browser", "providers", "notebook", "mcp", "skills",
+  "appearance", "browser", "vault", "providers", "voice", "notebook", "mcp", "skills",
   "rules", "insights", "services", "updates", "workspace",
-  "shortcuts", "storage",
+  "shortcuts", "storage", "migration",
 ]);
 
 function normalizeSection(sec?: string): SettingsSection {
@@ -95,12 +96,37 @@ function normalizeSection(sec?: string): SettingsSection {
   const [commandSandbox, setCommandSandbox] = useState<"off" | "auto" | "strict">("off");
   const [sandboxPlatform, setSandboxPlatform] = useState<string>("");
   const [sandboxNote, setSandboxNote] = useState("");
-  const [executionBackendKind, setExecutionBackendKind] = useState<"local" | "docker" | "ssh">("local");
+  const [executionBackendKind, setExecutionBackendKind] = useState<"local" | "docker" | "ssh" | "singularity" | "modal" | "daytona">("local");
   const [dockerImage, setDockerImage] = useState("");
+  const [dockerHardened, setDockerHardened] = useState(true);
+  const [dockerNetwork, setDockerNetwork] = useState<"bridge" | "none">("bridge");
+  const [dockerMemory, setDockerMemory] = useState("");
+  const [dockerCpus, setDockerCpus] = useState("");
   const [sshTarget, setSshTarget] = useState("");
   const [sshPort, setSshPort] = useState("");
   const [sshRoot, setSshRoot] = useState("");
+  const [sshRemoteFiles, setSshRemoteFiles] = useState(false);
+  const [singularityImage, setSingularityImage] = useState("");
+  const [modalApp, setModalApp] = useState("");
+  const [daytonaWorkspace, setDaytonaWorkspace] = useState("");
   const [executionNote, setExecutionNote] = useState("");
+  // Phase 8: Profiles, Persona (SOUL.md), Memory Provider, Approval Mode, API Server, CDP
+  const [profilesList, setProfilesList] = useState<Array<{ id: string; name: string }>>([]);
+  const [activeProfileId, setActiveProfileId] = useState("default");
+  const [newProfileName, setNewProfileName] = useState("");
+  const [personaId, setPersonaId] = useState("default");
+  const [personaOptions, setPersonaOptions] = useState<Array<{ id: string; name: string; description: string }>>([]);
+  const [soulContent, setSoulContent] = useState("");
+  const [memProviderKind, setMemProviderKind] = useState<"builtin" | "honcho" | "mem0">("builtin");
+  const [memProviderBaseUrl, setMemProviderBaseUrl] = useState("");
+  const [memProviderKey, setMemProviderKey] = useState("");
+  const [memProviderUserId, setMemProviderUserId] = useState("");
+  const [memProviderWorkspace, setMemProviderWorkspace] = useState("");
+  const [approvalMode, setApprovalMode] = useState<"manual" | "smart">("manual");
+  const [apiServerEnabled, setApiServerEnabled] = useState(false);
+  const [apiServerPort, setApiServerPort] = useState("8787");
+  const [browserCdpUrl, setBrowserCdpUrl] = useState("");
+  const [hermesNote, setHermesNote] = useState("");
   const [searchBackend, setSearchBackend] = useState<string>("auto");
   const [searchKeys, setSearchKeys] = useState<{ tavily: string; brave: string; exa: string }>({ tavily: "", brave: "", exa: "" });
   const [searxngBaseUrl, setSearxngBaseUrl] = useState("");
@@ -218,6 +244,83 @@ function normalizeSection(sec?: string): SettingsSection {
   const [skillPatchCandidates, setSkillPatchCandidates] = useState<Array<{ id: string; skillName: string; skillPath: string; description?: string; instructions: string; reason: string; evidence: { sessionId: string; request: string; failureSummary: string; timestamp: string }; status: string; createdAt: string; updatedAt: string }>>([]);
   const [insightsLoading, setInsightsLoading] = useState(false);
   const [insightsNote, setInsightsNote] = useState("");
+  const [voiceSttProviderId, setVoiceSttProviderId] = useState("");
+  const [voiceSttModel, setVoiceSttModel] = useState("");
+  const [voiceTtsProviderId, setVoiceTtsProviderId] = useState("");
+  const [voiceTtsModel, setVoiceTtsModel] = useState("");
+  const [voiceTtsVoice, setVoiceTtsVoice] = useState("");
+  const [voiceLanguage, setVoiceLanguage] = useState("");
+  const [voiceAutoSend, setVoiceAutoSend] = useState(true);
+  const [voiceStatusInfo, setVoiceStatusInfo] = useState<{
+    sttProviders: Array<{ id: string; label: string; provider: string; defaultModel: string }>;
+    ttsProviders: Array<{ id: string; label: string; provider: string; defaultModel: string }>;
+    hasLocalOsTts: boolean;
+    hasLocalOsStt: boolean;
+  } | null>(null);
+  const [voiceTestBusy, setVoiceTestBusy] = useState(false);
+  const [voiceTestNote, setVoiceTestNote] = useState("");
+
+  async function refreshVoiceStatus() {
+    try {
+      const status = await api.getVoiceStatus?.();
+      if (!status) return;
+      setVoiceStatusInfo({
+        sttProviders: status.sttProviders,
+        ttsProviders: status.ttsProviders,
+        hasLocalOsTts: status.hasLocalOsTts,
+        hasLocalOsStt: status.hasLocalOsStt,
+      });
+      setVoiceSttProviderId(status.settings.voiceSttProviderId || "");
+      setVoiceSttModel(status.settings.voiceSttModel || "");
+      setVoiceTtsProviderId(status.settings.voiceTtsProviderId || "");
+      setVoiceTtsModel(status.settings.voiceTtsModel || "");
+      setVoiceTtsVoice(status.settings.voiceTtsVoice || "");
+      setVoiceLanguage(status.settings.voiceLanguage || "");
+      setVoiceAutoSend(status.settings.voiceAutoSend !== false);
+    } catch { /* ignore */ }
+  }
+
+  async function saveVoiceSetting(patch: {
+    voiceSttProviderId?: string;
+    voiceSttModel?: string;
+    voiceTtsProviderId?: string;
+    voiceTtsModel?: string;
+    voiceTtsVoice?: string;
+    voiceLanguage?: string;
+    voiceAutoSend?: boolean;
+  }) {
+    try {
+      await api.saveAppSettings?.(patch);
+      setVoiceTestNote("Saved.");
+      setTimeout(() => setVoiceTestNote((n) => (n === "Saved." ? "" : n)), 1800);
+    } catch (err) {
+      setVoiceTestNote(err instanceof Error ? err.message : "Failed to save voice setting.");
+    }
+  }
+
+  async function handleTestVoice() {
+    setVoiceTestBusy(true);
+    setVoiceTestNote("Synthesizing test clip…");
+    try {
+      const res = await api.synthesizeSpeech?.({
+        text: "Hello! Nexus voice mode is ready.",
+        providerId: voiceTtsProviderId || undefined,
+        model: voiceTtsModel.trim() || undefined,
+        voice: voiceTtsVoice.trim() || undefined,
+      });
+      if (res?.ok && res.audioBase64) {
+        const audio = new Audio(`data:${res.mimeType || "audio/mpeg"};base64,${res.audioBase64}`);
+        await audio.play().catch(() => {});
+        setVoiceTestNote(`Played via ${res.provider || "configured TTS"}.`);
+      } else {
+        setVoiceTestNote(res?.error || "No TTS engine responded; browser speech fallback will be used.");
+      }
+    } catch (err) {
+      setVoiceTestNote(err instanceof Error ? err.message : "Voice test failed.");
+    } finally {
+      setVoiceTestBusy(false);
+    }
+  }
 
   async function refreshInsights() {
     setInsightsLoading(true);
@@ -262,6 +365,9 @@ function normalizeSection(sec?: string): SettingsSection {
     if (section === "migration") {
       void loadMigration();
     }
+    if (section === "voice") {
+      void refreshVoiceStatus();
+    }
   }, [section]);
 
   useEffect(() => {
@@ -276,12 +382,42 @@ function normalizeSection(sec?: string): SettingsSection {
       if (cfg?.platform) setSandboxPlatform(cfg.platform);
     }).catch(() => {});
     api.getExecutionBackend?.().then((cfg) => {
-      const eb = cfg?.executionBackend;
+      const eb = cfg?.executionBackend as Record<string, any> | undefined;
       if (eb?.kind) setExecutionBackendKind(eb.kind);
       setDockerImage(eb?.dockerImage || "");
+      setDockerHardened(eb?.dockerHardened !== false);
+      setDockerNetwork(eb?.dockerNetwork === "none" ? "none" : "bridge");
+      setDockerMemory(eb?.dockerMemory || "");
+      setDockerCpus(eb?.dockerCpus || "");
       setSshTarget(eb?.sshTarget || "");
       setSshPort(eb?.sshPort ? String(eb.sshPort) : "");
       setSshRoot(eb?.sshRoot || "");
+      setSshRemoteFiles(Boolean(eb?.sshRemoteFiles));
+      setSingularityImage(eb?.singularityImage || "");
+      setModalApp(eb?.modalApp || "");
+      setDaytonaWorkspace(eb?.daytonaWorkspace || "");
+    }).catch(() => {});
+    api.getAppSettings?.().then((s: any) => {
+      if (s?.approvalMode === "smart" || s?.approvalMode === "manual") setApprovalMode(s.approvalMode);
+      setApiServerEnabled(Boolean(s?.apiServerEnabled));
+      setApiServerPort(s?.apiServerPort ? String(s.apiServerPort) : "8787");
+      setBrowserCdpUrl(s?.browserCdpUrl || "");
+      if (s?.memoryProvider) {
+        setMemProviderKind(s.memoryProvider.kind || "builtin");
+        setMemProviderBaseUrl(s.memoryProvider.baseUrl || "");
+        setMemProviderKey(s.memoryProvider.apiKey || "");
+        setMemProviderUserId(s.memoryProvider.userId || "");
+        setMemProviderWorkspace(s.memoryProvider.workspaceId || "");
+      }
+    }).catch(() => {});
+    api.listProfiles?.().then((r) => {
+      if (r?.activeProfile) setActiveProfileId(r.activeProfile);
+      if (Array.isArray(r?.profiles)) setProfilesList(r.profiles);
+    }).catch(() => {});
+    api.getPersona?.().then((p) => {
+      if (p?.activeId) setPersonaId(p.activeId);
+      if (Array.isArray(p?.personas)) setPersonaOptions(p.personas);
+      setSoulContent(p?.soul || "");
     }).catch(() => {});
   }, []);
 
@@ -653,6 +789,7 @@ function normalizeSection(sec?: string): SettingsSection {
           badge: headless ? "Headless" : "Live",
           badgeType: headless ? "neutral" : "active",
         },
+        { id: "vault", label: "Vault", icon: <ShieldCheck size={13} /> },
       ],
     },
     {
@@ -665,6 +802,7 @@ function normalizeSection(sec?: string): SettingsSection {
           badge: providers.length > 0 ? providers.length : null,
           badgeType: "neutral",
         },
+        { id: "voice", label: "Voice & Audio", icon: <Mic size={13} /> },
         { id: "notebook", label: "Notebook RAG", icon: <BookOpen size={13} /> },
         { id: "mcp", label: "MCP Servers", icon: <Server size={13} /> },
         {
@@ -703,7 +841,7 @@ function normalizeSection(sec?: string): SettingsSection {
           badge: updater.status === "available" || updater.status === "downloaded" ? "Update" : null,
           badgeType: updater.status === "available" || updater.status === "downloaded" ? "alert" : "neutral",
         },
-        { id: "workspace", label: "Nexus Folder", icon: <FolderOpen size={13} />, hidden: area !== "home" },
+        { id: "workspace", label: "Runtime & Workspace", icon: <FolderOpen size={13} /> },
         { id: "migration", label: "Import & Migration", icon: <Upload size={13} /> },
       ],
     },
@@ -720,10 +858,20 @@ function normalizeSection(sec?: string): SettingsSection {
       title: "Agent Browser & Runs",
       subtitle: "Browser automation visibility, run approval policy, and the web-search backend used during research.",
     },
+    vault: {
+      kicker: "Preferences",
+      title: "Secure Vault",
+      subtitle: "Encrypted storage for logins, cards, identity details, and API keys. Deterministic exact-origin autofill with human confirmation — the AI model never sees secret values.",
+    },
     providers: {
       kicker: "AI & Agents",
       title: "AI Providers & Endpoints",
       subtitle: "Configure API credentials, endpoints, and model catalogs for OpenAI, Anthropic, Gemini, Ollama, and custom servers.",
+    },
+    voice: {
+      kicker: "AI & Agents",
+      title: "Voice & Audio",
+      subtitle: "Choose speech-to-text (dictation) and text-to-speech (Voice Mode) providers, models, voices, and offline fallbacks.",
     },
     notebook: {
       kicker: "AI & Agents",
@@ -762,8 +910,8 @@ function normalizeSection(sec?: string): SettingsSection {
     },
     workspace: {
       kicker: "System",
-      title: "Project Workspace",
-      subtitle: "Quickly access the root document and artifact storage folder in your operating system's file manager.",
+      title: "Runtime & Workspace",
+      subtitle: "Configure command sandboxing, execution backends, profiles, persona, local API server, and workspace folder access.",
     },
     shortcuts: {
       kicker: "System & Data",
@@ -1047,7 +1195,7 @@ function normalizeSection(sec?: string): SettingsSection {
                           models={supProvider?.models || []}
                           disabled={!supProvider}
                           emptyOption="Select supervisor model…"
-                          onChange={(model) => void updateSupervisorSetting({ model, effort: "" })}
+                          onChange={(model) => void updateSupervisorSetting({ providerId: localSupervisor.providerId || supProvider?.id || "", model, effort: "" })}
                         />
                         {supEfforts.length > 0 && (
                           <select
@@ -1326,6 +1474,8 @@ function normalizeSection(sec?: string): SettingsSection {
                       </button>
                     </div>
                     {!!embeddingNote && <div className="settings-note" style={{ marginTop: 8 }}><Check size={12} /><span>{embeddingNote}</span></div>}
+                    {embTestNote && <div style={{ margin: "6px 0", color: "var(--green)", fontSize: "11px" }}>{embTestNote}</div>}
+                    {embTestError && <div style={{ margin: "6px 0", color: "var(--red)", fontSize: "11px" }}>{embTestError}</div>}
                   </div>
 
                   <div className="setting-card">
@@ -2096,6 +2246,154 @@ function normalizeSection(sec?: string): SettingsSection {
             </>
           )}
 
+          {section === "vault" && <VaultSettings />}
+
+          {section === "voice" && (
+            <>
+              <div className="setting-card">
+                <div className="setting-row">
+                  <div className="setting-row-copy">
+                    <strong>Active Voice Engines</strong>
+                    <small>
+                      {voiceStatusInfo
+                        ? `STT: ${voiceStatusInfo.sttProviders.map((p) => p.label).join(", ") || (voiceStatusInfo.hasLocalOsStt ? "Windows Speech (offline)" : "None configured")} · TTS: ${voiceStatusInfo.ttsProviders.map((p) => p.label).join(", ") || (voiceStatusInfo.hasLocalOsTts ? "OS Speech (offline)" : "Browser fallback")}`
+                        : "Loading voice engine status…"}
+                    </small>
+                  </div>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => void refreshVoiceStatus()}>
+                    <RefreshCw size={12} /> Refresh
+                  </button>
+                </div>
+              </div>
+
+              <div className="setting-card">
+                <div className="setting-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
+                  <div className="setting-row-copy">
+                    <strong>Speech-to-Text (Dictation &amp; Mic)</strong>
+                    <small>Recorded audio is converted to 16 kHz mono WAV before transcription.</small>
+                  </div>
+                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                    <span>Provider</span>
+                    <select
+                      value={voiceSttProviderId}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setVoiceSttProviderId(next);
+                        void saveVoiceSetting({ voiceSttProviderId: next });
+                      }}
+                    >
+                      <option value="">Auto (Best available)</option>
+                      {providers.filter((p) => p.enabled !== false).map((p) => (
+                        <option key={p.id} value={p.id}>{p.label} ({p.provider})</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                    <span>STT Model Override (optional)</span>
+                    <input
+                      type="text"
+                      value={voiceSttModel}
+                      placeholder="gpt-4o-mini-transcribe / whisper-large-v3-turbo / gemini-2.5-flash"
+                      onChange={(e) => setVoiceSttModel(e.target.value)}
+                      onBlur={() => void saveVoiceSetting({ voiceSttModel: voiceSttModel.trim() })}
+                    />
+                  </label>
+                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                    <span>Language</span>
+                    <select
+                      value={voiceLanguage}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setVoiceLanguage(next);
+                        void saveVoiceSetting({ voiceLanguage: next });
+                      }}
+                    >
+                      <option value="">Auto-detect</option>
+                      <option value="en">English (en)</option>
+                      <option value="fr">French (fr)</option>
+                      <option value="es">Spanish (es)</option>
+                      <option value="de">German (de)</option>
+                      <option value="ar">Arabic (ar)</option>
+                      <option value="it">Italian (it)</option>
+                      <option value="pt">Portuguese (pt)</option>
+                      <option value="ja">Japanese (ja)</option>
+                      <option value="zh">Chinese (zh)</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              <div className="setting-card">
+                <div className="setting-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
+                  <div className="setting-row-copy">
+                    <strong>Text-to-Speech (Voice Mode)</strong>
+                    <small>Supports OpenAI, Google Gemini TTS, ElevenLabs, Edge TTS, Piper, and local OS speech.</small>
+                  </div>
+                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                    <span>Provider</span>
+                    <select
+                      value={voiceTtsProviderId}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setVoiceTtsProviderId(next);
+                        void saveVoiceSetting({ voiceTtsProviderId: next });
+                      }}
+                    >
+                      <option value="">Auto (Best available)</option>
+                      {providers.filter((p) => p.enabled !== false).map((p) => (
+                        <option key={p.id} value={p.id}>{p.label} ({p.provider})</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                    <span>TTS Model Override (optional)</span>
+                    <input
+                      type="text"
+                      value={voiceTtsModel}
+                      placeholder="gpt-4o-mini-tts / tts-1 / gemini-2.5-flash-preview-tts"
+                      onChange={(e) => setVoiceTtsModel(e.target.value)}
+                      onBlur={() => void saveVoiceSetting({ voiceTtsModel: voiceTtsModel.trim() })}
+                    />
+                  </label>
+                  <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                    <span>Voice Name (optional)</span>
+                    <input
+                      type="text"
+                      value={voiceTtsVoice}
+                      placeholder="nova, alloy, shimmer, Kore, Puck, en-US-AriaNeural"
+                      onChange={(e) => setVoiceTtsVoice(e.target.value)}
+                      onBlur={() => void saveVoiceSetting({ voiceTtsVoice: voiceTtsVoice.trim() })}
+                    />
+                  </label>
+                  <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={voiceAutoSend}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setVoiceAutoSend(next);
+                        void saveVoiceSetting({ voiceAutoSend: next });
+                      }}
+                    />
+                    <span>Auto-send turn on silence in Voice Mode</span>
+                  </label>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={voiceTestBusy}
+                      onClick={() => void handleTestVoice()}
+                    >
+                      {voiceTestBusy ? <Loader2 size={13} className="spin" /> : <Volume2 size={13} />}
+                      <span>Test Voice</span>
+                    </button>
+                    {voiceTestNote && <small style={{ color: "var(--muted)" }}>{voiceTestNote}</small>}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
           {section === "storage" && (
             <>
               <div className="setting-card">
@@ -2180,29 +2478,32 @@ function normalizeSection(sec?: string): SettingsSection {
                 <div className="setting-row">
                   <span className="setting-icon"><Terminal size={15} /></span>
                   <div className="setting-text">
-                    <strong>Execution Backend ({executionBackendKind === "local" ? "Local" : executionBackendKind === "docker" ? "Docker" : "SSH"})</strong>
+                    <strong>Execution Backend ({executionBackendKind})</strong>
                     <small>
-                      Where approved shell commands run. Docker runs a per-run container with the workspace mounted into it; SSH streams commands to a remote host. Permission policy, approvals, and path guards still apply first.
+                      Where approved shell commands run (Local, hardened Docker, SSH, Singularity, Modal, or Daytona). Permission policy, approvals, and path guards still apply first.
                     </small>
                   </div>
                   <select
                     className="input"
                     aria-label="Execution Backend"
-                    style={{ width: 120, padding: "4px 8px", fontSize: 12 }}
+                    style={{ width: 130, padding: "4px 8px", fontSize: 12 }}
                     value={executionBackendKind}
                     onChange={(e) => {
-                      setExecutionBackendKind(e.target.value === "docker" ? "docker" : e.target.value === "ssh" ? "ssh" : "local");
+                      setExecutionBackendKind(e.target.value as any);
                       setExecutionNote("");
                     }}
                   >
                     <option value="local">Local</option>
                     <option value="docker">Docker</option>
                     <option value="ssh">SSH</option>
+                    <option value="singularity">Singularity</option>
+                    <option value="modal">Modal</option>
+                    <option value="daytona">Daytona</option>
                   </select>
                 </div>
                 {executionBackendKind === "docker" && (
                   <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
-                    <small style={{ color: "var(--muted)" }}>Docker image (default node:22-bookworm). The workspace is mounted into the container; the container is removed when the run ends.</small>
+                    <small style={{ color: "var(--muted)" }}>Docker image (default node:22-bookworm). Runs hardened by default (--cap-drop=ALL, no-new-privileges, resource limits).</small>
                     <input
                       className="input"
                       placeholder="node:22-bookworm"
@@ -2210,11 +2511,23 @@ function normalizeSection(sec?: string): SettingsSection {
                       onChange={(e) => setDockerImage(e.target.value)}
                       style={{ fontSize: 12 }}
                     />
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                      <label style={{ fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        <input type="checkbox" checked={dockerHardened} onChange={(e) => setDockerHardened(e.target.checked)} />
+                        Hardened flags
+                      </label>
+                      <select className="input" value={dockerNetwork} onChange={(e) => setDockerNetwork(e.target.value as "bridge" | "none")} style={{ width: 110, fontSize: 11, padding: "2px 6px" }}>
+                        <option value="bridge">net: bridge</option>
+                        <option value="none">net: none</option>
+                      </select>
+                      <input className="input" placeholder="mem (2g)" value={dockerMemory} onChange={(e) => setDockerMemory(e.target.value)} style={{ width: 80, fontSize: 11 }} />
+                      <input className="input" placeholder="cpus (2)" value={dockerCpus} onChange={(e) => setDockerCpus(e.target.value)} style={{ width: 70, fontSize: 11 }} />
+                    </div>
                   </div>
                 )}
                 {executionBackendKind === "ssh" && (
                   <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
-                    <small style={{ color: "var(--muted)" }}>Remote host reachable via key-based SSH (BatchMode). The workspace is expected at the remote root (defaults to the local project path).</small>
+                    <small style={{ color: "var(--muted)" }}>Remote host reachable via key-based SSH (BatchMode). Optionally route file read/write/edit/grep/glob over SSH too.</small>
                     <div style={{ display: "flex", gap: 6 }}>
                       <input
                         className="input"
@@ -2238,6 +2551,25 @@ function normalizeSection(sec?: string): SettingsSection {
                       onChange={(e) => setSshRoot(e.target.value)}
                       style={{ fontSize: 12 }}
                     />
+                    <label style={{ fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <input type="checkbox" checked={sshRemoteFiles} onChange={(e) => setSshRemoteFiles(e.target.checked)} />
+                      Route file operations over SSH
+                    </label>
+                  </div>
+                )}
+                {executionBackendKind === "singularity" && (
+                  <div style={{ marginTop: 10 }}>
+                    <input className="input" placeholder="docker://ubuntu:24.04 or /path/to/image.sif" value={singularityImage} onChange={(e) => setSingularityImage(e.target.value)} style={{ fontSize: 12, width: "100%" }} />
+                  </div>
+                )}
+                {executionBackendKind === "modal" && (
+                  <div style={{ marginTop: 10 }}>
+                    <input className="input" placeholder="Modal app name (optional)" value={modalApp} onChange={(e) => setModalApp(e.target.value)} style={{ fontSize: 12, width: "100%" }} />
+                  </div>
+                )}
+                {executionBackendKind === "daytona" && (
+                  <div style={{ marginTop: 10 }}>
+                    <input className="input" placeholder="Daytona workspace name" value={daytonaWorkspace} onChange={(e) => setDaytonaWorkspace(e.target.value)} style={{ fontSize: 12, width: "100%" }} />
                   </div>
                 )}
                 <div style={{ marginTop: 10, display: "flex", justifyContent: "flex-end" }}>
@@ -2247,22 +2579,40 @@ function normalizeSection(sec?: string): SettingsSection {
                     onClick={async () => {
                       setExecutionNote("");
                       try {
-                        const payload: { kind: "local" | "docker" | "ssh"; dockerImage?: string; sshTarget?: string; sshPort?: number; sshRoot?: string } = { kind: executionBackendKind };
-                        if (executionBackendKind === "docker") payload.dockerImage = dockerImage.trim() || undefined;
+                        const payload: {
+                          kind: "local" | "docker" | "ssh" | "singularity" | "modal" | "daytona";
+                          dockerImage?: string;
+                          dockerHardened?: boolean;
+                          dockerNetwork?: "bridge" | "none";
+                          dockerMemory?: string;
+                          dockerCpus?: string;
+                          sshTarget?: string;
+                          sshPort?: number;
+                          sshRoot?: string;
+                          sshRemoteFiles?: boolean;
+                          singularityImage?: string;
+                          modalApp?: string;
+                          daytonaWorkspace?: string;
+                        } = { kind: executionBackendKind };
+                        if (executionBackendKind === "docker") {
+                          payload.dockerImage = dockerImage.trim() || undefined;
+                          payload.dockerHardened = dockerHardened;
+                          payload.dockerNetwork = dockerNetwork;
+                          if (dockerMemory.trim()) payload.dockerMemory = dockerMemory.trim();
+                          if (dockerCpus.trim()) payload.dockerCpus = dockerCpus.trim();
+                        }
                         if (executionBackendKind === "ssh") {
                           payload.sshTarget = sshTarget.trim();
                           const port = Number(sshPort);
                           if (sshPort.trim() && Number.isInteger(port) && port >= 1 && port <= 65535) payload.sshPort = port;
                           if (sshRoot.trim()) payload.sshRoot = sshRoot.trim();
+                          payload.sshRemoteFiles = sshRemoteFiles;
                         }
+                        if (executionBackendKind === "singularity") payload.singularityImage = singularityImage.trim();
+                        if (executionBackendKind === "modal" && modalApp.trim()) payload.modalApp = modalApp.trim();
+                        if (executionBackendKind === "daytona") payload.daytonaWorkspace = daytonaWorkspace.trim();
                         await api.saveExecutionBackend(payload);
-                        setExecutionNote(
-                          executionBackendKind === "local"
-                            ? "Shell commands run locally."
-                            : executionBackendKind === "docker"
-                              ? "Shell commands run in a Docker container (one per run)."
-                              : "Shell commands run over SSH."
-                        );
+                        setExecutionNote(`Execution backend saved: ${executionBackendKind}.`);
                       } catch (error) {
                         setExecutionNote(error instanceof Error ? error.message : "Could not save execution backend.");
                       }
@@ -2279,15 +2629,111 @@ function normalizeSection(sec?: string): SettingsSection {
                 )}
               </div>
               <div className="setting-card">
-                <button className="setting-nav-row" onClick={() => void api.openHomeFolder()}>
-                  <span className="setting-icon"><FolderOpen size={14} /></span>
-                  <span className="setting-text">
-                    <strong>Nexus folder</strong>
-                    <small>Where Home documents land — open it in your file manager</small>
-                  </span>
-                  <ChevronRight size={14} />
-                </button>
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  <div>
+                    <strong>Profiles, Persona &amp; Runtime</strong>
+                    <div style={{ fontSize: 11, color: "var(--muted)" }}>Isolated profiles, live SOUL.md persona, memory backend, smart approvals, local API server, and CDP browser attach.</div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                    <select className="input" aria-label="Active profile" value={activeProfileId} onChange={async (e) => {
+                      const next = e.target.value;
+                      try {
+                        const reg = await api.switchProfile(next);
+                        setActiveProfileId(reg.activeProfile);
+                        setProfilesList(reg.profiles);
+                        setHermesNote(`Switched to profile "${next}". Restart app for full isolation.`);
+                      } catch (err) { setHermesNote(err instanceof Error ? err.message : "Profile switch failed."); }
+                    }} style={{ fontSize: 12, width: 150 }}>
+                      {profilesList.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </select>
+                    <input className="input" placeholder="New profile name" value={newProfileName} onChange={(e) => setNewProfileName(e.target.value)} style={{ fontSize: 12, flex: 1, minWidth: 120 }} />
+                    <button type="button" className="secondary" onClick={async () => {
+                      if (!newProfileName.trim()) return;
+                      try {
+                        await api.createProfile({ name: newProfileName.trim() });
+                        const reg = await api.listProfiles();
+                        setProfilesList(reg.profiles);
+                        setNewProfileName("");
+                        setHermesNote("Profile created.");
+                      } catch (err) { setHermesNote(err instanceof Error ? err.message : "Could not create profile."); }
+                    }}>Create</button>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <select className="input" aria-label="Active persona" value={personaId} onChange={async (e) => {
+                      const next = e.target.value;
+                      setPersonaId(next);
+                      await api.setPersona(next).catch(() => undefined);
+                      setHermesNote(`Persona set to "${next}".`);
+                    }} style={{ fontSize: 12, width: 170 }}>
+                      {personaOptions.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </select>
+                    <small style={{ color: "var(--muted)" }}>SOUL.md below overrides voice &amp; working style across modes.</small>
+                  </div>
+                  <textarea className="input" rows={3} placeholder="SOUL.md — describe how Nexus should communicate and think…" value={soulContent} onChange={(e) => setSoulContent(e.target.value)} style={{ fontSize: 12, width: "100%" }} />
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                    <select className="input" aria-label="Memory provider" value={memProviderKind} onChange={(e) => setMemProviderKind(e.target.value as any)} style={{ fontSize: 12, width: 130 }}>
+                      <option value="builtin">Memory: Built-in</option>
+                      <option value="honcho">Memory: Honcho</option>
+                      <option value="mem0">Memory: Mem0</option>
+                    </select>
+                    {memProviderKind !== "builtin" && (
+                      <>
+                        <input className="input" placeholder="Base URL (optional)" value={memProviderBaseUrl} onChange={(e) => setMemProviderBaseUrl(e.target.value)} style={{ fontSize: 12, flex: 1, minWidth: 140 }} />
+                        <input className="input" type="password" placeholder="API key" value={memProviderKey} onChange={(e) => setMemProviderKey(e.target.value)} style={{ fontSize: 12, width: 140 }} />
+                        <input className="input" placeholder="User/Peer ID" value={memProviderUserId} onChange={(e) => setMemProviderUserId(e.target.value)} style={{ fontSize: 12, width: 110 }} />
+                        {memProviderKind === "honcho" && <input className="input" placeholder="Workspace ID" value={memProviderWorkspace} onChange={(e) => setMemProviderWorkspace(e.target.value)} style={{ fontSize: 12, width: 110 }} />}
+                      </>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                    <select className="input" aria-label="Approval mode" value={approvalMode} onChange={(e) => setApprovalMode(e.target.value as "manual" | "smart")} style={{ fontSize: 12, width: 165 }}>
+                      <option value="manual">Approvals: Manual</option>
+                      <option value="smart">Approvals: Smart (LLM)</option>
+                    </select>
+                    <label style={{ fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <input type="checkbox" checked={apiServerEnabled} onChange={(e) => setApiServerEnabled(e.target.checked)} />
+                      OpenAI API server
+                    </label>
+                    <input className="input" placeholder="port" value={apiServerPort} onChange={(e) => setApiServerPort(e.target.value)} style={{ width: 68, fontSize: 12 }} />
+                    <input className="input" placeholder="CDP URL (http://127.0.0.1:9222)" value={browserCdpUrl} onChange={(e) => setBrowserCdpUrl(e.target.value)} style={{ flex: 1, minWidth: 180, fontSize: 12 }} />
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                    <button type="button" className="secondary" onClick={async () => {
+                      try {
+                        const res = await api.saveSoulFile(soulContent);
+                        const port = Number(apiServerPort);
+                        await api.saveAppSettings({
+                          approvalMode,
+                          apiServerEnabled,
+                          ...(Number.isInteger(port) && port >= 1024 && port <= 65535 ? { apiServerPort: port } : {}),
+                          browserCdpUrl: browserCdpUrl.trim() || undefined,
+                          memoryProvider: {
+                            kind: memProviderKind,
+                            ...(memProviderBaseUrl.trim() ? { baseUrl: memProviderBaseUrl.trim() } : {}),
+                            ...(memProviderKey ? { apiKey: memProviderKey } : {}),
+                            ...(memProviderUserId.trim() ? { userId: memProviderUserId.trim() } : {}),
+                            ...(memProviderWorkspace.trim() ? { workspaceId: memProviderWorkspace.trim() } : {}),
+                          },
+                        });
+                        setHermesNote(`Saved (SOUL.md scan: ${res.scanSeverity}).`);
+                      } catch (err) { setHermesNote(err instanceof Error ? err.message : "Could not save settings."); }
+                    }}>Save runtime &amp; persona</button>
+                  </div>
+                  {!!hermesNote && <div className="settings-note"><span>{hermesNote}</span></div>}
+                </div>
               </div>
+              {area === "home" && (
+                <div className="setting-card">
+                  <button className="setting-nav-row" onClick={() => void api.openHomeFolder()}>
+                    <span className="setting-icon"><FolderOpen size={14} /></span>
+                    <span className="setting-text">
+                      <strong>Nexus folder</strong>
+                      <small>Where Home documents land — open it in your file manager</small>
+                    </span>
+                    <ChevronRight size={14} />
+                  </button>
+                </div>
+              )}
             </>
           )}
         </section>

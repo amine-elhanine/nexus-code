@@ -3,7 +3,7 @@
 
 import { ipcMain } from "electron";
 import {
-  appendHomeSessionMessages, getAppSettings, getHomeMemory, getHomeSession, listProviders, mutateHomeMemory, updateHomeSession,
+  appendHomeSessionMessages, getAppSettings, getHomeMemory, getHomeSession, listProviders, mutateHomeMemory, saveAppSettings, updateHomeSession,
   type AppSettings, type ChatAttachment,
 } from "../store.js";
 import { cleanupHomeGeneratorScripts, ensureHomeDir, recordHomeRunFiles } from "../home-service.js";
@@ -17,6 +17,9 @@ import { getAgentBackend, beginCommandRun, cancelCommandRun, endCommandRun, isCo
 import { buildResumeNote, collectResumeContext } from "../resume-note.js";
 import { cancelCommandApprovals } from "../approval-service.js";
 import { cancelPendingUserQuestions } from "./user-questions.js";
+import { cancelPendingVaultConfirmations, clearVaultSessionGrants } from "../vault/vault-confirmation.js";
+import { cancelPendingHandoffs } from "../vault/handoff-service.js";
+import { vaultService } from "../vault/vault-service.js";
 import { clearSteeringQueue } from "../agent/steering-queue.js";
 import { recordDeliverable, isSubstantiveHomeTask, applyMemoryCandidates, MAX_HOME_MEMORY_ITEMS } from "../home-memory-service.js";
 import { createStoreSessionSearch } from "../session-search-store.js";
@@ -42,11 +45,8 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
     // Trust boundary: the renderer is untrusted — reject malformed/oversized
     // payloads before any store or service sees them (validate-and-throw).
     assertPayload(HomeRunSchema, payload, "home:run");
-    const { sessionId } = payload;    const session = await getHomeSession(sessionId);
-    if (!session) throw new Error("Home session not found.");
+    const { sessionId } = payload;
     const homeRoot = await ensureHomeDir();
-    // Snapshot before the run closure (the closure can't see the null-narrowing).
-    const sessionMemoryAtStart = session.memory;
 
     // Run-slot guard FIRST (same guard as agent:run, shared acquireRunSlot) —
     // a second submit (e.g. Enter pressed while the first run is still in
@@ -61,13 +61,11 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
     };
 
     return await withRunSlot({ ctx, sessionId }, async () => {
-      // Persist the user request AFTER acquiring the run slot so a rejected
-      // duplicate submit never pollutes the transcript. Snapshot prior messages
-      // BEFORE appending so history excludes this run's own request.
-      const priorMessages = [...(session.messages || [])];
-      await appendHomeSessionMessages(sessionId, [
-        { role: "user", text: payload.request, images: payload.images, attachments: payload.attachments, createdAt: new Date().toISOString() }
-      ]);
+      // Read session & validate provider INSIDE the run slot and BEFORE
+      // persisting the user message so rejected submits leave no orphan turn.
+      const session = await getHomeSession(sessionId);
+      if (!session) throw new Error("Home session not found.");
+      const sessionMemoryAtStart = session.memory;
       const providers = await listProviders();
       const providerId = payload.providerId || session.model?.providerId;
       const provider = providers.find((p) => p.id === providerId) || providers[0];
@@ -78,6 +76,14 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
         throw new Error("No provider/model selected for Home Assistant. Configure Providers first.");
       }
 
+      // Persist the user request AFTER acquiring the run slot so a rejected
+      // duplicate submit never pollutes the transcript. Snapshot prior messages
+      // BEFORE appending so history excludes this run's own request.
+      const priorMessages = [...(session.messages || [])];
+      await appendHomeSessionMessages(sessionId, [
+        { role: "user", text: payload.request, images: payload.images, attachments: payload.attachments, createdAt: new Date().toISOString() }
+      ]);
+
       const nextTitle = session.title === "New chat" && payload.request?.trim()
         ? payload.request.trim().slice(0, 60)
         : undefined;
@@ -85,6 +91,16 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
         model: { providerId: provider.id, model: modelName, effort: effort || undefined },
         ...(nextTitle ? { title: nextTitle } : {}),
       });
+      // Persist the active Nexus model globally so gateway/scheduled runs follow it.
+      void getAppSettings().then((cur) => {
+        if (cur.defaultProviderId !== provider.id || cur.defaultModel !== modelName || (cur.defaultEffort || "") !== (effort || "")) {
+          return saveAppSettings({
+            defaultProviderId: provider.id,
+            defaultModel: modelName,
+            defaultEffort: effort || "",
+          });
+        }
+      }).catch(() => {});
 
       // Shared lane helpers (run-lane.ts) — the history mapping and
       // attachment processing are owned by BOTH lanes now; the private
@@ -254,6 +270,10 @@ export function registerHomeRunRoutes(ctx: MainIpcContext): void {
     cancelCommandRun(sessionId);
     cancelCommandApprovals(sessionId);
     cancelPendingUserQuestions(sessionId);
+    vaultService.cancelUnlockRequests(sessionId);
+    cancelPendingVaultConfirmations(sessionId);
+    clearVaultSessionGrants(sessionId);
+    cancelPendingHandoffs(sessionId);
     if (sessionId) clearSteeringQueue(sessionId);
     return true;
   });

@@ -20,11 +20,11 @@ app.whenReady().then(async () => {
   });
 
   for (const name of files) {
-    const svgPath = path.resolve(__dirname, `assets/icon-proposals/${name}.svg`);
+    const svgPath = path.resolve(__dirname, "..", "assets/icon-proposals", `${name}.svg`);
     await win.loadFile(svgPath);
     await new Promise(r => setTimeout(r, 400));
     const image = await win.capturePage({ x: 0, y: 0, width: 512, height: 512 });
-    const outPath = path.resolve(__dirname, `assets/icon-proposals/${name}.png`);
+    const outPath = path.resolve(__dirname, "..", "assets/icon-proposals", `${name}.png`);
     fs.writeFileSync(outPath, image.toPNG());
     console.log(`Rendered: ${name}.png`);
   }

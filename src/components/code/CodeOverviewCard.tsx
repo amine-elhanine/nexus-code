@@ -162,7 +162,23 @@ export const CodeOverviewCard: React.FC<CodeOverviewCardProps> = ({
           </div>
 
           {/* Git Branch Row */}
-          <div className="git-tools-row git-tools-branch-row">
+          <div
+            role="button"
+            tabIndex={0}
+            className="git-tools-row git-tools-branch-row"
+            onClick={() => {
+              setIsExpanded(false);
+              onOpenDiff();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setIsExpanded(false);
+                onOpenDiff();
+              }
+            }}
+            title="Inspect branch changes"
+          >
             <div className="git-tools-row-left">
               <GitBranch size={13} style={{ color: "#9ca3af" }} />
               <span className="git-tools-branch-name" title={gitBranch || "main"}>
@@ -214,7 +230,7 @@ export const CodeOverviewCard: React.FC<CodeOverviewCardProps> = ({
                   {isDone ? (
                     <CheckCircle2 size={14} className="git-tools-check-icon completed" />
                   ) : isInProgress ? (
-                    <Loader2 size={14} className="git-tools-check-icon in-progress animate-spin" />
+                    <Loader2 size={14} className="git-tools-check-icon in-progress spin" />
                   ) : (
                     <Circle size={14} className="git-tools-check-icon pending" />
                   )}

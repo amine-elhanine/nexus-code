@@ -4,8 +4,9 @@ import { safeMarkdown } from "../../markdown.js";
 import { sanitizeHtml } from "../../utils/sanitizeHtml.js";
 import { fixPptxRenderedSlide } from "../../utils/pptx-preview.js";
 import { renderSpreadsheetToSheets } from "../../utils/spreadsheetPreview.js";
+import { DesignStudioCanvas } from "./DesignStudioCanvas.js";
 
-type PreviewKind = "markdown" | "pdf" | "image" | "docx" | "xlsx" | "pptx" | "text" | "unsupported";
+type PreviewKind = "design" | "markdown" | "pdf" | "image" | "docx" | "xlsx" | "pptx" | "text" | "unsupported";
 
 const TEXT_EXTS = new Set(["txt", "json", "xml", "yaml", "yml", "toml", "log"]);
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"]);
@@ -16,6 +17,8 @@ function extensionOf(fileName: string): string {
 }
 
 function kindFor(fileName: string): PreviewKind {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith(".nxdesign.json") || lower.endsWith(".ndesign")) return "design";
   const ext = extensionOf(fileName);
   if (ext === "md" || ext === "markdown") return "markdown";
   if (ext === "pdf") return "pdf";
@@ -88,14 +91,16 @@ export function AppResourcePreview({
         if (cancelled) return;
         const bytes = base64ToBytes(file.base64);
         const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-        if (kind === "markdown" || kind === "text") {
+        if (kind === "design" || kind === "markdown" || kind === "text") {
           setText(new TextDecoder().decode(bytes));
         } else if (kind === "pdf") {
           const url = URL.createObjectURL(new Blob([buffer], { type: "application/pdf" }));
           urls.push(url);
           setBlobUrl(url);
         } else if (kind === "image") {
-          const url = URL.createObjectURL(new Blob([buffer]));
+          const url = URL.createObjectURL(
+            new Blob([buffer], { type: fileName.toLowerCase().endsWith(".svg") ? "image/svg+xml" : undefined }),
+          );
           urls.push(url);
           setBlobUrl(url);
         } else if (kind === "docx") {
@@ -163,6 +168,15 @@ export function AppResourcePreview({
           <TriangleAlert size={18} />
           <span>{error}</span>
         </div>
+      )}
+      {status === "ready" && kind === "design" && (
+        <DesignStudioCanvas
+          resourceId={resourceId}
+          sessionId={sessionId}
+          fileName={fileName}
+          initialJson={text}
+          onReloadKey={reloadKey}
+        />
       )}
       {status === "ready" && kind === "markdown" && (
         <div className="md file-preview-md" dangerouslySetInnerHTML={{ __html: safeMarkdown(text) }} />

@@ -58,11 +58,20 @@ function countToolCalls(messages: ChatMessage[]): number {
 
 function sliceAlignedMessages(messages: ChatMessage[], maxCount: number): ChatMessage[] {
   const all = messages || [];
-  if (all.length <= maxCount) return all;
-  let startIdx = all.length - maxCount;
-  while (startIdx < all.length) {
-    if (all[startIdx]?.role === "tool") startIdx++;
-    else break;
+  if (all.length <= maxCount) {
+    const firstUser = all.findIndex((m) => m?.role === "user");
+    return firstUser >= 0 ? all.slice(firstUser) : [];
+  }
+  const initialStart = all.length - maxCount;
+  let startIdx = initialStart;
+  while (startIdx < all.length && all[startIdx]?.role !== "user") {
+    startIdx++;
+  }
+  if (startIdx >= all.length) {
+    for (let i = initialStart - 1; i >= 0; i--) {
+      if (all[i]?.role === "user") return all.slice(i);
+    }
+    return [];
   }
   return all.slice(startIdx);
 }

@@ -63,6 +63,16 @@ export type ContextBudgetSummary = {
   compactedHistory: Array<{ role: "user" | "assistant"; text: string }>;
 };
 
+export function computeOutputReserve(modelContextWindow: number, modelMaxOutput?: number, compactModel = false): number {
+  const defaultMaxOut = modelContextWindow >= 64_000 ? 16_384 : 8_192;
+  const maxReserveCap = modelContextWindow >= 64_000
+    ? Math.min(65_536, Math.floor(modelContextWindow * 0.5))
+    : 32_000;
+  return compactModel
+    ? Math.min(Math.max(modelMaxOutput || 3072, 1536), Math.max(1536, Math.floor(modelContextWindow * 0.25)))
+    : Math.min(Math.max(modelMaxOutput || defaultMaxOut, 2048), maxReserveCap);
+}
+
 export async function prepareContextBudget(input: ContextBudgetInput): Promise<ContextBudgetSummary> {
   const {
     modelContextWindow, modelMaxOutput, systemPromptText, mcpTools, pluginTools,
@@ -71,13 +81,7 @@ export async function prepareContextBudget(input: ContextBudgetInput): Promise<C
   } = input;
 
   const compactionThreshold = computeCompactionThreshold(modelContextWindow, modelMaxOutput);
-  const defaultMaxOut = modelContextWindow >= 64_000 ? 16_384 : 8_192;
-  const maxReserveCap = modelContextWindow >= 64_000
-    ? Math.min(65_536, Math.floor(modelContextWindow * 0.5))
-    : 32_000;
-  const outputReserve = compactModel
-    ? Math.min(Math.max(modelMaxOutput || 3072, 1536), Math.max(1536, Math.floor(modelContextWindow * 0.25)))
-    : Math.min(Math.max(modelMaxOutput || defaultMaxOut, 2048), maxReserveCap);
+  const outputReserve = computeOutputReserve(modelContextWindow, modelMaxOutput, compactModel);
   const systemPromptTokens = Math.ceil((systemPromptText || "").length / 3.8);
   // Prompt composition for the context breakdown (hover card) and budget math:
   // tool schemas and the skill manifest ride along with every model call but

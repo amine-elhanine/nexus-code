@@ -158,6 +158,27 @@
   padding: 2px;
 }
 
+.voice-dictate-pill.transcribing {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.12);
+  color: #38bdf8;
+}
+
+.voice-dictate-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 12px 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.1);
+  color: #fca5a5;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
 .branch-switcher {
   display: inline-flex;
   align-items: center;
@@ -425,6 +446,25 @@
   font-size: 11.5px;
   color: #f87171;
   text-align: center;
+}
+
+.voice-mode-engine-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted, #94a3b8);
+  text-align: center;
+  opacity: 0.85;
+}
+
+.voice-mode-autosend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted, #94a3b8);
+  justify-content: center;
+  cursor: pointer;
+  user-select: none;
 }
 
 .voice-mode-fallback-form {

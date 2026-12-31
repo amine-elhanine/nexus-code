@@ -139,7 +139,21 @@ export function PluginUiModal({
   const srcDoc = useMemo(() => {
     if (html === null) return undefined;
     const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">`;
-    return `${cspMeta}${BRIDGE_SHIM}${html}`;
+    const inject = `${cspMeta}\n${BRIDGE_SHIM}`;
+    const hasShell = /<!doctype\s+html/i.test(html) || /<html[\s>]/i.test(html);
+    if (!hasShell) {
+      return `<!doctype html><html><head>${inject}</head><body>${html}</body></html>`;
+    }
+    if (/<head(?:\s[^>]*)?>/i.test(html)) {
+      return html.replace(/<head(?:\s[^>]*)?>/i, (m) => `${m}\n${inject}`);
+    }
+    if (/<html(?:\s[^>]*)?>/i.test(html)) {
+      return html.replace(/<html(?:\s[^>]*)?>/i, (m) => `${m}\n<head>\n${inject}\n</head>`);
+    }
+    if (/<!doctype\s+html[^>]*>/i.test(html)) {
+      return html.replace(/<!doctype\s+html[^>]*>/i, (m) => `${m}\n<head>\n${inject}\n</head>`);
+    }
+    return `<!doctype html><html><head>${inject}</head><body>${html}</body></html>`;
   }, [html]);
   const frameSource = useSandboxedVisualUrl(srcDoc);
 

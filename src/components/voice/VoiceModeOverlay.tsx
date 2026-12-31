@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { Mic, MicOff, Volume2, VolumeX, X, Radio, Loader2, Send } from "lucide-react";
+import { encodeAudioBlobForStt, pickAudioMimeType } from "../../utils/audio-capture.js";
 
 type VoicePhase = "listening" | "transcribing" | "thinking" | "speaking" | "paused";
 
@@ -13,6 +14,11 @@ export interface VoiceModeOverlayProps {
   onSendTranscript: (text: string) => void;
 }
 
+const VAD_RMS_THRESHOLD = 0.015;
+const VAD_SILENCE_MS = 1300;
+const VAD_MIN_RECORD_MS = 350;
+const TURN_WATCHDOG_MS = 4000;
+
 export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
   open,
   onClose,
@@ -25,10 +31,13 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
   const [phase, setPhase] = useState<VoicePhase>("listening");
   const [muted, setMuted] = useState(false);
   const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [autoSend, setAutoSend] = useState(true);
+  const [engineBadge, setEngineBadge] = useState("");
   const [level, setLevel] = useState(0);
   const [caption, setCaption] = useState("Listening… speak naturally");
   const [errorNote, setErrorNote] = useState("");
   const [manualText, setManualText] = useState("");
+  const [listenNonce, setListenNonce] = useState(0);
 
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -36,21 +45,46 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
   const rafRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const playbackAudioRef = useRef<HTMLAudioElement | null>(null);
-  const wasRunningRef = useRef(false);
-  const activeRef = useRef(true);
-  const lastSpokenTextRef = useRef(latestAssistantText);
+  const watchdogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const stopRecordingTracks = useCallback(() => {
+  const activeRef = useRef(false);
+  const listenGenRef = useRef(0);
+  const cancelRecordingRef = useRef(false);
+  const forceSubmitRef = useRef(false);
+  const autoSendRef = useRef(true);
+  const mutedRef = useRef(false);
+  const speakerMutedRef = useRef(false);
+
+  const pendingTurnRef = useRef(false);
+  const wasRunningRef = useRef(false);
+  const baselineAssistantTextRef = useRef(latestAssistantText);
+
+  useEffect(() => { autoSendRef.current = autoSend; }, [autoSend]);
+  useEffect(() => { mutedRef.current = muted; }, [muted]);
+  useEffect(() => { speakerMutedRef.current = speakerMuted; }, [speakerMuted]);
+
+  const clearWatchdog = useCallback(() => {
+    if (watchdogTimerRef.current) {
+      clearTimeout(watchdogTimerRef.current);
+      watchdogTimerRef.current = null;
+    }
+  }, []);
+
+  const stopRecordingTracks = useCallback((cancel = false) => {
+    if (cancel) cancelRecordingRef.current = true;
+    listenGenRef.current++;
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
-    try {
-      if (recorderRef.current && recorderRef.current.state !== "inactive") {
-        recorderRef.current.stop();
-      }
-    } catch { /* ignore */ }
+    const rec = recorderRef.current;
     recorderRef.current = null;
+    if (rec && rec.state !== "inactive") {
+      try { rec.stop(); } catch { /* ignore */ }
+    }
+    if (cancel) {
+      chunksRef.current = [];
+    }
     try {
       mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
     } catch { /* ignore */ }
@@ -59,12 +93,14 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       void audioCtxRef.current?.close();
     } catch { /* ignore */ }
     audioCtxRef.current = null;
+    setLevel(0);
   }, []);
 
   const stopPlayback = useCallback(() => {
     try {
       if (playbackAudioRef.current) {
         playbackAudioRef.current.pause();
+        playbackAudioRef.current.src = "";
         playbackAudioRef.current = null;
       }
     } catch { /* ignore */ }
@@ -74,28 +110,30 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
   }, []);
 
   const speakResponse = useCallback(async (text: string) => {
-    if (!activeRef.current || !text.trim() || speakerMuted) {
-      setPhase(muted ? "paused" : "listening");
+    if (!activeRef.current || !text.trim() || speakerMutedRef.current) {
+      if (activeRef.current) setPhase(mutedRef.current ? "paused" : "listening");
       return;
     }
+    stopPlayback();
     setPhase("speaking");
     setCaption(text.slice(0, 180) + (text.length > 180 ? "…" : ""));
     try {
-      const tts = await api?.synthesizeSpeech?.({ text, providerId: selectedProviderId });
+      const tts = await api?.synthesizeSpeech?.({ text, providerId: selectedProviderId || undefined });
       if (!activeRef.current) return;
       if (tts?.ok && tts.audioBase64) {
         const audio = new Audio(`data:${tts.mimeType || "audio/mpeg"};base64,${tts.audioBase64}`);
         playbackAudioRef.current = audio;
         audio.onended = () => {
           playbackAudioRef.current = null;
-          if (activeRef.current) setPhase(muted ? "paused" : "listening");
+          if (activeRef.current) setPhase(mutedRef.current ? "paused" : "listening");
         };
         audio.onerror = () => {
           playbackAudioRef.current = null;
-          if (activeRef.current) setPhase(muted ? "paused" : "listening");
+          if (activeRef.current) setPhase(mutedRef.current ? "paused" : "listening");
         };
         await audio.play().catch(() => {
-          if (activeRef.current) setPhase(muted ? "paused" : "listening");
+          playbackAudioRef.current = null;
+          if (activeRef.current) setPhase(mutedRef.current ? "paused" : "listening");
         });
         return;
       }
@@ -103,33 +141,63 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
 
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       try {
+        window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(text.replace(/[#`*[\]]/g, " ").slice(0, 1600));
         utter.onend = () => {
-          if (activeRef.current) setPhase(muted ? "paused" : "listening");
+          if (activeRef.current) setPhase(mutedRef.current ? "paused" : "listening");
         };
         utter.onerror = () => {
-          if (activeRef.current) setPhase(muted ? "paused" : "listening");
+          if (activeRef.current) setPhase(mutedRef.current ? "paused" : "listening");
         };
         window.speechSynthesis.speak(utter);
         return;
       } catch { /* ignore */ }
     }
-    setPhase(muted ? "paused" : "listening");
-  }, [api, muted, selectedProviderId, speakerMuted]);
+    if (activeRef.current) setPhase(mutedRef.current ? "paused" : "listening");
+  }, [api, selectedProviderId, stopPlayback]);
+
+  const submitTurn = useCallback((transcript: string) => {
+    const clean = transcript.trim();
+    if (!clean) return;
+    baselineAssistantTextRef.current = latestAssistantText;
+    pendingTurnRef.current = true;
+    setCaption(`"${clean}"`);
+    setPhase("thinking");
+    clearWatchdog();
+    watchdogTimerRef.current = setTimeout(() => {
+      if (activeRef.current && pendingTurnRef.current && !wasRunningRef.current) {
+        pendingTurnRef.current = false;
+        setErrorNote("No response started from the assistant. Check your provider settings or try again.");
+        setPhase("paused");
+      }
+    }, TURN_WATCHDOG_MS);
+    onSendTranscript(clean);
+  }, [clearWatchdog, latestAssistantText, onSendTranscript]);
 
   const startListening = useCallback(async () => {
-    if (!activeRef.current || muted || running) return;
+    if (!activeRef.current || mutedRef.current || running) return;
+    const myGen = ++listenGenRef.current;
+    cancelRecordingRef.current = false;
+    forceSubmitRef.current = false;
     setErrorNote("");
-    setCaption("Listening… speak naturally");
+    setCaption(autoSendRef.current ? "Listening… speak naturally (tap orb to send)" : "Listening… tap orb when finished");
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setErrorNote("Microphone recording is unavailable in this environment.");
+      setPhase("paused");
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (!activeRef.current) {
+      if (!activeRef.current || listenGenRef.current !== myGen) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
       mediaStreamRef.current = stream;
       chunksRef.current = [];
-      const recorder = new MediaRecorder(stream);
+      const chosenMime = pickAudioMimeType();
+      const recorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
       recorderRef.current = recorder;
 
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -143,6 +211,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
 
       let heardSpeech = false;
       let silenceStartedAt = 0;
+      const startedAt = performance.now();
 
       const tick = () => {
         if (!activeRef.current || recorderRef.current !== recorder) return;
@@ -153,14 +222,14 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
           sumSq += v * v;
         }
         const rms = Math.sqrt(sumSq / data.length);
-        setLevel(Math.min(1, rms * 5));
+        setLevel(Math.min(1, rms * 6));
         const now = performance.now();
-        if (rms > 0.035) {
+        if (rms > VAD_RMS_THRESHOLD) {
           heardSpeech = true;
           silenceStartedAt = 0;
-        } else if (heardSpeech) {
+        } else if (autoSendRef.current && heardSpeech && now - startedAt >= VAD_MIN_RECORD_MS) {
           if (!silenceStartedAt) silenceStartedAt = now;
-          else if (now - silenceStartedAt > 1400 && recorder.state === "recording") {
+          else if (now - silenceStartedAt > VAD_SILENCE_MS && recorder.state === "recording") {
             recorder.stop();
             return;
           }
@@ -172,32 +241,59 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
       };
       recorder.onstop = async () => {
-        stopRecordingTracks();
-        setLevel(0);
-        if (!activeRef.current || !chunksRef.current.length || !heardSpeech) return;
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        const wasCancelled = cancelRecordingRef.current;
+        const wasForced = forceSubmitRef.current;
+        const recorded = chunksRef.current;
         chunksRef.current = [];
+        forceSubmitRef.current = false;
+        if (rafRef.current !== null) {
+          cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+        try {
+          mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+        } catch { /* ignore */ }
+        mediaStreamRef.current = null;
+        try {
+          void audioCtxRef.current?.close();
+        } catch { /* ignore */ }
+        audioCtxRef.current = null;
+        recorderRef.current = null;
+        setLevel(0);
+
+        if (!activeRef.current || wasCancelled) return;
+        if (!recorded.length || (!heardSpeech && !wasForced)) {
+          if (mutedRef.current) {
+            setPhase("paused");
+          } else {
+            setPhase("listening");
+            setListenNonce((n) => n + 1);
+          }
+          return;
+        }
+
         setPhase("transcribing");
         setCaption("Transcribing…");
         try {
-          const buf = await blob.arrayBuffer();
-          const bytes = new Uint8Array(buf);
-          let binary = "";
-          for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-          const b64 = btoa(binary);
+          const blob = new Blob(recorded, { type: recorder.mimeType || chosenMime || "audio/webm" });
+          const { audioBase64, mimeType } = await encodeAudioBlobForStt(blob);
+          if (!activeRef.current) return;
+          if (!audioBase64) {
+            setErrorNote("Captured audio was empty. Speak clearly and try again.");
+            setPhase("paused");
+            return;
+          }
           const res = await api?.transcribeAudio?.({
-            audioBase64: b64,
-            mimeType: blob.type || "audio/webm",
-            providerId: selectedProviderId,
+            audioBase64,
+            mimeType,
+            providerId: selectedProviderId || undefined,
           });
           if (!activeRef.current) return;
           if (res?.ok && res.text.trim()) {
-            setCaption(`"${res.text.trim()}"`);
-            setPhase("thinking");
-            onSendTranscript(res.text.trim());
+            submitTurn(res.text.trim());
             return;
           }
-          setErrorNote(res?.error || "Configure an OpenAI, Groq, or Gemini key for voice transcription, or type below.");
+          setErrorNote(res?.error || "Configure an STT provider in Settings → Voice & Audio, or type below.");
           setPhase("paused");
         } catch (err) {
           if (!activeRef.current) return;
@@ -209,23 +305,53 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       recorder.start(250);
       rafRef.current = requestAnimationFrame(tick);
     } catch (err) {
-      setErrorNote(err instanceof Error ? err.message : "Microphone unavailable.");
+      if (!activeRef.current || listenGenRef.current !== myGen) return;
+      const name = (err as { name?: string })?.name || "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        setErrorNote("Microphone permission denied. Allow mic access in OS Privacy settings.");
+      } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        setErrorNote("No microphone detected.");
+      } else {
+        setErrorNote(err instanceof Error ? err.message : "Microphone unavailable.");
+      }
       setPhase("paused");
     }
-  }, [api, muted, onSendTranscript, running, selectedProviderId, stopRecordingTracks]);
+  }, [api, running, selectedProviderId, submitTurn]);
 
   useEffect(() => {
     activeRef.current = open;
     if (!open) {
-      stopRecordingTracks();
+      clearWatchdog();
+      pendingTurnRef.current = false;
+      wasRunningRef.current = false;
+      stopRecordingTracks(true);
       stopPlayback();
       return;
     }
-    lastSpokenTextRef.current = latestAssistantText;
-    setPhase(muted ? "paused" : "listening");
+    baselineAssistantTextRef.current = latestAssistantText;
+    pendingTurnRef.current = false;
+    wasRunningRef.current = running;
+    setErrorNote("");
+    setPhase(mutedRef.current ? "paused" : running ? "thinking" : "listening");
+
+    void api?.getVoiceStatus?.().then((status) => {
+      if (!activeRef.current || !status) return;
+      if (typeof status.settings?.voiceAutoSend === "boolean") {
+        setAutoSend(status.settings.voiceAutoSend);
+      }
+      const sttLabel = status.settings?.voiceSttProviderId
+        ? (status.sttProviders.find((p) => p.id === status.settings.voiceSttProviderId)?.label || "Custom")
+        : (status.sttProviders[0]?.label || (status.hasLocalOsStt ? "Windows Speech" : "None"));
+      const ttsLabel = status.settings?.voiceTtsProviderId
+        ? (status.ttsProviders.find((p) => p.id === status.settings.voiceTtsProviderId)?.label || "Custom")
+        : (status.ttsProviders[0]?.label || (status.hasLocalOsTts ? "OS Speech" : "Browser"));
+      setEngineBadge(`STT: ${sttLabel} · TTS: ${ttsLabel}`);
+    }).catch(() => {});
+
     return () => {
       activeRef.current = false;
-      stopRecordingTracks();
+      clearWatchdog();
+      stopRecordingTracks(true);
       stopPlayback();
     };
   }, [open]);
@@ -235,26 +361,36 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
     if (phase === "listening" && !muted && !running) {
       void startListening();
     } else if (phase !== "listening") {
-      stopRecordingTracks();
+      stopRecordingTracks(phase === "paused" || phase === "speaking" || phase === "thinking");
     }
-  }, [open, phase, muted, running]);
+  }, [open, phase, muted, running, listenNonce]);
 
   useEffect(() => {
     if (!open) return;
     if (running) {
+      clearWatchdog();
       wasRunningRef.current = true;
       setPhase("thinking");
       setCaption("Nexus is thinking…");
-    } else if (wasRunningRef.current) {
-      wasRunningRef.current = false;
-      if (latestAssistantText && latestAssistantText !== lastSpokenTextRef.current) {
-        lastSpokenTextRef.current = latestAssistantText;
-        void speakResponse(latestAssistantText);
-      } else {
-        setPhase(muted ? "paused" : "listening");
-      }
+      return;
     }
-  }, [open, running, latestAssistantText, muted, speakResponse]);
+    if (wasRunningRef.current) {
+      wasRunningRef.current = false;
+      clearWatchdog();
+      if (latestAssistantText && latestAssistantText !== baselineAssistantTextRef.current) {
+        pendingTurnRef.current = false;
+        baselineAssistantTextRef.current = latestAssistantText;
+        void speakResponse(latestAssistantText);
+      } else if (!pendingTurnRef.current) {
+        setPhase(mutedRef.current ? "paused" : "listening");
+      }
+    } else if (pendingTurnRef.current && latestAssistantText && latestAssistantText !== baselineAssistantTextRef.current) {
+      clearWatchdog();
+      pendingTurnRef.current = false;
+      baselineAssistantTextRef.current = latestAssistantText;
+      void speakResponse(latestAssistantText);
+    }
+  }, [open, running, latestAssistantText, clearWatchdog, speakResponse]);
 
   if (!open) return null;
 
@@ -270,7 +406,8 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
             type="button"
             className="btn btn-icon-sm btn-ghost"
             onClick={() => {
-              stopRecordingTracks();
+              clearWatchdog();
+              stopRecordingTracks(true);
               stopPlayback();
               onClose();
             }}
@@ -289,7 +426,9 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
                 stopPlayback();
                 setPhase(muted ? "paused" : "listening");
               } else if (phase === "listening" && recorderRef.current?.state === "recording") {
-                recorderRef.current.stop();
+                forceSubmitRef.current = true;
+                cancelRecordingRef.current = false;
+                try { recorderRef.current.stop(); } catch { /* ignore */ }
               } else if (phase === "paused") {
                 setMuted(false);
                 setPhase("listening");
@@ -313,6 +452,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
             {phase === "paused" && "Paused"}
           </div>
           <p className="voice-mode-caption">{caption}</p>
+          {engineBadge && <p className="voice-mode-engine-note">{engineBadge}</p>}
           {errorNote && <p className="voice-mode-error">{errorNote}</p>}
         </div>
 
@@ -323,9 +463,8 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
             const q = manualText.trim();
             if (!q || running) return;
             setManualText("");
-            stopRecordingTracks();
-            setPhase("thinking");
-            onSendTranscript(q);
+            stopRecordingTracks(true);
+            submitTurn(q);
           }}
         >
           <input
@@ -339,6 +478,19 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
           </button>
         </form>
 
+        <label className="voice-mode-autosend">
+          <input
+            type="checkbox"
+            checked={autoSend}
+            onChange={(e) => {
+              const next = e.target.checked;
+              setAutoSend(next);
+              void api?.saveAppSettings?.({ voiceAutoSend: next }).catch(() => {});
+            }}
+          />
+          <span>Auto-send on silence</span>
+        </label>
+
         <div className="voice-mode-controls">
           <button
             type="button"
@@ -347,7 +499,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
               const nextMuted = !muted;
               setMuted(nextMuted);
               if (nextMuted) {
-                stopRecordingTracks();
+                stopRecordingTracks(true);
                 if (phase === "listening") setPhase("paused");
               } else if (phase === "paused") {
                 setPhase("listening");
@@ -363,7 +515,10 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
             onClick={() => {
               const nextSpk = !speakerMuted;
               setSpeakerMuted(nextSpk);
-              if (nextSpk) stopPlayback();
+              if (nextSpk) {
+                stopPlayback();
+                if (phase === "speaking") setPhase(muted ? "paused" : "listening");
+              }
             }}
           >
             {speakerMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}

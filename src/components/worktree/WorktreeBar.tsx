@@ -76,14 +76,17 @@ export const WorktreeBar: React.FC<WorktreeBarProps> = ({
     <>
       <div className="worktree-status-bar">
         <div className="worktree-info">
-          <GitBranch size={14} className="text-emerald-400" />
+          <GitBranch size={14} style={{ color: "var(--success, #34d399)" }} />
           <span className="worktree-badge">Isolated Worktree</span>
           <span className="worktree-branch-name">{worktree.branch}</span>
         </div>
 
         <div className="worktree-actions">
           {mergeStatus && (
-            <span className={`worktree-status-msg ${mergeStatus.includes("failed") || mergeStatus.includes("Error") ? "text-rose-400" : "text-emerald-400"}`}>
+            <span
+              className="worktree-status-msg"
+              style={{ color: mergeStatus.includes("failed") || mergeStatus.includes("Error") ? "var(--danger, #eb808a)" : "var(--success, #34d399)" }}
+            >
               {mergeStatus}
             </span>
           )}
@@ -99,7 +102,7 @@ export const WorktreeBar: React.FC<WorktreeBarProps> = ({
             disabled={merging || discarding}
             title="Merge isolated session changes into the main working tree"
           >
-            {merging ? <Loader2 size={13} className="animate-spin" /> : <GitMerge size={13} />}
+            {merging ? <Loader2 size={13} className="spin" /> : <GitMerge size={13} />}
             Merge to Main
           </button>
           <button
@@ -109,7 +112,7 @@ export const WorktreeBar: React.FC<WorktreeBarProps> = ({
             disabled={merging || discarding}
             title="Discard this isolated worktree"
           >
-            {discarding ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+            {discarding ? <Loader2 size={13} className="spin" /> : <Trash2 size={13} />}
             Discard
           </button>
         </div>

@@ -2,7 +2,7 @@ const ENCRYPTED_PREFIX = 'safeStorage:v1:';
 
 /** Providers eligible for automatic selection by a headless Nexus process. */
 export function isHeadlessProviderUsable(provider) {
-  if (!provider || (provider.apiKey || '').startsWith(ENCRYPTED_PREFIX)) return false;
+  if (!provider || provider.enabled === false || (provider.apiKey || '').startsWith(ENCRYPTED_PREFIX)) return false;
   if (provider.apiKey) return true;
   return provider.provider === 'ollama' || (provider.provider === 'custom' && Boolean(provider.baseUrl));
 }

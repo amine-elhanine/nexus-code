@@ -156,9 +156,19 @@ test("Phase 2 Voice: cleanTextForSpeech sanitization & offline graceful fallback
   assert.equal(stt.ok, false);
   assert.equal(stt.fallbackWebSpeech, true);
 
+  // Without cloud providers or local fallbacks, reports browser TTS fallback cleanly.
+  const ttsNoFallback = await synthesizeSpeech({ text: "Hello world!", disableFallbacks: true });
+  assert.equal(ttsNoFallback.ok, false);
+  assert.equal(ttsNoFallback.fallbackBrowserTts, true);
+
+  // With local OS fallback enabled, returns real audio (or fallback flag if OS binary is absent).
   const tts = await synthesizeSpeech({ text: "Hello world!" });
-  assert.equal(tts.ok, false);
-  assert.equal(tts.fallbackBrowserTts, true);
+  if (tts.ok) {
+    assert.ok(tts.audioBase64 && tts.audioBase64.length > 64);
+    assert.ok(tts.mimeType);
+  } else {
+    assert.equal(tts.fallbackBrowserTts, true);
+  }
 });
 
 test("Phase 2 Data Sandbox & Schemas: catalog registration, HomeRunSchema, zero-config JS analysis & SVG chart", async () => {

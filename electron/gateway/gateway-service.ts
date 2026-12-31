@@ -12,7 +12,13 @@
 //   Allow session / Deny), resolved through the shared approval service
 // - service status + reload for the desktop UI / daemon
 
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import { addApprovalNotifier, resolveCommandApproval, type ApprovalDecision, type CommandApprovalRequest } from "../approval-service.js";
+import { addQuestionNotifier, resolveUserQuestion, type UserQuestionRequest } from "../question-service.js";
+import { transcribeAudio } from "../voice-service.js";
+import { activeProfileDir } from "../store.js";
+import { getActivePersonaId, listPersonas, setActivePersona } from "../persona-service.js";
 import { RunQueue } from "../run-queue.js";
 import {
   listProjects as storeListProjects,
@@ -30,15 +36,19 @@ import {
   type GatewayBindings,
 } from "../channel-types.js";
 import { createTelegramAdapter } from "./telegram-adapter.js";
+import { splitTelegramMarkdown } from "./telegram-format.js";
+import { createDiscordAdapter } from "./discord-adapter.js";
+import { createSlackAdapter } from "./slack-adapter.js";
 import {
   splitMessageText,
   type ChannelAdapter,
   type IncomingChannelCallback,
   type IncomingChannelMessage,
+  type OutgoingChannelAttachment,
   type OutgoingChannelMessage,
   type OutgoingKeyboardButton,
 } from "./types.js";
-import type { GatewayRunner, GatewayRunResult } from "./gateway-runner.js";
+import type { GatewayRunner, GatewayRunResult, IncomingGatewayAttachment, OutgoingGatewayArtifact } from "./gateway-runner.js";
 
 export type GatewayStore = {
   loadBindings: () => Promise<GatewayBindings>;
@@ -84,6 +94,9 @@ export type GatewayServiceOptions = {
   onRunFinished?: (info: GatewayRunFinishedInfo) => void;
   addApprovalListener?: (listener: (request: CommandApprovalRequest) => void) => () => void;
   resolveApproval?: (id: string, decision: ApprovalDecision) => boolean;
+  addQuestionListener?: (listener: (request: UserQuestionRequest) => void) => () => void;
+  resolveQuestion?: (id: string, value: string | null) => boolean;
+  transcribeAudio?: (opts: { audioBase64: string; mimeType?: string }) => Promise<{ ok: boolean; text: string; error?: string }>;
   cancelRun?: (sessionId: string) => void;
 };
 
@@ -105,9 +118,24 @@ type ApprovalPromptInfo = {
   chatId: string;
   text: string;
   messageId?: string;
+  runId?: string;
+  createdAt: number;
 };
 
 const MAX_SEND_CHARS = 4000;
+const TELEGRAM_CHUNK_PLAIN_CHARS = 3500;
+const MAX_OUTGOING_ARTIFACT_BYTES = 20 * 1024 * 1024;
+const PROMPT_TTL_MS = 15 * 60_000;
+
+function maxCharsForKind(kind?: string): number {
+  return String(kind || "").toLowerCase() === "discord" ? 2000 : MAX_SEND_CHARS;
+}
+
+function splitForKind(text: string, kind?: string): string[] {
+  const lower = String(kind || "").toLowerCase();
+  if (lower === "telegram") return splitTelegramMarkdown(text, TELEGRAM_CHUNK_PLAIN_CHARS);
+  return splitMessageText(text, maxCharsForKind(kind));
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -119,6 +147,17 @@ function isCancellation(error: unknown, signal: AbortSignal): boolean {
   return name === "RunCancelledError" || name === "AbortError" || name === "RunQueueCancelledError";
 }
 
+type QuestionPromptInfo = {
+  channelId: string;
+  chatId: string;
+  text: string;
+  messageId?: string;
+  sessionId?: string;
+  header: string;
+  options: string[];
+  createdAt: number;
+};
+
 const HELP_TEXT = [
   "🤖 Nexus gateway commands",
   "/help — show this message",
@@ -128,6 +167,7 @@ const HELP_TEXT = [
   "/session [new|number|id] — list, pick, or start a session in the current area",
   "/project <name or id> — switch to a Code workspace (starts a fresh conversation)",
   "/projects — list Code workspaces",
+  "/personality [name] — show or switch assistant persona (SOUL.md)",
   "/status — show area, workspace, session, mode and run state",
   "/cancel — stop the current run",
   "",
@@ -154,6 +194,9 @@ export class GatewayService {
   private readonly onRunFinished?: (info: GatewayRunFinishedInfo) => void;
   private readonly addApprovalListener: (listener: (request: CommandApprovalRequest) => void) => () => void;
   private readonly resolveApproval: (id: string, decision: ApprovalDecision) => boolean;
+  private readonly addQuestionListener: (listener: (request: UserQuestionRequest) => void) => () => void;
+  private readonly resolveQuestion: (id: string, value: string | null) => boolean;
+  private readonly transcribeAudioFn: (opts: { audioBase64: string; mimeType?: string }) => Promise<{ ok: boolean; text: string; error?: string }>;
   private readonly cancelRun?: (sessionId: string) => void;
   private readonly queue: RunQueue;
 
@@ -167,7 +210,9 @@ export class GatewayService {
   private activeByChat = new Map<string, ActiveChatRun>();
   private runToChat = new Map<string, { channelId: string; chatId: string }>();
   private approvalPrompts = new Map<string, ApprovalPromptInfo>();
+  private questionPrompts = new Map<string, QuestionPromptInfo>();
   private removeApprovalListener: (() => void) | null = null;
+  private removeQuestionListener: (() => void) | null = null;
   private lifecycleChain: Promise<unknown> = Promise.resolve();
 
   constructor(options: GatewayServiceOptions) {
@@ -182,13 +227,26 @@ export class GatewayService {
     this.onRunFinished = options.onRunFinished;
     this.addApprovalListener = options.addApprovalListener ?? addApprovalNotifier;
     this.resolveApproval = options.resolveApproval ?? resolveCommandApproval;
+    this.addQuestionListener = options.addQuestionListener ?? addQuestionNotifier;
+    this.resolveQuestion = options.resolveQuestion ?? ((id, value) => resolveUserQuestion(id, value));
+    this.transcribeAudioFn = options.transcribeAudio ?? transcribeAudio;
     this.cancelRun = options.cancelRun;
     this.queue = new RunQueue({ concurrency: options.concurrency ?? 2 });
-    this.adapterFactory = options.adapterFactory ?? ((channel) => createTelegramAdapter({
-      id: channel.id,
-      token: channel.token || "",
-      logger: (message) => this.logger?.(message),
-    }));
+    this.adapterFactory = options.adapterFactory ?? ((channel) => {
+      const log = (message: string) => this.logger?.(message);
+      if (channel.kind === "discord") {
+        return createDiscordAdapter({ id: channel.id, token: channel.token || "", logger: log });
+      }
+      if (channel.kind === "slack") {
+        return createSlackAdapter({
+          id: channel.id,
+          token: channel.token || "",
+          appToken: channel.appToken || "",
+          logger: log,
+        });
+      }
+      return createTelegramAdapter({ id: channel.id, token: channel.token || "", logger: log });
+    });
   }
 
   /** Load persisted bindings; call once before/through start(). */
@@ -215,6 +273,7 @@ export class GatewayService {
       }
       starts.push(this.startChannel(channel));
     }
+    this.emitChanged();
     await Promise.allSettled(starts);
     this.emitChanged();
     return this.status();
@@ -227,12 +286,23 @@ export class GatewayService {
     return next;
   }
 
+  private clearPromptsForSession(sessionId?: string): void {
+    if (!sessionId) return;
+    for (const [id, info] of this.approvalPrompts) {
+      if (info.runId === sessionId) this.approvalPrompts.delete(id);
+    }
+    for (const [id, info] of this.questionPrompts) {
+      if (info.sessionId === sessionId) this.questionPrompts.delete(id);
+    }
+  }
+
   /** Stop adapters and (by default) cancel queued/running gateway runs. */
   async stop(options: { cancelRunning?: boolean } = {}): Promise<void> {
     if (options.cancelRunning !== false) {
       for (const active of this.activeByChat.values()) {
         this.queue.cancel(active.queueId);
         if (active.sessionId) {
+          this.clearPromptsForSession(active.sessionId);
           try {
             this.cancelRun?.(active.sessionId);
           } catch { /* best effort */ }
@@ -244,6 +314,10 @@ export class GatewayService {
     if (this.removeApprovalListener) {
       this.removeApprovalListener();
       this.removeApprovalListener = null;
+    }
+    if (this.removeQuestionListener) {
+      this.removeQuestionListener();
+      this.removeQuestionListener = null;
     }
     this.emitChanged();
   }
@@ -284,13 +358,92 @@ export class GatewayService {
     return structuredClone(this.bindings);
   }
 
+  /** Proactively deliver a message (text/media) to an allowlisted chat. */
+  async deliverToChannel(
+    channelId: string,
+    chatId: string,
+    message: OutgoingChannelMessage,
+  ): Promise<{ ok: boolean; error?: string; messageId?: string }> {
+    const channel = this.channels.get(channelId);
+    if (!channel) return { ok: false, error: `Channel "${channelId}" not found.` };
+    const adapter = this.adapters.get(channelId);
+    if (!adapter) return { ok: false, error: `Channel "${channel.name}" is not running.` };
+    const targetChat = String(chatId || "").trim();
+    if (!this.isAllowed(channel, targetChat)) {
+      return { ok: false, error: `Chat ID "${targetChat}" is not in the allowlist for channel "${channel.name}".` };
+    }
+    try {
+      const isTelegram = String(adapter.kind || "").toLowerCase() === "telegram";
+      const format = message.format ?? (isTelegram ? "markdown" : undefined);
+      const rawText = String(message.text ?? "");
+      if (message.attachments?.length) {
+        const chunks = rawText ? splitForKind(rawText, adapter.kind) : [];
+        if (chunks.length <= 1) {
+          const messageId = await adapter.send(targetChat, {
+            ...message,
+            ...(format ? { format } : {}),
+          });
+          return { ok: true, messageId };
+        }
+        await adapter.send(targetChat, {
+          ...message,
+          text: "",
+          ...(format ? { format } : {}),
+        });
+        let lastId: string | undefined;
+        for (let i = 0; i < chunks.length; i++) {
+          lastId = await adapter.send(targetChat, {
+            text: chunks[i],
+            ...(format ? { format } : {}),
+            ...(i === 0 && message.replyToMessageId ? { replyToMessageId: message.replyToMessageId } : {}),
+            ...(i === chunks.length - 1 && message.keyboard ? { keyboard: message.keyboard } : {}),
+          });
+        }
+        return { ok: true, messageId: lastId };
+      }
+      const chunks = splitForKind(rawText || "(empty)", adapter.kind);
+      let lastId: string | undefined;
+      for (let i = 0; i < chunks.length; i++) {
+        lastId = await adapter.send(targetChat, {
+          ...message,
+          text: chunks[i],
+          ...(format ? { format } : {}),
+          ...(i === 0 && message.replyToMessageId ? { replyToMessageId: message.replyToMessageId } : {}),
+          ...(i === chunks.length - 1 && message.keyboard ? { keyboard: message.keyboard } : {}),
+        });
+      }
+      return { ok: true, messageId: lastId };
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    }
+  }
+
+  /** Expose enabled channels and allowlisted chat counts (no secrets). */
+  listPublicChannels(): Array<{ id: string; kind: string; name: string; running: boolean; allowedChatIds: string[] }> {
+    return [...this.channels.values()].map((channel) => ({
+      id: channel.id,
+      kind: channel.kind,
+      name: channel.name,
+      running: Boolean(this.adapters.get(channel.id) && this.channelStates.get(channel.id)?.running),
+      allowedChatIds: [...channel.allowedChatIds],
+    }));
+  }
+
   private registerApprovalListener(): void {
-    if (this.removeApprovalListener) return;
-    this.removeApprovalListener = this.addApprovalListener((request) => {
-      void this.handleApprovalRequest(request).catch((error) => {
-        this.logger?.(`[gateway] approval prompt failed: ${errorMessage(error)}`);
+    if (!this.removeApprovalListener) {
+      this.removeApprovalListener = this.addApprovalListener((request) => {
+        void this.handleApprovalRequest(request).catch((error) => {
+          this.logger?.(`[gateway] approval prompt failed: ${errorMessage(error)}`);
+        });
       });
-    });
+    }
+    if (!this.removeQuestionListener) {
+      this.removeQuestionListener = this.addQuestionListener((request) => {
+        void this.handleQuestionRequest(request).catch((error) => {
+          this.logger?.(`[gateway] question prompt failed: ${errorMessage(error)}`);
+        });
+      });
+    }
   }
 
   private async startChannel(channel: ChannelConfig): Promise<void> {
@@ -454,17 +607,47 @@ export class GatewayService {
     placeholderId: string | undefined,
     text: string,
     replyToMessageId?: string,
+    artifacts?: OutgoingGatewayArtifact[],
   ): Promise<void> {
-    const chunks = splitMessageText(String(text ?? "") || "(no response)", MAX_SEND_CHARS);
+    const liveAdapter = this.adapters.get(adapter.id) ?? adapter;
+    const isTelegram = String(liveAdapter.kind || "").toLowerCase() === "telegram";
+    const format = isTelegram ? ("markdown" as const) : undefined;
+    const chunks = splitForKind(String(text ?? "") || "(no response)", liveAdapter.kind);
     let firstDelivered = false;
-    if (placeholderId && adapter.edit) {
-      firstDelivered = await this.safeEdit(adapter, chatId, placeholderId, { text: chunks[0] });
+    if (placeholderId && liveAdapter.edit) {
+      firstDelivered = await this.safeEdit(liveAdapter, chatId, placeholderId, {
+        text: chunks[0],
+        ...(format ? { format } : {}),
+      });
     }
     for (let index = firstDelivered ? 1 : 0; index < chunks.length; index++) {
-      await this.safeSend(adapter, chatId, {
+      await this.safeSend(liveAdapter, chatId, {
         text: chunks[index],
+        ...(format ? { format } : {}),
         ...(index === 0 && !firstDelivered && replyToMessageId ? { replyToMessageId } : {}),
       });
+    }
+    if (artifacts?.length) {
+      for (const artifact of artifacts) {
+        try {
+          const stat = await fs.stat(artifact.path);
+          if (!stat.isFile() || stat.size === 0 || stat.size > MAX_OUTGOING_ARTIFACT_BYTES) continue;
+          const buffer = await fs.readFile(artifact.path);
+          const att: OutgoingChannelAttachment = {
+            kind: artifact.kind,
+            filename: artifact.filename,
+            mimeType: artifact.mimeType,
+            buffer,
+          };
+          await this.safeSend(liveAdapter, chatId, {
+            text: "",
+            ...(format ? { format } : {}),
+            attachments: [att],
+          });
+        } catch (err) {
+          this.logger?.(`[gateway] failed to send artifact ${artifact.filename}: ${errorMessage(err)}`);
+        }
+      }
     }
   }
 
@@ -487,20 +670,73 @@ export class GatewayService {
       return;
     }
 
-    const text = String(message.text || "").trim();
-    if (!text) {
+    let text = String(message.text || "").trim();
+    const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+    const images: string[] = [];
+    const incomingFiles: IncomingGatewayAttachment[] = [];
+    const fileNotes: string[] = [];
+
+    if (attachments.length > 0) {
+      for (const att of attachments) {
+        if (att.skippedReason) {
+          fileNotes.push(`[Attachment skipped: ${att.filename || "file"} (${att.mimeType || "application/octet-stream"}, ${att.size ?? 0} bytes) — ${att.skippedReason}]`);
+          continue;
+        }
+        if ((att.kind === "voice" || att.kind === "audio") && att.dataBase64) {
+          try {
+            const tr = await this.transcribeAudioFn({ audioBase64: att.dataBase64, mimeType: att.mimeType });
+            if (tr.ok && tr.text) {
+              text = text ? `[Voice note]: ${tr.text}\n\n${text}` : tr.text;
+            } else {
+              fileNotes.push(`[Voice note attached (${att.filename || "audio"}) — transcription unavailable: ${tr.error || "no STT provider"}]`);
+            }
+          } catch (err) {
+            fileNotes.push(`[Voice note transcription failed: ${errorMessage(err)}]`);
+          }
+        } else if (att.kind === "image" && att.dataBase64) {
+          images.push(`data:${att.mimeType || "image/jpeg"};base64,${att.dataBase64}`);
+          incomingFiles.push({
+            kind: "image",
+            filename: att.filename,
+            mimeType: att.mimeType || "image/jpeg",
+            dataBase64: att.dataBase64,
+            size: att.size,
+          });
+        } else if (att.dataBase64) {
+          incomingFiles.push({
+            kind: att.kind,
+            filename: att.filename,
+            mimeType: att.mimeType || "application/octet-stream",
+            dataBase64: att.dataBase64,
+            size: att.size,
+          });
+          fileNotes.push(`[Attached file: ${att.filename || "file"} (${att.mimeType || "application/octet-stream"}, ${att.size ?? 0} bytes)]`);
+        } else {
+          fileNotes.push(`[Attached file: ${att.filename || "file"} (${att.mimeType || "application/octet-stream"}, ${att.size ?? 0} bytes)]`);
+        }
+      }
+      if (fileNotes.length) {
+        text = text ? `${text}\n\n${fileNotes.join("\n")}` : fileNotes.join("\n");
+      }
+    }
+
+    const hasUsableFiles = incomingFiles.length > 0;
+    if (!text && !hasUsableFiles) {
       await this.safeSend(adapter, chatId, {
-        text: "Please send a text message. (Images, voice notes and files are not supported on this channel yet.)",
+        text: "Please send a text message, image, voice note, or file.",
         ...(message.messageId ? { replyToMessageId: message.messageId } : {}),
       });
       return;
     }
 
-    if (text.startsWith("/")) {
+    if (text.startsWith("/") && !hasUsableFiles) {
       await this.handleCommand(channel, adapter, message, text);
       return;
     }
-    await this.handlePrompt(channel, adapter, message, text);
+    const defaultPrompt = images.length > 0
+      ? "Describe and analyze the attached image(s)."
+      : "Inspect and summarize the attached file(s).";
+    await this.handlePrompt(channel, adapter, message, text || defaultPrompt, images, incomingFiles);
   }
 
   private async handleCommand(
@@ -574,10 +810,18 @@ export class GatewayService {
     if (command === "session") {
       const binding = this.bindingOf(channel.id, chatId);
       const area = this.effectiveArea(channel, binding);
-      const { projectId, projectRoot } = this.effectiveProject(channel, binding);
+      let { projectId, projectRoot } = this.effectiveProject(channel, binding);
       if (area === "code" && !projectId && !projectRoot) {
         await reply("No Code workspace selected. Use /project <name or id> first (or /area home for the general assistant).");
         return;
+      }
+      if (area === "code" && !projectId && projectRoot) {
+        try {
+          const allProjects = await this.listProjects();
+          const normRoot = path.resolve(projectRoot).toLowerCase();
+          const foundProj = allProjects.find((p) => p.root && path.resolve(p.root).toLowerCase() === normRoot);
+          if (foundProj?.id) projectId = foundProj.id;
+        } catch { /* best effort */ }
       }
       let sessions: Array<{ id: string; title?: string; updatedAt?: string }> = [];
       try {
@@ -684,11 +928,29 @@ export class GatewayService {
       }
       const cancelled = this.queue.cancel(active.queueId);
       if (active.sessionId) {
+        this.clearPromptsForSession(active.sessionId);
         try {
           this.cancelRun?.(active.sessionId);
         } catch { /* best effort */ }
       }
       await reply(cancelled ? "⏹️ Cancelling the current run…" : "The run just finished.");
+      return;
+    }
+
+    if (command === "personality") {
+      const dir = activeProfileDir();
+      if (!args) {
+        const [activeId, personas] = await Promise.all([getActivePersonaId(dir), listPersonas(dir)]);
+        const list = personas.map((p) => `${p.id === activeId ? "• " : "  "}${p.id} — ${p.description}`).join("\n");
+        await reply(`🎭 Active persona: ${activeId}\n\n${list}\n\nSwitch with /personality <name>`);
+        return;
+      }
+      try {
+        const next = await setActivePersona(dir, args);
+        await reply(`🎭 Persona switched to "${next.name}".`);
+      } catch (err) {
+        await reply(err instanceof Error ? err.message : String(err));
+      }
       return;
     }
 
@@ -747,6 +1009,8 @@ export class GatewayService {
     adapter: ChannelAdapter,
     message: IncomingChannelMessage,
     text: string,
+    images?: string[],
+    attachments?: IncomingGatewayAttachment[],
   ): Promise<void> {
     const chatId = message.chatId;
     const key = gatewayBindingKey(channel.id, chatId);
@@ -790,6 +1054,8 @@ export class GatewayService {
           active,
           message,
           text,
+          images,
+          attachments,
           agentMode,
           projectId,
           projectRoot,
@@ -813,6 +1079,8 @@ export class GatewayService {
       active: ActiveChatRun;
       message: IncomingChannelMessage;
       text: string;
+      images?: string[];
+      attachments?: IncomingGatewayAttachment[];
       agentMode: ChannelAgentMode;
       projectId?: string;
       projectRoot?: string;
@@ -822,7 +1090,7 @@ export class GatewayService {
     },
     signal: AbortSignal,
   ): Promise<void> {
-    const { channel, adapter, active, message, text, agentMode, projectId, projectRoot, mode, placeholderId } = params;
+    const { channel, adapter, active, message, text, images, attachments, agentMode, projectId, projectRoot, mode, placeholderId } = params;
     const chatId = message.chatId;
     const key = gatewayBindingKey(channel.id, chatId);
     let result: GatewayRunResult | undefined;
@@ -830,16 +1098,20 @@ export class GatewayService {
     let finalText = "";
     let lastProgressAt = 0;
     let lastProgressText = "";
+    let runFinished = false;
+    let pendingProgressEdit: Promise<unknown> = Promise.resolve();
 
-    const maybeProgressEdit = async (statusText: string) => {
-      if (!placeholderId || !adapter.edit) return;
+    const maybeProgressEdit = (statusText: string) => {
+      if (runFinished || !placeholderId || !adapter.edit) return;
       const now = Date.now();
       if (now - lastProgressAt < 2500) return;
       const next = `⏳ ${statusText}`;
       if (next === lastProgressText) return;
       lastProgressAt = now;
       lastProgressText = next;
-      await this.safeEdit(adapter, chatId, placeholderId, { text: next });
+      pendingProgressEdit = pendingProgressEdit
+        .then(() => (runFinished ? undefined : this.safeEdit(adapter, chatId, placeholderId, { text: next })))
+        .catch(() => undefined);
     };
 
     try {
@@ -847,6 +1119,7 @@ export class GatewayService {
         {
           channelId: channel.id,
           channelName: channel.name,
+          channelKind: channel.kind,
           chatId,
           agentMode,
           projectId,
@@ -856,10 +1129,12 @@ export class GatewayService {
           providerId: channel.providerId,
           model: channel.model,
           text,
+          ...(images?.length ? { images } : {}),
+          ...(attachments?.length ? { attachments } : {}),
           onEvent: (event) => {
             if (event.type === "tool" || event.type === "status" || event.type === "plan") {
               const line = String(event.text || "").replace(/\s+/g, " ").trim();
-              if (line) void maybeProgressEdit(line.slice(0, 300));
+              if (line) maybeProgressEdit(line.slice(0, 300));
             }
           },
         },
@@ -894,8 +1169,12 @@ export class GatewayService {
           ...(projectRoot ? { projectRoot } : {}),
         });
       }
-      await this.deliverFinal(adapter, chatId, placeholderId, finalText, message.messageId);
+      runFinished = true;
+      await pendingProgressEdit;
+      await this.deliverFinal(adapter, chatId, placeholderId, finalText, message.messageId, result.artifacts);
     } catch (error) {
+      runFinished = true;
+      await pendingProgressEdit;
       const cancelled = isCancellation(error, signal);
       status = cancelled ? "cancelled" : "failed";
       finalText = cancelled ? "⏹️ Run cancelled." : `❌ Run failed: ${errorMessage(error)}`;
@@ -917,7 +1196,18 @@ export class GatewayService {
     }
   }
 
+  private pruneExpiredPrompts(): void {
+    const cutoff = Date.now() - PROMPT_TTL_MS;
+    for (const [id, info] of this.approvalPrompts) {
+      if (info.createdAt < cutoff) this.approvalPrompts.delete(id);
+    }
+    for (const [id, info] of this.questionPrompts) {
+      if (info.createdAt < cutoff) this.questionPrompts.delete(id);
+    }
+  }
+
   private async handleApprovalRequest(request: CommandApprovalRequest): Promise<void> {
+    this.pruneExpiredPrompts();
     const target = request.runId ? this.runToChat.get(request.runId) : undefined;
     if (!target) return;
     const adapter = this.adapters.get(target.channelId);
@@ -944,30 +1234,94 @@ export class GatewayService {
         chatId: target.chatId,
         text: promptText,
         messageId,
+        runId: request.runId,
+        createdAt: Date.now(),
       });
     } catch (error) {
       this.logger?.(`[gateway] could not send approval prompt: ${errorMessage(error)}`);
     }
   }
 
+  private async handleQuestionRequest(request: UserQuestionRequest): Promise<void> {
+    this.pruneExpiredPrompts();
+    const target = request.sessionId ? this.runToChat.get(request.sessionId) : undefined;
+    if (!target) return;
+    const adapter = this.adapters.get(target.channelId);
+    if (!adapter) return;
+    const first = request.questions[0];
+    if (!first) return;
+    const promptText = [
+      `❓ ${first.header || "Question"}`,
+      "",
+      first.question,
+      ...(first.options.length ? [] : ["", "(Reply with text or cancel.)"]),
+    ].join("\n");
+    const rows: OutgoingKeyboardButton[][] = first.options.slice(0, 6).map((opt, idx) => [
+      { label: opt.slice(0, 40), data: `q:${request.id}:${idx}` },
+    ]);
+    rows.push([{ label: "Skip (let agent decide)", data: `q:${request.id}:skip` }]);
+    try {
+      const messageId = await adapter.send(target.chatId, { text: promptText, keyboard: rows });
+      this.questionPrompts.set(request.id, {
+        channelId: target.channelId,
+        chatId: target.chatId,
+        text: promptText,
+        messageId,
+        sessionId: request.sessionId,
+        header: first.header || "Answer",
+        options: first.options.slice(0, 6),
+        createdAt: Date.now(),
+      });
+    } catch (error) {
+      this.logger?.(`[gateway] could not send question prompt: ${errorMessage(error)}`);
+    }
+  }
+
   private async handleCallback(channelId: string, callback: IncomingChannelCallback): Promise<void> {
+    this.pruneExpiredPrompts();
     const channel = this.channels.get(channelId);
     const adapter = this.adapters.get(channelId);
     if (!channel || !adapter) return;
+    const meta = callback.interactionId || callback.interactionToken
+      ? { interactionId: callback.interactionId, interactionToken: callback.interactionToken }
+      : undefined;
     const chatId = String(callback.chatId || "").trim();
     if (!chatId || !this.isAllowed(channel, chatId)) {
-      await adapter.answerCallback?.(callback.callbackId, "This chat is not paired.").catch(() => undefined);
+      await adapter.answerCallback?.(callback.callbackId, "This chat is not paired.", meta).catch(() => undefined);
       return;
     }
     const data = String(callback.data || "");
+    if (data.startsWith("q:")) {
+      const [, questionId, choice] = data.split(":");
+      const prompt = this.questionPrompts.get(questionId);
+      this.questionPrompts.delete(questionId);
+      let label = "This question is no longer pending.";
+      let answerText: string | null = null;
+      if (choice === "skip") {
+        answerText = null;
+        label = "⏭️ Skipped — agent will proceed with best guess.";
+      } else {
+        const idx = Number(choice);
+        const picked = prompt && Number.isInteger(idx) ? prompt.options[idx] : undefined;
+        answerText = picked ? `${prompt!.header}: ${picked}` : null;
+        label = picked ? `✅ Selected: ${picked}` : "Invalid option.";
+      }
+      const resolved = questionId ? this.resolveQuestion(questionId, answerText) : false;
+      if (!resolved) label = "This question is no longer pending.";
+      await adapter.answerCallback?.(callback.callbackId, label, meta).catch(() => undefined);
+      if (prompt?.messageId && adapter.edit) {
+        await this.safeEdit(adapter, prompt.chatId, prompt.messageId, { text: `${prompt.text}\n\n${label}` });
+      }
+      return;
+    }
     if (!data.startsWith("approval:")) {
-      await adapter.answerCallback?.(callback.callbackId).catch(() => undefined);
+      await adapter.answerCallback?.(callback.callbackId, undefined, meta).catch(() => undefined);
       return;
     }
     const [, approvalId, decisionRaw] = data.split(":");
     const decision = decisionRaw as ApprovalDecision;
     if (!approvalId || !["once", "session", "deny"].includes(decision)) {
-      await adapter.answerCallback?.(callback.callbackId, "Invalid approval action.").catch(() => undefined);
+      await adapter.answerCallback?.(callback.callbackId, "Invalid approval action.", meta).catch(() => undefined);
       return;
     }
     let resolved = false;
@@ -983,11 +1337,21 @@ export class GatewayService {
         : decision === "session"
           ? "✅ Approved for this session"
           : "✅ Approved once";
-    await adapter.answerCallback?.(callback.callbackId, label).catch(() => undefined);
+    await adapter.answerCallback?.(callback.callbackId, label, meta).catch(() => undefined);
     const prompt = this.approvalPrompts.get(approvalId);
     this.approvalPrompts.delete(approvalId);
     if (prompt?.messageId && adapter.edit) {
       await this.safeEdit(adapter, prompt.chatId, prompt.messageId, { text: `${prompt.text}\n\n${label}` });
     }
   }
+}
+
+// Live singleton registration so the `send_message` agent tool and scheduler
+// delivery hook can reach the active gateway in Electron main or daemon mode.
+let activeGatewayService: GatewayService | null = null;
+export function setActiveGatewayService(service: GatewayService | null): void {
+  activeGatewayService = service;
+}
+export function getActiveGatewayService(): GatewayService | null {
+  return activeGatewayService;
 }

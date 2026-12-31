@@ -615,3 +615,125 @@ test("gateway: channel default session + /session list, pick and new", async () 
     await h.service.stop();
   }
 });
+
+test("gateway: delayed progress edit never overwrites the final answer", async () => {
+  let releaseProgress;
+  const progressStarted = new Promise((resolve) => { releaseProgress = resolve; });
+  const h = makeHarness({
+    runner: async (input, context) => {
+      context.onSessionCreated?.("sess-race");
+      input.onEvent?.({ type: "status", text: "still thinking" });
+      await new Promise((r) => setTimeout(r, 15));
+      return {
+        projectId: "proj-1",
+        sessionId: "sess-race",
+        response: "**FINAL_COMPLETE_ANSWER**",
+        verification: "none",
+        createdSession: true,
+      };
+    },
+  });
+  await h.service.start([makeChannel()]);
+  try {
+    const adapter = h.adapters[0];
+    const origEdit = adapter.edit.bind(adapter);
+    adapter.edit = async (chatId, messageId, message) => {
+      if (String(message.text).includes("still thinking")) {
+        releaseProgress();
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      return origEdit(chatId, messageId, message);
+    };
+    await adapter.receive("race test");
+    await progressStarted;
+    await h.service.waitForIdle();
+    const lastEdit = adapter.edits.at(-1);
+    assert.equal(lastEdit.text, "**FINAL_COMPLETE_ANSWER**");
+    assert.equal(lastEdit.format, "markdown");
+  } finally {
+    await h.service.stop();
+  }
+});
+
+test("gateway: forwards inbound file attachments, delivers outbound artifacts, and splits long attachment text", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const os = await import("node:os");
+  const pathMod = await import("node:path");
+  const dir = await mkdtemp(pathMod.join(os.tmpdir(), "gw-art-"));
+  const chartPath = pathMod.join(dir, "chart.png");
+  await writeFile(chartPath, Buffer.from("fake-png-bytes"));
+
+  const h = makeHarness({
+    runner: async (input, context) => {
+      context.onSessionCreated?.("sess-file");
+      return {
+        projectId: "home",
+        sessionId: "sess-file",
+        response: "Here is your chart.",
+        verification: "none",
+        createdSession: true,
+        artifacts: [{ path: chartPath, filename: "chart.png", mimeType: "image/png", kind: "photo" }],
+      };
+    },
+  });
+  await h.service.start([makeChannel({ agentMode: "home", projectId: undefined, projectRoot: undefined })]);
+  try {
+    const adapter = h.adapters[0];
+    // Inbound document with no caption text still triggers a run with attachment bytes intact
+    await adapter.handlers.onMessage({
+      channelId: "chan-1",
+      chatId: "111",
+      userId: "77",
+      text: "",
+      messageId: "50",
+      attachments: [
+        {
+          kind: "file",
+          filename: "notes.txt",
+          mimeType: "text/plain",
+          dataBase64: Buffer.from("hello file body").toString("base64"),
+          size: 15,
+        },
+        {
+          kind: "file",
+          filename: "huge.bin",
+          mimeType: "application/octet-stream",
+          size: 25 * 1024 * 1024,
+          skippedReason: "exceeds Telegram's 20 MB bot download limit",
+        },
+      ],
+    });
+    await h.service.waitForIdle();
+
+    const runInput = h.runnerCalls[0].input;
+    assert.equal(runInput.channelKind, "telegram");
+    assert.equal(runInput.attachments.length, 1);
+    assert.equal(runInput.attachments[0].filename, "notes.txt");
+    assert.match(runInput.text, /huge\.bin/);
+    assert.match(runInput.text, /20 MB/);
+
+    // Outbound artifact automatically delivered after the reply
+    const mediaMsg = adapter.sent.find((m) => m.attachments?.length === 1);
+    assert.ok(mediaMsg, "expected outbound artifact attachment");
+    assert.equal(mediaMsg.attachments[0].filename, "chart.png");
+    assert.equal(mediaMsg.attachments[0].kind, "photo");
+
+    // deliverToChannel with attachment + >4000-char text splits the text into chunks
+    const beforeCount = adapter.sent.length;
+    const hugeText = Array.from({ length: 120 }, (_, i) => `Row ${i}: ` + "abcde ".repeat(12)).join("\n\n");
+    const deliv = await h.service.deliverToChannel("chan-1", "111", {
+      text: hugeText,
+      attachments: [{ kind: "photo", filename: "chart.png", mimeType: "image/png", buffer: Buffer.from("png") }],
+    });
+    assert.equal(deliv.ok, true);
+    const added = adapter.sent.slice(beforeCount);
+    assert.ok(added.length >= 3, `expected attachment + multiple text chunks, got ${added.length}`);
+    assert.equal(added[0].attachments.length, 1);
+    assert.equal(added[0].text, "");
+    assert.ok(added.slice(1).every((m) => m.format === "markdown"));
+    assert.ok(added.slice(1).map((m) => m.text).join("\n").includes("Row 119:"));
+  } finally {
+    await h.service.stop();
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});

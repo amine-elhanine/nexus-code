@@ -2,6 +2,7 @@ import React, { useState, useMemo } from "react";
 import {
   RefreshCw,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   GitBranch,
   GitCommitHorizontal,
@@ -181,35 +182,37 @@ export function DiffPatch({
             <div key={idx} className="git-diff-code-line hunk">
               <span className="git-diff-line-num">…</span>
               <code className="git-diff-line-text">{row.text || " "}</code>
-              {filePath && onStageHunk && row.text && (
-                <button
-                  type="button"
-                  className="git-diff-action-btn"
-                  style={{ marginLeft: "auto", flexShrink: 0 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onStageHunk(filePath, row.text!);
-                  }}
-                  title="Stage this hunk"
-                >
-                  <Plus size={11} />
-                  <span>Stage hunk</span>
-                </button>
-              )}
-              {filePath && onRevertHunk && row.text && (
-                <button
-                  type="button"
-                  className="git-diff-action-btn"
-                  style={{ marginLeft: onStageHunk ? 4 : "auto", flexShrink: 0 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onRevertHunk(filePath, row.text!);
-                  }}
-                  title="Revert this hunk"
-                >
-                  <RotateCcw size={11} />
-                  <span>Revert hunk</span>
-                </button>
+              {filePath && (onStageHunk || onRevertHunk) && row.text && (
+                <div className="review-hunk-actions">
+                  {onStageHunk && (
+                    <button
+                      type="button"
+                      className="git-diff-action-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onStageHunk(filePath, row.text!);
+                      }}
+                      title="Stage this hunk"
+                    >
+                      <Plus size={11} />
+                      <span>Stage hunk</span>
+                    </button>
+                  )}
+                  {onRevertHunk && (
+                    <button
+                      type="button"
+                      className="git-diff-action-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRevertHunk(filePath, row.text!);
+                      }}
+                      title="Revert this hunk"
+                    >
+                      <RotateCcw size={11} />
+                      <span>Revert hunk</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           ) : (
@@ -241,35 +244,37 @@ export function DiffPatch({
             {line.type === "hunk" ? "…" : (line.lineNum ?? "")}
           </span>
           <code className="git-diff-line-text">{line.text || " "}</code>
-          {line.type === "hunk" && filePath && onStageHunk && (
-            <button
-              type="button"
-              className="git-diff-action-btn"
-              style={{ marginLeft: "auto", flexShrink: 0 }}
-              onClick={(e) => {
-                e.stopPropagation();
-                onStageHunk(filePath, line.text);
-              }}
-              title="Stage this hunk"
-            >
-              <Plus size={11} />
-              <span>Stage hunk</span>
-            </button>
-          )}
-          {line.type === "hunk" && filePath && onRevertHunk && (
-            <button
-              type="button"
-              className="git-diff-action-btn"
-              style={{ marginLeft: onStageHunk ? 4 : "auto", flexShrink: 0 }}
-              onClick={(e) => {
-                e.stopPropagation();
-                onRevertHunk(filePath, line.text);
-              }}
-              title="Revert this hunk"
-            >
-              <RotateCcw size={11} />
-              <span>Revert hunk</span>
-            </button>
+          {line.type === "hunk" && filePath && (onStageHunk || onRevertHunk) && (
+            <div className="review-hunk-actions">
+              {onStageHunk && (
+                <button
+                  type="button"
+                  className="git-diff-action-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onStageHunk(filePath, line.text);
+                  }}
+                  title="Stage this hunk"
+                >
+                  <Plus size={11} />
+                  <span>Stage hunk</span>
+                </button>
+              )}
+              {onRevertHunk && (
+                <button
+                  type="button"
+                  className="git-diff-action-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRevertHunk(filePath, line.text);
+                  }}
+                  title="Revert this hunk"
+                >
+                  <RotateCcw size={11} />
+                  <span>Revert hunk</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
       ))}
@@ -345,6 +350,9 @@ export function DiffView({
     }
   };
 
+  const stagedCount = useMemo(() => diff.filter((f) => Boolean(f.staged)).length, [diff]);
+  const unstagedCount = diff.length - stagedCount;
+
   const filteredDiff = useMemo(() => {
     if (scope === "staged") {
       return diff.filter((f) => Boolean(f.staged));
@@ -354,6 +362,18 @@ export function DiffView({
     }
     return diff;
   }, [diff, scope]);
+
+  const diffTotals = useMemo(
+    () =>
+      filteredDiff.reduce(
+        (acc, file) => ({
+          add: acc.add + (file.additions || 0),
+          del: acc.del + (file.deletions || 0),
+        }),
+        { add: 0, del: 0 }
+      ),
+    [filteredDiff]
+  );
 
   const handleCommitSubmit = async () => {
     const msg = commitMessage.trim();
@@ -391,25 +411,14 @@ export function DiffView({
 
   return (
     <div className="git-diff-view" role="region" aria-label="Git Diff Review">
-      {/* Top Scope, Branch, View Mode & Action Toolbar */}
-      <div className="git-diff-toolbar">
-        <div className="git-diff-scope-dropdown" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <select
-            value={scope}
-            onChange={(e) => setScope(e.target.value)}
-            aria-label="Diff scope"
-            className="git-diff-scope-select"
-          >
-            <option value="all">All Changes</option>
-            <option value="unstaged">Unstaged / Modified</option>
-            <option value="staged">Staged</option>
-          </select>
-
+      {/* Row 1: Branch + summary stats + view mode + refresh */}
+      <div className="review-header-bar">
+        <div className="review-header-left">
           {onCheckoutBranch && (
-            <div className="git-branch-control" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-              <GitBranch size={12} style={{ color: "var(--text-tertiary)" }} />
+            <div className="review-branch-control">
+              <GitBranch size={12} style={{ color: "var(--text-tertiary)", flexShrink: 0 }} />
               <select
-                className="git-diff-scope-select"
+                className="git-diff-scope-select review-branch-select"
                 aria-label="Current Git branch"
                 value={currentBranch || branches?.[0] || "main"}
                 onChange={(e) => {
@@ -430,9 +439,17 @@ export function DiffView({
               </select>
             </div>
           )}
+
+          <div className="review-summary-pill" title={`${filteredDiff.length} changed file(s)`}>
+            <span>
+              {filteredDiff.length} {filteredDiff.length === 1 ? "file" : "files"}
+            </span>
+            <span className="git-diff-stat-add">+{diffTotals.add}</span>
+            <span className="git-diff-stat-del">−{diffTotals.del}</span>
+          </div>
         </div>
 
-        <div className="git-diff-toolbar-actions">
+        <div className="review-header-right">
           <div className="git-diff-view-toggle" role="group" aria-label="Diff layout">
             <button
               type="button"
@@ -454,22 +471,67 @@ export function DiffView({
             </button>
           </div>
 
-          {diff.length > 1 && (
+          <button
+            type="button"
+            className="review-file-icon-btn"
+            onClick={onRefresh}
+            title="Refresh Git Diff"
+            aria-label="Refresh Git Diff"
+          >
+            <RefreshCw size={12} />
+          </button>
+        </div>
+      </div>
+
+      {/* Row 2: Scope filter pills + responsive bulk actions */}
+      <div className="review-actions-bar">
+        <div className="review-scope-pills" role="tablist" aria-label="Diff scope">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scope === "all"}
+            className={`review-scope-pill ${scope === "all" ? "active" : ""}`}
+            onClick={() => setScope("all")}
+          >
+            All ({diff.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scope === "unstaged"}
+            className={`review-scope-pill ${scope === "unstaged" ? "active" : ""}`}
+            onClick={() => setScope("unstaged")}
+          >
+            Unstaged ({unstagedCount})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scope === "staged"}
+            className={`review-scope-pill ${scope === "staged" ? "active" : ""}`}
+            onClick={() => setScope("staged")}
+          >
+            Staged ({stagedCount})
+          </button>
+        </div>
+
+        <div className="review-bulk-actions">
+          {filteredDiff.length > 0 && (
             <button
               type="button"
-              className="git-diff-action-btn"
+              className="review-pill-btn"
               onClick={toggleAll}
               title={expandedFiles.size > 0 ? "Collapse all files" : "Expand all files"}
             >
-              {expandedFiles.size > 0 ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              {expandedFiles.size > 0 ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
               <span>{expandedFiles.size > 0 ? "Collapse all" : "Expand all"}</span>
             </button>
           )}
 
-          {diff.length > 0 && onStageAll && (
+          {unstagedCount > 0 && onStageAll && (
             <button
               type="button"
-              className="git-diff-action-btn"
+              className="review-pill-btn"
               onClick={onStageAll}
               title="Stage all changes"
             >
@@ -478,10 +540,10 @@ export function DiffView({
             </button>
           )}
 
-          {diff.some((d) => d.staged) && onUnstageAll && (
+          {stagedCount > 0 && onUnstageAll && (
             <button
               type="button"
-              className="git-diff-action-btn"
+              className="review-pill-btn"
               onClick={onUnstageAll}
               title="Unstage all changes"
             >
@@ -493,12 +555,12 @@ export function DiffView({
           {checkpointId && onUndoRun && (
             <button
               type="button"
-              className="git-diff-action-btn"
+              className="review-pill-btn accent"
               disabled={undoing}
               onClick={() => onUndoRun(checkpointId)}
               title="Rollback last agent run checkpoint"
             >
-              <Undo2 size={12} />
+              <Undo2 size={11} />
               <span>{undoing ? "Undoing…" : "Undo run"}</span>
             </button>
           )}
@@ -506,24 +568,14 @@ export function DiffView({
           {diff.length > 0 && onRevertAll && (
             <button
               type="button"
-              className="git-diff-action-btn"
+              className="review-pill-btn danger"
               onClick={onRevertAll}
               title="Discard all uncommitted changes"
             >
-              <RotateCcw size={12} />
+              <RotateCcw size={11} />
               <span>Discard all</span>
             </button>
           )}
-
-          <button
-            type="button"
-            className="git-diff-action-btn"
-            onClick={onRefresh}
-            title="Refresh Git Diff"
-          >
-            <RefreshCw size={12} />
-            <span>Refresh</span>
-          </button>
         </div>
       </div>
 
@@ -531,6 +583,7 @@ export function DiffView({
         <div className="git-branch-create-bar">
           <input
             className="input"
+            style={{ flex: 1, minWidth: 0 }}
             placeholder="feature/my-branch"
             value={newBranchName}
             onChange={(e) => setNewBranchName(e.target.value)}
@@ -540,10 +593,10 @@ export function DiffView({
             }}
             autoFocus
           />
-          <button type="button" className="git-diff-action-btn" onClick={() => void handleCreateBranch()}>
+          <button type="button" className="review-pill-btn accent" onClick={() => void handleCreateBranch()}>
             <Check size={11} /> Create
           </button>
-          <button type="button" className="git-diff-action-btn" onClick={() => setCreatingBranch(false)}>
+          <button type="button" className="review-pill-btn" onClick={() => setCreatingBranch(false)}>
             Cancel
           </button>
         </div>
@@ -553,7 +606,7 @@ export function DiffView({
         <div className="git-commit-bar">
           <input
             className="input git-commit-input"
-            placeholder="Commit message (stages all if none staged)…"
+            placeholder={stagedCount > 0 ? `Commit ${stagedCount} staged file(s)…` : "Commit message (stages all if none staged)…"}
             value={commitMessage}
             onChange={(e) => setCommitMessage(e.target.value)}
             onKeyDown={(e) => {
@@ -566,12 +619,13 @@ export function DiffView({
           <button
             type="button"
             className="btn-primary git-commit-btn"
+            style={{ flexShrink: 0 }}
             disabled={!commitMessage.trim() || committing}
             onClick={() => void handleCommitSubmit()}
             title="Commit staged changes (or all changes if none staged)"
           >
             <GitCommitHorizontal size={13} />
-            <span>{committing ? "Committing…" : "Commit"}</span>
+            <span>{committing ? "Committing…" : stagedCount > 0 ? "Commit staged" : "Commit"}</span>
           </button>
         </div>
       )}
@@ -608,56 +662,68 @@ export function DiffView({
                 title={`${file.path} (+${file.additions} -${file.deletions})`}
               >
                 <div className="git-diff-file-left">
+                  <span className="git-diff-chevron">
+                    {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  </span>
                   <span className="git-diff-file-icon">{fileIcon(fileName)}</span>
-                  <span className="git-diff-file-name">{fileName}</span>
-                  {dirDisplay && <span className="git-diff-file-dir">{dirDisplay}</span>}
-                  {file.staged && <span className="git-staged-pill">Staged</span>}
+                  <div className="review-file-meta">
+                    <div className="review-file-title-row">
+                      <span className="git-diff-file-name">{fileName}</span>
+                      {file.staged && <span className="git-staged-pill">Staged</span>}
+                    </div>
+                    {dirDisplay && <span className="git-diff-file-dir">{dirDisplay}</span>}
+                  </div>
                 </div>
                 <div className="git-diff-file-right">
-                  {file.staged && onUnstageFile ? (
-                    <button
-                      type="button"
-                      className="git-diff-action-btn"
-                      onClick={(e) => { e.stopPropagation(); onUnstageFile(file.path); }}
-                      title={`Unstage ${file.path}`}
-                    >
-                      <Minus size={11} />
-                    </button>
-                  ) : onStageFile ? (
-                    <button
-                      type="button"
-                      className="git-diff-action-btn"
-                      onClick={(e) => { e.stopPropagation(); onStageFile(file.path); }}
-                      title={`Stage ${file.path}`}
-                    >
-                      <Plus size={11} />
-                    </button>
-                  ) : null}
-                  {onInspectFile && (
-                    <button
-                      type="button"
-                      className="git-diff-action-btn"
-                      onClick={(e) => { e.stopPropagation(); onInspectFile(file); }}
-                      title="Open side-by-side Monaco diff"
-                    >
-                      <Maximize2 size={11} />
-                    </button>
-                  )}
-                  {onRevertFile && (
-                    <button
-                      type="button"
-                      className="git-diff-action-btn"
-                      onClick={(e) => { e.stopPropagation(); onRevertFile(file.path); }}
-                      title={`Discard changes to ${file.path}`}
-                    >
-                      <RotateCcw size={11} />
-                    </button>
-                  )}
-                  <span className="git-diff-stat-add">+{file.additions}</span>
-                  <span className="git-diff-stat-del">−{file.deletions}</span>
-                  <span className="git-diff-chevron">
-                    {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                  </span>
+                  <div className="review-file-actions">
+                    {file.staged && onUnstageFile ? (
+                      <button
+                        type="button"
+                        className="review-file-icon-btn"
+                        onClick={(e) => { e.stopPropagation(); onUnstageFile(file.path); }}
+                        title={`Unstage ${file.path}`}
+                        aria-label={`Unstage ${file.path}`}
+                      >
+                        <Minus size={11} />
+                      </button>
+                    ) : onStageFile ? (
+                      <button
+                        type="button"
+                        className="review-file-icon-btn"
+                        onClick={(e) => { e.stopPropagation(); onStageFile(file.path); }}
+                        title={`Stage ${file.path}`}
+                        aria-label={`Stage ${file.path}`}
+                      >
+                        <Plus size={11} />
+                      </button>
+                    ) : null}
+                    {onInspectFile && (
+                      <button
+                        type="button"
+                        className="review-file-icon-btn"
+                        onClick={(e) => { e.stopPropagation(); onInspectFile(file); }}
+                        title="Open side-by-side Monaco diff"
+                        aria-label={`Inspect ${file.path}`}
+                      >
+                        <Maximize2 size={11} />
+                      </button>
+                    )}
+                    {onRevertFile && (
+                      <button
+                        type="button"
+                        className="review-file-icon-btn danger"
+                        onClick={(e) => { e.stopPropagation(); onRevertFile(file.path); }}
+                        title={`Discard changes to ${file.path}`}
+                        aria-label={`Discard ${file.path}`}
+                      >
+                        <RotateCcw size={11} />
+                      </button>
+                    )}
+                  </div>
+                  <div className="review-file-stats">
+                    <span className="git-diff-stat-add">+{file.additions}</span>
+                    <span className="git-diff-stat-del">−{file.deletions}</span>
+                  </div>
                 </div>
               </div>
 
@@ -674,10 +740,16 @@ export function DiffView({
           );
         })}
 
-        {!diff.length && (
+        {!filteredDiff.length && (
           <div className="git-diff-empty">
-            <GitBranch size={18} style={{ color: "#6b7280" }} />
-            <span>The working tree is clean.</span>
+            <GitBranch size={18} style={{ color: "var(--text-tertiary)" }} />
+            <span>
+              {diff.length === 0
+                ? "The working tree is clean."
+                : scope === "staged"
+                ? "No staged files."
+                : "No unstaged files."}
+            </span>
           </div>
         )}
       </div>

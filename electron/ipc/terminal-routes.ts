@@ -10,6 +10,7 @@ import { discoverCustomCommands } from "../custom-commands-service.js";
 import { ensureHomeDir } from "../home-service.js";
 import { daemonService } from "../daemon-service.js";
 import { safePath } from "../project-tools.js";
+import { isPathInsideRoot } from "../path-guard.js";
 import { classifyCommand } from "../permissions.js";
 import { requestCommandApproval } from "../approval-service.js";
 import type { MainIpcContext } from "./context.js";
@@ -32,7 +33,7 @@ function resolveSafeTerminalCwd(ctx: MainIpcContext, rawCwd?: string): string {
   }
   const fallback = path.resolve(process.cwd());
   const resolved = path.resolve(trimmed);
-  if (resolved !== fallback && !resolved.startsWith(`${fallback}${path.sep}`)) {
+  if (!isPathInsideRoot(resolved, fallback)) {
     throw new Error("Working directory escapes the permitted workspace root.");
   }
   return resolved;

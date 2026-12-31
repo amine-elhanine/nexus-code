@@ -308,7 +308,6 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
             return { verification: "failed", continued: true, verifyFeedback: turnCheck.nudge };
           }
         }
-        if (unfinishedHomePlan) return { verification: "failed" };
         if (deps.supervisor && currentRepairs < maxRepairs) {
           const supReview = await deps.supervisor.reviewHomeOutcome({
             request,
@@ -661,7 +660,7 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
   // Auto mode gets one bounded, read-only review after verification and
   // before completion. Blocking findings return the task to implementation.
   const changedFilesCount = changedPaths.length;
-  const changedLinesApprox = (diffFiles || []).reduce((acc: number, f: any) => acc + (Number(f?.additions ?? f?.insertions ?? 0) + Number(f?.deletions || 0)), 0);
+  const changedLinesApprox = (runDiff || []).reduce((acc: number, f: any) => acc + (Number(f?.additions ?? f?.insertions ?? 0) + Number(f?.deletions || 0)), 0);
   if (deps.supervisor && mode !== "plan" && changedFilesCount > 0 && getCodeReviewsDone() === 0 && currentRepairs < maxRepairs) {
     bumpCodeReviewsDone();
     recordJournal({
@@ -671,7 +670,7 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
       phase: "review",
       changedFiles: changedPaths,
     });
-    const diffText = (diffFiles || [])
+    const diffText = (runDiff || [])
       .map((f: any) => `--- ${f?.path || "file"}\n${typeof f?.patch === "string" ? f.patch : ""}`)
       .join("\n\n");
     const supReview = await deps.supervisor.reviewCodeDiff({

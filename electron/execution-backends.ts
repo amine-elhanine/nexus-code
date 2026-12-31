@@ -23,18 +23,33 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import path from "node:path";
 
-export type ExecutionBackendKind = "local" | "docker" | "ssh";
+export type ExecutionBackendKind = "local" | "docker" | "ssh" | "singularity" | "modal" | "daytona";
 
 export type ExecutionBackendConfig = {
   kind: ExecutionBackendKind;
   /** Docker image for kind === "docker" (default DEFAULT_DOCKER_IMAGE). */
   dockerImage?: string;
+  /** Apply container hardening flags (--cap-drop=ALL, no-new-privileges, limits). Default true. */
+  dockerHardened?: boolean;
+  dockerMemory?: string;
+  dockerCpus?: string;
+  dockerPidsLimit?: number;
+  dockerNetwork?: "bridge" | "none";
+  dockerReadOnlyRoot?: boolean;
   /** SSH destination ("user@host") for kind === "ssh". */
   sshTarget?: string;
   /** SSH port (default 22). */
   sshPort?: number;
   /** Remote workspace directory for kind === "ssh" (defaults to the local project root). */
   sshRoot?: string;
+  /** Route file read/write/edit/grep/glob over SSH too. */
+  sshRemoteFiles?: boolean;
+  /** Singularity/Apptainer image path or docker:// URI. */
+  singularityImage?: string;
+  /** Modal app/sandbox name. */
+  modalApp?: string;
+  /** Daytona workspace identifier. */
+  daytonaWorkspace?: string;
 };
 
 export const DEFAULT_DOCKER_IMAGE = "node:22-bookworm";
@@ -63,11 +78,40 @@ export type ExecutionResult = SpawnResult;
  */
 export function normalizeExecutionBackendConfig(raw: unknown): ExecutionBackendConfig {
   const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const kind: ExecutionBackendKind = obj.kind === "docker" || obj.kind === "ssh" ? obj.kind : "local";
+  const validKinds = new Set(["local", "docker", "ssh", "singularity", "modal", "daytona"]);
+  const kind = (validKinds.has(String(obj.kind)) ? String(obj.kind) : "local") as ExecutionBackendKind;
   if (kind === "local") return { kind };
   if (kind === "docker") {
     const image = String(obj.dockerImage || "").trim().slice(0, 200) || DEFAULT_DOCKER_IMAGE;
-    return { kind, dockerImage: image };
+    const out: ExecutionBackendConfig = { kind, dockerImage: image };
+    if (typeof obj.dockerHardened === "boolean") out.dockerHardened = obj.dockerHardened;
+    const mem = String(obj.dockerMemory || "").trim().slice(0, 40);
+    if (mem) out.dockerMemory = mem;
+    const cpus = String(obj.dockerCpus || "").trim().slice(0, 20);
+    if (cpus) out.dockerCpus = cpus;
+    const pids = Number(obj.dockerPidsLimit);
+    if (Number.isInteger(pids) && pids >= 16 && pids <= 65536) out.dockerPidsLimit = pids;
+    if (obj.dockerNetwork === "bridge" || obj.dockerNetwork === "none") out.dockerNetwork = obj.dockerNetwork;
+    if (typeof obj.dockerReadOnlyRoot === "boolean") out.dockerReadOnlyRoot = obj.dockerReadOnlyRoot;
+    return out;
+  }
+  if (kind === "singularity") {
+    const out: ExecutionBackendConfig = { kind };
+    const img = String(obj.singularityImage || "").trim().slice(0, 300);
+    if (img) out.singularityImage = img;
+    return out;
+  }
+  if (kind === "modal") {
+    const out: ExecutionBackendConfig = { kind };
+    const app = String(obj.modalApp || "").trim().slice(0, 200);
+    if (app) out.modalApp = app;
+    return out;
+  }
+  if (kind === "daytona") {
+    const out: ExecutionBackendConfig = { kind };
+    const ws = String(obj.daytonaWorkspace || "").trim().slice(0, 200);
+    if (ws) out.daytonaWorkspace = ws;
+    return out;
   }
   const config: ExecutionBackendConfig = { kind };
   const target = String(obj.sshTarget || "").trim().slice(0, 200);
@@ -76,6 +120,7 @@ export function normalizeExecutionBackendConfig(raw: unknown): ExecutionBackendC
   if (Number.isInteger(port) && port >= 1 && port <= 65535) config.sshPort = port;
   const sshRoot = String(obj.sshRoot || "").trim().slice(0, 500);
   if (sshRoot) config.sshRoot = sshRoot;
+  if (typeof obj.sshRemoteFiles === "boolean") config.sshRemoteFiles = obj.sshRemoteFiles;
   return config;
 }
 
@@ -84,6 +129,30 @@ export function validateExecutionBackendConfig(config: ExecutionBackendConfig): 
   if (config.kind === "docker") {
     if (!config.dockerImage || !/^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/.test(config.dockerImage)) {
       return { ok: false, error: "Docker image name contains invalid characters." };
+    }
+    if (config.dockerMemory && !/^\d+[bkmgBKMG]?$/.test(config.dockerMemory)) {
+      return { ok: false, error: "Docker memory limit must look like '2g' or '512m'." };
+    }
+    if (config.dockerCpus && !/^\d+(?:\.\d+)?$/.test(config.dockerCpus)) {
+      return { ok: false, error: "Docker CPU limit must be a positive number (e.g. '2' or '1.5')." };
+    }
+    return { ok: true };
+  }
+  if (config.kind === "singularity") {
+    if (!config.singularityImage || /[\0\r\n;&|`$]/.test(config.singularityImage)) {
+      return { ok: false, error: "Singularity image path or URI is required and must not contain shell metacharacters." };
+    }
+    return { ok: true };
+  }
+  if (config.kind === "modal") {
+    if (config.modalApp && !/^[A-Za-z0-9._-]+$/.test(config.modalApp)) {
+      return { ok: false, error: "Modal app name contains invalid characters." };
+    }
+    return { ok: true };
+  }
+  if (config.kind === "daytona") {
+    if (!config.daytonaWorkspace || !/^[A-Za-z0-9._-]+$/.test(config.daytonaWorkspace)) {
+      return { ok: false, error: "Daytona workspace name is required and may only contain letters, digits, '.', '_', '-'." };
     }
     return { ok: true };
   }
@@ -134,14 +203,36 @@ export function toContainerCwd(projectRoot: string, localCwd: string): string {
   return `${containerRoot}/${rel.split(path.sep).filter(Boolean).join("/")}`;
 }
 
-export function buildDockerCreateArgs(options: { name: string; image: string; root: string }): string[] {
+export function buildDockerCreateArgs(options: {
+  name: string;
+  image: string;
+  root: string;
+  hardened?: boolean;
+  memory?: string;
+  cpus?: string;
+  pidsLimit?: number;
+  network?: "bridge" | "none";
+  readOnlyRoot?: boolean;
+}): string[] {
   const hostRoot = path.resolve(options.root).replace(/\\/g, "/");
   const containerRoot = containerWorkspacePath(options.root);
+  const hardeningFlags = options.hardened === false
+    ? []
+    : [
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit", String(options.pidsLimit ?? 256),
+        "--memory", options.memory || "2g",
+        "--cpus", options.cpus || "2",
+        ...(options.network === "none" ? ["--network=none"] : []),
+        ...(options.readOnlyRoot ? ["--read-only", "--tmpfs", "/tmp:rw,size=512m"] : []),
+      ];
   return [
     "run",
     "-d",
     "--name",
     options.name,
+    ...hardeningFlags,
     "--label",
     "nexus.execution=1",
     "--label",
@@ -161,6 +252,20 @@ export function buildDockerCreateArgs(options: { name: string; image: string; ro
     "-c",
     "trap : TERM INT; sleep infinity & wait",
   ];
+}
+
+export function buildSingularityExecArgs(options: { image: string; root: string; cwd: string; command: string }): string[] {
+  const hostRoot = path.resolve(options.root).replace(/\\/g, "/");
+  const cwd = path.resolve(options.cwd).replace(/\\/g, "/");
+  return ["exec", "--containall", "--bind", `${hostRoot}:${hostRoot}`, "--pwd", cwd, options.image, "sh", "-c", options.command];
+}
+
+export function buildModalExecArgs(options: { app?: string; command: string }): string[] {
+  return ["shell", ...(options.app ? ["--app", options.app] : []), "-c", options.command];
+}
+
+export function buildDaytonaExecArgs(options: { workspace: string; command: string }): string[] {
+  return ["exec", options.workspace, "--", "sh", "-c", options.command];
 }
 
 export function buildDockerExecArgs(options: { name: string; cwd: string; command: string }): string[] {
@@ -206,19 +311,28 @@ export const spawnCollect: SpawnImpl = (command, args, options = {}) =>
     let stderr = "";
     let settled = false;
     let timedOut = false;
+    const killTree = () => {
+      try {
+        if (process.platform === "win32" && child.pid) {
+          const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+          killer.on?.("error", () => {
+            try { child.kill("SIGKILL"); } catch { /* ignore */ }
+          });
+          killer.unref?.();
+        } else {
+          child.kill("SIGKILL");
+        }
+      } catch { /* ignore */ }
+    };
     const timer =
       options.timeoutMs && options.timeoutMs > 0
         ? setTimeout(() => {
             timedOut = true;
-            try {
-              child.kill("SIGKILL");
-            } catch { /* ignore */ }
+            killTree();
           }, options.timeoutMs)
         : null;
     const onAbort = () => {
-      try {
-        child.kill("SIGKILL");
-      } catch { /* ignore */ }
+      killTree();
     };
     options.signal?.addEventListener("abort", onAbort, { once: true });
     const cleanup = () => {
@@ -266,11 +380,20 @@ export const spawnCollect: SpawnImpl = (command, args, options = {}) =>
     }
   });
 
-// Per-run docker lifecycle state: runId → container name; and readiness cache
+// Per-run docker lifecycle state: runId → set of container names; and readiness cache
 // keyed by container name → image it was created from.
-const activeContainers = new Map<string, string>();
+const activeContainers = new Map<string, Set<string>>();
 const readyContainers = new Map<string, string>();
 const inflightEnsure = new Map<string, Promise<{ ok: boolean; error?: string }>>();
+
+function trackActiveContainer(runKey: string, name: string): void {
+  let set = activeContainers.get(runKey);
+  if (!set) {
+    set = new Set<string>();
+    activeContainers.set(runKey, set);
+  }
+  set.add(name);
+}
 
 async function ensureDockerContainer(options: {
   name: string;
@@ -278,6 +401,7 @@ async function ensureDockerContainer(options: {
   root: string;
   spawnImpl: SpawnImpl;
   runKey: string;
+  config?: ExecutionBackendConfig;
 }): Promise<{ ok: boolean; error?: string }> {
   const { name, image, root, spawnImpl, runKey } = options;
   const inspect = await spawnImpl(
@@ -289,7 +413,7 @@ async function ensureDockerContainer(options: {
     const [running, existingImage] = inspect.stdout.trim().split("|");
     if (running === "true" && existingImage === image) {
       readyContainers.set(name, image);
-      activeContainers.set(runKey, name);
+      trackActiveContainer(runKey, name);
       return { ok: true };
     }
   }
@@ -297,7 +421,17 @@ async function ensureDockerContainer(options: {
   await spawnImpl("docker", ["rm", "-f", name], { timeoutMs: 20_000 }).catch(() => undefined);
   const created = await spawnImpl(
     "docker",
-    buildDockerCreateArgs({ name, image, root }),
+    buildDockerCreateArgs({
+      name,
+      image,
+      root,
+      hardened: options.config?.dockerHardened,
+      memory: options.config?.dockerMemory,
+      cpus: options.config?.dockerCpus,
+      pidsLimit: options.config?.dockerPidsLimit,
+      network: options.config?.dockerNetwork,
+      readOnlyRoot: options.config?.dockerReadOnlyRoot,
+    }),
     { timeoutMs: 180_000 }
   );
   if (created.exitCode !== 0) {
@@ -308,7 +442,7 @@ async function ensureDockerContainer(options: {
     };
   }
   readyContainers.set(name, image);
-  activeContainers.set(runKey, name);
+  trackActiveContainer(runKey, name);
   return { ok: true };
 }
 
@@ -330,7 +464,7 @@ async function execDocker(options: {
   if (readyContainers.get(name) !== image) {
     let pending = inflightEnsure.get(name);
     if (!pending) {
-      pending = ensureDockerContainer({ name, image, root: options.projectRoot, spawnImpl: options.spawnImpl, runKey });
+      pending = ensureDockerContainer({ name, image, root: options.projectRoot, spawnImpl: options.spawnImpl, runKey, config: options.config });
       inflightEnsure.set(name, pending);
       pending.finally(() => {
         if (inflightEnsure.get(name) === pending) inflightEnsure.delete(name);
@@ -404,6 +538,24 @@ export async function runInExecutionBackend(
       signal: options.signal,
     });
   }
+  if (config.kind === "singularity") {
+    const validation = validateExecutionBackendConfig(config);
+    if (!validation.ok) return { stdout: "", stderr: validation.error || "Invalid Singularity config.", exitCode: 1 };
+    const args = buildSingularityExecArgs({ image: config.singularityImage!, root: options.projectRoot, cwd: options.cwd, command: shellCommand });
+    return spawnImpl("singularity", args, { timeoutMs: options.timeoutMs, maxBuffer: options.maxBuffer, onOutput: options.onOutput, signal: options.signal });
+  }
+  if (config.kind === "modal") {
+    const validation = validateExecutionBackendConfig(config);
+    if (!validation.ok) return { stdout: "", stderr: validation.error || "Invalid Modal config.", exitCode: 1 };
+    const args = buildModalExecArgs({ app: config.modalApp, command: shellCommand });
+    return spawnImpl("modal", args, { timeoutMs: options.timeoutMs, maxBuffer: options.maxBuffer, onOutput: options.onOutput, signal: options.signal });
+  }
+  if (config.kind === "daytona") {
+    const validation = validateExecutionBackendConfig(config);
+    if (!validation.ok) return { stdout: "", stderr: validation.error || "Invalid Daytona config.", exitCode: 1 };
+    const args = buildDaytonaExecArgs({ workspace: config.daytonaWorkspace!, command: shellCommand });
+    return spawnImpl("daytona", args, { timeoutMs: options.timeoutMs, maxBuffer: options.maxBuffer, onOutput: options.onOutput, signal: options.signal });
+  }
   return { stdout: "", stderr: "Local execution must use the local shell path.", exitCode: 1 };
 }
 
@@ -417,11 +569,13 @@ export async function disposeExecutionRun(
 ): Promise<void> {
   const key = runId || "default";
   const names = new Set<string>();
-  for (const [runKey, name] of [...activeContainers.entries()]) {
-    if (runKey !== key) continue;
-    names.add(name);
-    activeContainers.delete(runKey);
-    readyContainers.delete(name);
+  const tracked = activeContainers.get(key);
+  if (tracked) {
+    for (const name of tracked) {
+      names.add(name);
+      readyContainers.delete(name);
+    }
+    activeContainers.delete(key);
   }
   for (const name of names) {
     await (options.spawnImpl ?? spawnCollect)("docker", ["rm", "-f", name], { timeoutMs: 20_000 }).catch(() => undefined);

@@ -311,9 +311,16 @@ export function createOpenAICompatClient(options: OpenAiCompatOptions): ChatClie
       ...(request.tools?.length ? { tools: toolsToWire(request.tools), tool_choice: "auto" } : {}),
     };
     if (request.system !== undefined) {
-      // Adapters receive system as its own param; the loop may also leave it
-      // in messages as role:"system" — handle both.
-      (body.messages as WireMessage[]) = [{ role: "system", content: request.system }, ...toWireMessages(request.messages.filter((m) => m.role !== "system"))];
+      // Adapters receive system as its own param; preserve mid-conversation
+      // system messages while deduplicating a matching leading system message.
+      const rest = request.messages.filter((m, idx) => {
+        if (idx === 0 && m.role === "system") {
+          const firstText = typeof m.content === "string" ? m.content : "";
+          if (firstText === request.system) return false;
+        }
+        return true;
+      });
+      (body.messages as WireMessage[]) = [{ role: "system", content: request.system }, ...toWireMessages(rest)];
     }
     if (request.maxOutputTokens) {
       if (reasoningModel) body.max_completion_tokens = request.maxOutputTokens;

@@ -65,6 +65,12 @@ export async function createSessionWorktree(
   }
 
   const defaultBase = baseBranch || (await getCurrentBranch(root));
+  try {
+    const rev = baseBranch ? `${defaultBase}^{commit}` : "HEAD";
+    await execFileAsync("git", ["rev-parse", "--verify", rev], { cwd: root, maxBuffer: 100_000 });
+  } catch {
+    throw new Error("Git repository has no commits yet. Create an initial commit before enabling worktree isolation.");
+  }
 
   // Check if branch already exists
   let branchExists = false;
@@ -199,13 +205,13 @@ export async function mergeWorktreeToMain(
           await execFileAsync("git", ["config", "user.email", "nexus@local"], { cwd: worktreePath, maxBuffer: 50_000 }).catch(() => {});
         }
         const msg = commitMessage || `Nexus session ${sessionId} changes`;
-        await execFileAsync("git", ["commit", "-m", msg], { cwd: worktreePath, maxBuffer: 1_000_000 });
+        await execFileAsync("git", ["commit", "--no-gpg-sign", "-m", msg], { cwd: worktreePath, maxBuffer: 1_000_000 });
       }
     }
 
     // 2. Merge into active project root branch
     const targetBranch = await getCurrentBranch(root);
-    await execFileAsync("git", ["merge", branchName, "--no-ff", "-m", commitMessage || `Merge ${branchName} into ${targetBranch}`], {
+    await execFileAsync("git", ["merge", "--no-gpg-sign", branchName, "--no-ff", "-m", commitMessage || `Merge ${branchName} into ${targetBranch}`], {
       cwd: root,
       maxBuffer: 2_000_000,
     });

@@ -221,7 +221,9 @@ export async function inspectPptx(filePath: string): Promise<PptxInspection> {
     if (relsFile) {
       const notesRel = parseRels(relsFile).find((rel) => (rel.type || "").toLowerCase().includes("notesslide"));
       if (notesRel) {
-        const target = path.posix.normalize(path.posix.join("ppt/slides", notesRel.target));
+        const target = notesRel.target.startsWith("/")
+          ? notesRel.target.replace(/^\/+/, "")
+          : path.posix.normalize(path.posix.join("ppt/slides", notesRel.target));
         const notesXml = await zip.file(target)?.async("string");
         if (notesXml) notes = extractParagraphTexts(notesXml);
       }
@@ -280,7 +282,7 @@ export async function deletePptxSlide(
   if (!presFile || !relsFile) throw new Error("Invalid presentation package: missing presentation.xml.");
   let presXml = await presFile.async("string");
   let relsXml = await relsFile.async("string");
-  const sldTags = [...presXml.matchAll(/<p:sldId\b[^>]*\/?>/g)].map((m) => m[0]);
+  const sldTags = [...presXml.matchAll(/<p:sldId\b[^>]*(?:\/>|>[\s\S]*?<\/p:sldId>)/g)].map((m) => m[0]);
   const targetTag = sldTags[slideNumber - 1];
   if (!targetTag) throw new Error(`Could not locate slide ${slideNumber} in presentation.xml.`);
   const removedPath = slidePaths[slideNumber - 1];

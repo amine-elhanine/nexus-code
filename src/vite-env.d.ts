@@ -1,56 +1,74 @@
 /// <reference types="vite/client" />
+import type {
+  AgentContextBreakdownEntry,
+  AgentContextSnapshot,
+  AgentEvent,
+  AgentUsage,
+  ArtifactItem,
+  ArtifactStatus,
+  ChatAttachment,
+  ChatEndpointKind,
+  McpServerConfig,
+  McpTestResult,
+  McpTransport,
+  NotebookCitation,
+  NotebookFlashcardSet,
+  NotebookMindmap,
+  NotebookQuiz,
+  NotebookQuizType,
+  NotebookSummary,
+  NotebookSummaryLength,
+  PlanItem,
+  ProjectRecord,
+  ProviderConfig,
+  ProviderDefinition,
+  SessionRecord,
+  SkillInfo,
+  SubagentItem,
+  SubagentRole,
+  SubagentStep,
+  TrajectoryStep,
+  UpdaterState,
+  WorkspaceDiffFile,
+} from "./types.js";
 
-type PlanItem = { content: string; status: "pending" | "in_progress" | "completed" };
-type AgentUsage = { inputTokens: number; outputTokens: number; totalTokens: number; estimatedCost: number | null };
-type AgentContextSnapshot = { usedTokens: number; contextWindow: number; compactionThreshold: number; estimated: boolean; providerId?: string; model?: string; breakdown?: AgentContextBreakdownEntry[] };
-type AgentContextBreakdownEntry = { label: string; tokens: number };
-type SubagentRole = string;
-type SubagentStep = { toolName: string; summary?: string; timestamp: string };
-type SubagentItem = { id: string; role: SubagentRole; task: string; status: "running" | "completed" | "failed"; steps: SubagentStep[]; output?: string; thinking?: string; usage?: AgentUsage };
-type ArtifactStatus = "draft" | "pending_approval" | "approved" | "completed" | "rejected";
-type ArtifactItem = { id: string; sessionId: string; name: string; filename: string; path: string; content: string; status: ArtifactStatus; userFacing: boolean; requestFeedback: boolean; createdAt: string; updatedAt: string };
-type AgentEvent = { type: "status" | "tool" | "token" | "assistant" | "plan" | "error" | "usage" | "context" | "subagent" | "artifact" | "thinking" | "stream-reset"; sessionId: string; text: string; timestamp: string; items?: PlanItem[]; usage?: AgentUsage; context?: AgentContextSnapshot; subagent?: SubagentItem; artifact?: ArtifactItem; detail?: string };
-type ProviderDefinition = { id: string; label: string; packageName: string; envKey: string; defaultBaseUrl?: string; models: string[]; modelEfforts?: Record<string, string[]> };
-type ProviderConfig = { id: string; label: string; provider: string; apiKey: string; baseUrl?: string; models: string[]; modelEndpoints?: Partial<Record<string, ChatEndpointKind>>; modelEfforts?: Partial<Record<string, string[]>> };
-type ChatEndpointKind = "chat" | "responses" | "messages";
-type ChatAttachment = { url: string; name: string; mimeType: string; size: number };
-type SessionRecord = { id: string; title: string; createdAt: string; updatedAt: string; memory: string; checkpointId?: string; checkpointIds?: string[]; usage?: AgentUsage; messages: Array<{ role: "user" | "assistant" | "event"; text: string; images?: string[]; attachments?: ChatAttachment[]; kind?: AgentEvent["type"]; createdAt: string; plan?: PlanItem[]; usage?: AgentUsage; context?: AgentContextSnapshot; subagent?: SubagentItem }>; model?: { providerId: string; model: string; effort?: string } };
-type ProjectRecord = { id: string; name: string; root: string; createdAt: string; updatedAt: string; memory: string; sessions: SessionRecord[] };
 type ActiveContext = { project: ProjectRecord; session: SessionRecord | null } | null;
-type WorkspaceDiffFile = { path: string; directory: string; name: string; additions: number; deletions: number; status: string; patch: string };
-type McpTransport = "stdio" | "http" | "sse";
-type McpServerConfig = { id: string; name: string; enabled: boolean; transport: McpTransport; command?: string; args?: string[]; env?: Record<string, string>; url?: string; headers?: Record<string, string> };
-type McpTestResult = { ok: boolean; tools: string[]; error?: string };
-type SkillInfo = { name: string; description: string; path: string; source: "global" | "project" | "system"; modes: string[] };
-type TrajectoryStep = { step_index: number; timestamp: string; source: string; type: string; content: string; thinking?: string; tool_calls?: Array<{ name: string; args: any }>; usage?: AgentUsage };
 type ScheduledJobRun = { id: string; trigger: "schedule" | "manual"; startedAt: string; finishedAt: string; durationMs: number; status: "success" | "failed" | "cancelled"; sessionId?: string; verification?: string; responsePreview?: string; error?: string };
-type ScheduledJobRecord = { id: string; name: string; prompt: string; cron: string; enabled: boolean; target?: "home" | "code"; mode: "plan" | "ask" | "auto" | "full"; projectId?: string; projectRoot?: string; providerId?: string; model?: string; createdAt: string; updatedAt: string; nextRunAt?: string; lastRunAt?: string; lastStatus?: "success" | "failed" | "cancelled" | "running"; lastError?: string; lastSessionId?: string; runCount: number; runs: ScheduledJobRun[] };
-type ScheduledJobInput = { name: string; prompt: string; cron: string; enabled?: boolean; target?: "home" | "code"; mode?: "plan" | "ask" | "auto" | "full"; projectId?: string; projectRoot?: string; providerId?: string; model?: string };
-type ChannelConfigView = { id: string; kind: "telegram"; name: string; enabled: boolean; token: string; hasToken: boolean; allowedChatIds: string[]; agentMode?: "home" | "code"; sessionId?: string; projectId?: string; projectRoot?: string; mode: "plan" | "ask" | "auto" | "full"; providerId?: string; model?: string; createdAt: string; updatedAt: string };
-type ChannelInput = { id?: string; kind: "telegram"; name: string; enabled?: boolean; token?: string; allowedChatIds?: string[]; agentMode?: "home" | "code"; sessionId?: string; projectId?: string; projectRoot?: string; mode?: "plan" | "ask" | "auto" | "full"; providerId?: string; model?: string };
+type ScheduledJobRecord = { id: string; name: string; prompt: string; cron: string; timezone?: string; oneShot?: boolean; runAt?: string; deliverTo?: { channelId: string; chatId: string }; skills?: string[]; enabled: boolean; target?: "home" | "code"; mode: "plan" | "ask" | "auto" | "full"; projectId?: string; projectRoot?: string; providerId?: string; model?: string; createdAt: string; updatedAt: string; nextRunAt?: string; lastRunAt?: string; lastStatus?: "success" | "failed" | "cancelled" | "running"; lastError?: string; lastSessionId?: string; runCount: number; runs: ScheduledJobRun[] };
+type ScheduledJobInput = { name: string; prompt: string; cron?: string; timezone?: string; oneShot?: boolean; runAt?: string; deliverTo?: { channelId: string; chatId: string }; skills?: string[]; enabled?: boolean; target?: "home" | "code"; mode?: "plan" | "ask" | "auto" | "full"; projectId?: string; projectRoot?: string; providerId?: string; model?: string };
+type ChannelConfigView = { id: string; kind: "telegram" | "discord" | "slack"; name: string; enabled: boolean; token: string; hasToken: boolean; appToken?: string; hasAppToken?: boolean; allowedChatIds: string[]; agentMode?: "home" | "code"; sessionId?: string; projectId?: string; projectRoot?: string; mode: "plan" | "ask" | "auto" | "full"; providerId?: string; model?: string; createdAt: string; updatedAt: string };
+type ChannelInput = { id?: string; kind: "telegram" | "discord" | "slack"; name: string; enabled?: boolean; token?: string; appToken?: string; allowedChatIds?: string[]; agentMode?: "home" | "code"; sessionId?: string; projectId?: string; projectRoot?: string; mode?: "plan" | "ask" | "auto" | "full"; providerId?: string; model?: string };
+
+type VaultItemType = "login" | "card" | "api_key" | "identity";
+type VaultItemMeta = { id: string; type: VaultItemType; name: string; origins: string[]; fieldNames: string[]; favorite: boolean; tags: string[]; hasNotes: boolean; createdAt: string; updatedAt: string; version: number; lastUsedAt?: string };
+type VaultItemView = VaultItemMeta & { fields: Record<string, string>; notes: string };
+type VaultSettings = { autoLockMinutes: number; requireConfirmation: "once_per_session" | "every_fill"; allowUnattended: boolean; allowedOrigins: string[] };
+type VaultStatus = { initialized: boolean; locked: boolean; itemCount: number | null; hasSafeStorageWrap: boolean; hasPassphraseWrap: boolean; safeStorageAvailable: boolean; settings: VaultSettings; corrupted?: boolean; error?: string };
+type VaultEntryInput = { type: VaultItemType; name: string; origins: string[]; fields: Record<string, string>; notes?: string; favorite?: boolean; tags?: string[] };
+type VaultAuditEntry = { id: string; timestamp: string; action: string; outcome: string; entryId?: string; entryName?: string; origin?: string; sessionId?: string; detail?: string };
+type VaultUnlockRequest = { id: string; sessionId?: string; reason: string; createdAt: string };
+type VaultFillConfirmationRequest = { id: string; sessionId?: string; entryId: string; entryName: string; entryType: VaultItemType; origin: string; fields: string[]; allowSession: boolean; createdAt: string };
+type HandoffRequest = { id: string; sessionId?: string; scope: "home" | "code"; kind: string; label: string; detail?: string; origin?: string; url?: string; createdAt: string };
 type GatewayChannelStatusView = { id: string; kind: string; name: string; enabled: boolean; running: boolean; botUsername?: string; error?: string; allowedChats: number };
 type GatewayStatusView = { channels: GatewayChannelStatusView[]; activeRuns: number };
 
-type UpdaterState =
-  | { status: "idle" }
-  | { status: "checking" }
-  | { status: "up-to-date"; version: string }
-  | { status: "available"; version: string }
-  | { status: "downloading"; version: string; percent: number }
-  | { status: "downloaded"; version: string }
-  | { status: "error"; message: string };
-
 type DesktopAppMcpPluginView = { id: string; title: string; description: string; tools: string[] };
-type DesktopAppStatusView = { id: string; name: string; vendor: string; description: string; category: string; extensions: string[]; installed: boolean; installedPath?: string; connected: boolean; connectedAt?: string; downloadUrl: string; installCommand?: string; opensFiles: boolean; vaults?: string[]; mcpServer?: DesktopAppMcpPluginView; modes?: string[] };
+type DesktopAppExternalMcpStatusView = { serverId: string; serverName: string; presetId: string; presetLabel: string; transport: McpTransport; target: string; configured: boolean; enabled: boolean; requiresAuth: boolean; setupHint: string; docsUrl?: string; matchedCustomServer?: boolean };
+type DesktopAppMcpFieldView = { key: string; target: "env" | "header"; label: string; placeholder?: string; help?: string; secret?: boolean; required?: boolean; prefix?: string };
+type DesktopAppMcpPresetOptionView = { id: string; label: string; description: string; transport: McpTransport; command?: string; args?: string[]; url?: string; defaultEnv?: Record<string, string>; defaultHeaders?: Record<string, string>; requiresAuth: boolean; fields: DesktopAppMcpFieldView[]; setupHint: string; docsUrl?: string };
+type DesktopAppMcpConfigView = { appId: string; spec: { appId: string; serverId: string; serverName: string; matchNames: string[]; promptKeywords: string[]; defaultPresetId: string; availableWithoutDesktopApp: boolean; presets: DesktopAppMcpPresetOptionView[] }; presetId: string; configured: boolean; enabled: boolean; server: McpServerConfig | null; storedFields: Record<string, boolean> };
+type DesktopAppStatusView = { id: string; name: string; vendor: string; description: string; category: string; extensions: string[]; installed: boolean; installedPath?: string; connected: boolean; connectedAt?: string; downloadUrl: string; installCommand?: string; opensFiles: boolean; vaults?: string[]; mcpServer?: DesktopAppMcpPluginView; externalMcp?: DesktopAppExternalMcpStatusView; modes?: string[] };
 type AppResourceView = { id: string; appId: string; sessionId: string; name: string; originalPath: string; storedPath: string; imported: boolean; mode?: string; active?: boolean; size?: number; openedAt: string; updatedAt: string };
 type AppResourceFileView = AppResourceView & { base64: string; mime: string; exists: boolean };
 type ObsidianVaultNoteView = { vault: string; path: string; relativePath: string; title: string };
 export interface NexusApi {
   listProjects: () => Promise<ProjectRecord[]>;
+  listProjectsSummary: () => Promise<ProjectRecord[]>;
   selectProject: () => Promise<{ project: ProjectRecord; session: SessionRecord } | null>;
   createProject: (name: string, root: string) => Promise<{ project: ProjectRecord; session: SessionRecord }>;
   activateProject: (id: string) => Promise<{ project: ProjectRecord; session: SessionRecord }>;
   deleteProject: (id: string) => Promise<ProjectRecord[]>;
+  openProjectFolder?: (projectId: string) => Promise<boolean>;
   getActive: () => Promise<ActiveContext>;
   listSessions: (projectId: string) => Promise<SessionRecord[]>;
   createSession: (projectId: string, title?: string) => Promise<SessionRecord>;
@@ -100,7 +118,8 @@ export interface NexusApi {
   listSkills: () => Promise<SkillInfo[]>;
   listHubSkills: () => Promise<Array<{ id: string; name: string; description: string; pluginId: string; pluginName: string; version?: string; author?: string; modes: string[]; installed: boolean; installedScope?: "global" | "project" }>>;
   installHubSkill: (input: { hubSkillId: string; scope?: "global" | "project" }) => Promise<SkillInfo>;
-  installHubSkillFromUrl: (input: { url: string; scope?: "global" | "project" }) => Promise<SkillInfo>;
+  installHubSkillFromUrl: (input: { url: string; scope?: "global" | "project"; force?: boolean }) => Promise<SkillInfo & { scan?: { safe: boolean; severity: string; findings: Array<{ code: string; severity: string; message: string }> } }>;
+  searchRemoteHubSkills: (query: string) => Promise<Array<{ id: string; name: string; description: string; version?: string; author?: string; sourceUrl: string; registryUrl: string }>>;
   scanMigration: () => Promise<{ homeDir: string; projectRoot: string; sources: Array<{ source: "claude" | "cursor" | "codex" | "openclaw"; label: string; detected: boolean; items: Array<{ id: string; source: string; kind: string; label: string; detail?: string; selectedByDefault: boolean; requiresProject?: boolean }> }> }>;
   applyMigration: (input: { source: "claude" | "cursor" | "codex" | "openclaw"; itemIds?: string[]; importKeys?: boolean }) => Promise<{ source: string; imported: Array<{ id: string; label: string; destination: string }>; skipped: Array<{ id: string; label: string; reason: string }>; memoryAdded: number; mcpAdded: number; keysAdded: number }>;
   readSkillContent: (skillPath: string) => Promise<string>;
@@ -130,19 +149,24 @@ export interface NexusApi {
   callPluginTool: (input: { pluginId: string; tool: string; args?: Record<string, unknown>; mode: string }) => Promise<{ ok: boolean; result?: unknown; error?: string; code?: string }>;
   getSettings: () => Promise<Record<string, unknown>>;
   saveSettings: (settings: unknown) => Promise<unknown>;
-  getAppSettings: () => Promise<{ browserHeadless?: boolean; editPolicy?: "auto" | "ask"; homeLayoutVisuals?: "auto" | "rich" | "simple"; supervisorEnabled?: boolean; supervisorProviderId?: string; supervisorModel?: string; supervisorEffort?: string; supervisorTrigger?: "adaptive" | "always"; notebookRerankEnabled?: boolean; notebookRerankProviderId?: string; notebookRerankModel?: string; notebookVisionEnabled?: boolean; notebookVisionProviderId?: string; notebookVisionModel?: string; theme?: string; commandSandbox?: string; runInBackground?: boolean }>;
-  getExecutionBackend: () => Promise<{ executionBackend: { kind: "local" | "docker" | "ssh"; dockerImage?: string; sshTarget?: string; sshPort?: number; sshRoot?: string }; platform?: string }>;
-  saveExecutionBackend: (input: { kind: "local" | "docker" | "ssh"; dockerImage?: string; sshTarget?: string; sshPort?: number; sshRoot?: string }) => Promise<{ executionBackend: { kind: "local" | "docker" | "ssh"; dockerImage?: string; sshTarget?: string; sshPort?: number; sshRoot?: string } }>;
+  getAppSettings: () => Promise<{ browserHeadless?: boolean; editPolicy?: "auto" | "ask"; homeLayoutVisuals?: "auto" | "rich" | "simple"; supervisorEnabled?: boolean; supervisorProviderId?: string; supervisorModel?: string; supervisorEffort?: string; supervisorTrigger?: "adaptive" | "always"; notebookRerankEnabled?: boolean; notebookRerankProviderId?: string; notebookRerankModel?: string; notebookVisionEnabled?: boolean; notebookVisionProviderId?: string; notebookVisionModel?: string; theme?: string; commandSandbox?: string; runInBackground?: boolean; browserCdpUrl?: string; apiServerEnabled?: boolean; apiServerPort?: number; approvalMode?: "manual" | "smart"; defaultProviderId?: string; defaultModel?: string; defaultEffort?: string; voiceSttProviderId?: string; voiceSttModel?: string; voiceTtsProviderId?: string; voiceTtsModel?: string; voiceTtsVoice?: string; voiceLanguage?: string; voiceAutoSend?: boolean; memoryProvider?: { kind: "builtin" | "honcho" | "mem0"; baseUrl?: string; apiKey?: string; workspaceId?: string; userId?: string } }>;
+  getSandboxConfig: () => Promise<{ commandSandbox: "off" | "auto" | "strict" }>;
+  saveSandboxConfig: (input: { commandSandbox: "off" | "auto" | "strict" }) => Promise<{ commandSandbox: "off" | "auto" | "strict" }>;
+  getExecutionBackend: () => Promise<{ executionBackend: { kind: "local" | "docker" | "ssh" | "singularity" | "modal" | "daytona"; dockerImage?: string; dockerHardened?: boolean; dockerMemory?: string; dockerCpus?: string; dockerPidsLimit?: number; dockerNetwork?: "bridge" | "none"; dockerReadOnlyRoot?: boolean; sshTarget?: string; sshPort?: number; sshRoot?: string; sshRemoteFiles?: boolean; singularityImage?: string; modalApp?: string; daytonaWorkspace?: string }; platform?: string }>;
+  saveExecutionBackend: (input: { kind: "local" | "docker" | "ssh" | "singularity" | "modal" | "daytona"; dockerImage?: string; dockerHardened?: boolean; dockerMemory?: string; dockerCpus?: string; dockerPidsLimit?: number; dockerNetwork?: "bridge" | "none"; dockerReadOnlyRoot?: boolean; sshTarget?: string; sshPort?: number; sshRoot?: string; sshRemoteFiles?: boolean; singularityImage?: string; modalApp?: string; daytonaWorkspace?: string }) => Promise<{ executionBackend: Record<string, unknown> }>;
   getSearchConfig?: () => Promise<{ backend?: string; searxngBaseUrl?: string; hasTavilyKey?: boolean; hasBraveKey?: boolean; hasExaKey?: boolean }>;
   saveSearchConfig?: (input: { backend?: string; tavilyKey?: string | null; braveKey?: string | null; exaKey?: string | null; searxngBaseUrl?: string | null }) => Promise<unknown>;
   saveAppSettings: (settings: unknown) => Promise<unknown>;
   getNotebookParser: () => Promise<{ provider: "local" | "llamaparse"; enabled: boolean; apiKey: string; baseUrl: string; tier: string; version: string; timeoutSeconds: number }>;
   saveNotebookParser: (config: unknown) => Promise<unknown>;
   listWorkspace: () => Promise<string[]>;
+  watchWorkspace?: () => Promise<string | null>;
+  onWorkspaceChanged?: (listener: (payload: { root: string; reason: "fs" | "root-changed"; paths: string[]; timestamp: number }) => void) => () => void;
   readFile: (file: string) => Promise<{ file: string; content: string; lines: number }>;
   readWorkspaceFileBase64: (file: string) => Promise<{ name: string; path: string; size: number; base64: string }>;
   getWorkspaceGitStatus: () => Promise<Array<{ path: string; code: string }>>;
   downloadWorkspaceFile: (file: string) => Promise<string | null>;
+  openWorkspaceFile?: (file: string) => Promise<boolean>;
   readHead: (file: string) => Promise<string>;
   writeFile: (file: string, content: string) => Promise<{ file: string; content: string; lines: number }>;
   saveAttachment: (data: string, filename?: string) => Promise<{ fileName: string; filePath: string; url: string }>;
@@ -174,6 +198,7 @@ export interface NexusApi {
   createWorktree: (sessionId: string) => Promise<{ worktreePath: string; branch: string; isNew: boolean }>;
   getWorktreeStatus: (sessionId: string) => Promise<{ isGit: boolean; worktree: { worktreePath: string; branch: string } | null }>;
   mergeWorktree: (sessionId: string, commitMessage?: string) => Promise<{ success: boolean; mergedBranch: string; error?: string }>;
+  abortWorktreeMerge: (sessionId?: string) => Promise<boolean>;
   discardWorktree: (sessionId: string) => Promise<boolean>;
   getWorktreeDiff: (sessionId: string) => Promise<WorkspaceDiffFile[]>;
 
@@ -207,6 +232,9 @@ export interface NexusApi {
   openDesktopAppInstall: (id: string) => Promise<boolean>;
   launchDesktopApp: (id: string) => Promise<boolean>;
   setDesktopAppModes: (id: string, modes: string[]) => Promise<DesktopAppStatusView[]>;
+  getDesktopAppMcpConfig: (appId: string) => Promise<DesktopAppMcpConfigView>;
+  saveDesktopAppMcpConfig: (payload: { appId: string; presetId?: string; fieldValues?: Record<string, string>; transport?: McpTransport; command?: string; args?: string[]; url?: string; env?: Record<string, string>; headers?: Record<string, string>; enabled?: boolean }) => Promise<DesktopAppStatusView[]>;
+  testDesktopAppMcpConfig: (payload: { appId: string; presetId?: string; fieldValues?: Record<string, string>; transport?: McpTransport; command?: string; args?: string[]; url?: string; env?: Record<string, string>; headers?: Record<string, string> }) => Promise<McpTestResult>;
 
   // App plugin sidebar workspaces (session-scoped opened documents)
   listAppResources: (sessionId: string) => Promise<AppResourceView[]>;
@@ -214,6 +242,8 @@ export interface NexusApi {
   openAppResource: (input: { appId: string; sessionId: string; path: string; mode?: string }) => Promise<AppResourceView>;
   setActiveAppResource: (sessionId: string, appId: string, resourceId: string) => Promise<AppResourceView[]>;
   readAppResource: (sessionId: string, resourceId: string) => Promise<AppResourceFileView>;
+  createDesignResource: (sessionId: string, name?: string, mode?: string) => Promise<AppResourceView>;
+  writeAppResource: (sessionId: string, resourceId: string, content: string) => Promise<AppResourceView>;
   deleteAppResource: (sessionId: string, resourceId: string) => Promise<{ removed: AppResourceView; resources: AppResourceView[] }>;
   openAppResourceExternal: (sessionId: string, resourceId: string) => Promise<boolean>;
   listObsidianVaultNotes: () => Promise<ObsidianVaultNoteView[]>;
@@ -225,8 +255,39 @@ export interface NexusApi {
   onBrowserAgentActivity: (listener: (payload: { url: string; timestamp: string; autoFollow?: boolean; forceFollow?: boolean; sessionId?: string; scope?: "home" | "code" }) => void) => () => void;
   // Agent browser bridge: main asks the hidden in-app webviews to act.
   onAgentBrowserRequest: (
-    handler: (request: { id: string; scope?: string; kind: string; url?: string; js?: string; keyCode?: string }) => Promise<unknown>
+    handler: (request: { id: string; scope?: string; kind: string; url?: string; js?: string; keyCode?: string; plan?: unknown }) => Promise<unknown>
   ) => () => void;
+
+  // Secure Vault (secret values never cross agent tools; renderer only manages
+  // entries in Settings and answers metadata-only prompts)
+  vaultStatus: () => Promise<VaultStatus>;
+  vaultInitialize: (payload: { passphrase?: string }) => Promise<VaultStatus>;
+  vaultUnlock: (payload: { passphrase?: string }) => Promise<VaultStatus>;
+  vaultSetPassphrase: (payload: { passphrase: string }) => Promise<VaultStatus>;
+  vaultLock: () => Promise<VaultStatus>;
+  vaultListEntries: (payload?: { type?: VaultItemType }) => Promise<VaultItemMeta[]>;
+  vaultGetEntry: (id: string) => Promise<VaultItemView | null>;
+  vaultCreateEntry: (entry: VaultEntryInput) => Promise<VaultItemMeta>;
+  vaultUpdateEntry: (payload: { id: string; entry: VaultEntryInput }) => Promise<VaultItemMeta>;
+  vaultDeleteEntry: (id: string) => Promise<boolean>;
+  vaultSetSettings: (patch: Partial<VaultSettings>) => Promise<VaultStatus>;
+  vaultGetAudit: (payload?: { limit?: number }) => Promise<VaultAuditEntry[]>;
+  vaultResolveFill: (id: string, decision: "allow_once" | "allow_session" | "deny") => Promise<boolean>;
+  vaultCancelUnlock: (id: string) => Promise<boolean>;
+  vaultPending: () => Promise<{ unlocks: VaultUnlockRequest[]; confirmations: VaultFillConfirmationRequest[] }>;
+  vaultExportBackup: () => Promise<{ exported: boolean; cancelled?: boolean; filePath?: string; bytes?: number }>;
+  vaultImportBackup: () => Promise<{ imported: boolean; cancelled?: boolean; status?: VaultStatus }>;
+  onVaultStatus: (listener: (status: VaultStatus) => void) => () => void;
+  onVaultUnlockRequest: (listener: (request: VaultUnlockRequest) => void) => () => void;
+  onVaultUnlockResolved: (listener: (payload: { id: string; sessionId?: string; unlocked: boolean }) => void) => () => void;
+  onVaultFillConfirmation: (listener: (request: VaultFillConfirmationRequest) => void) => () => void;
+  onVaultFillConfirmationResolved: (listener: (payload: { id: string }) => void) => () => void;
+
+  // Human takeover handoffs (2FA/CAPTCHA/Cloudflare/email-phone verification)
+  getPendingHandoffs: () => Promise<HandoffRequest[]>;
+  resolveHandoff: (id: string, decision: "done" | "cancel") => Promise<boolean>;
+  onHandoffRequest: (listener: (request: HandoffRequest) => void) => () => void;
+  onHandoffResolved: (listener: (payload: { id: string; decision: string }) => void) => () => void;
 
   // Interactive Terminal
   createTerminal: (id: string, cwd?: string, cols?: number, rows?: number) => Promise<boolean>;
@@ -281,8 +342,23 @@ export interface NexusApi {
   readArtifactVersion: (relativePath: string, version: number, scope?: "home" | "code") => Promise<{ version: number; updatedAt: string; sizeBytes: number; base64: string; text?: string } | null>;
   restoreArtifactVersion: (relativePath: string, version: number, scope?: "home" | "code") => Promise<boolean>;
   snapshotArtifactVersion: (relativePath: string, scope?: "home" | "code") => Promise<{ version: number; updatedAt: string; sizeBytes: number; snapshotRelPath: string } | null>;
-  transcribeAudio: (payload: { audioBase64: string; mimeType?: string; providerId?: string; language?: string }) => Promise<{ ok: boolean; text: string; provider?: string; fallbackWebSpeech?: boolean; error?: string }>;
-  synthesizeSpeech: (payload: { text: string; providerId?: string; voice?: string }) => Promise<{ ok: boolean; audioBase64?: string; mimeType?: string; fallbackBrowserTts?: boolean; error?: string }>;
+  getVoiceStatus?: () => Promise<{
+    sttProviders: Array<{ id: string; label: string; provider: string; defaultModel: string }>;
+    ttsProviders: Array<{ id: string; label: string; provider: string; defaultModel: string }>;
+    hasLocalOsTts: boolean;
+    hasLocalOsStt: boolean;
+    settings: {
+      voiceSttProviderId?: string;
+      voiceSttModel?: string;
+      voiceTtsProviderId?: string;
+      voiceTtsModel?: string;
+      voiceTtsVoice?: string;
+      voiceLanguage?: string;
+      voiceAutoSend?: boolean;
+    };
+  }>;
+  transcribeAudio: (payload: { audioBase64: string; mimeType?: string; providerId?: string; model?: string; language?: string }) => Promise<{ ok: boolean; text: string; provider?: string; model?: string; fallbackWebSpeech?: boolean; error?: string }>;
+  synthesizeSpeech: (payload: { text: string; providerId?: string; model?: string; voice?: string }) => Promise<{ ok: boolean; audioBase64?: string; mimeType?: string; provider?: string; fallbackBrowserTts?: boolean; error?: string }>;
 
   listNotebooks: () => Promise<Array<{ id: string; name: string; description?: string; createdAt: string; updatedAt: string }>>;
   createNotebook: (name: string, description?: string) => Promise<{ id: string; name: string; description?: string; createdAt: string; updatedAt: string }>;
@@ -328,6 +404,19 @@ export interface NexusApi {
   notebookAudioDownload: (notebookId: string, audioId: string) => Promise<string | null>;
   notebookAudioGenerate: (payload: { notebookId: string; topic?: string; fileIds?: string[]; providerId?: string; model?: string }) => Promise<{ audio: any; fallbackReason: string | null }>;
   notebookAudioDelete: (notebookId: string, audioId: string) => Promise<Array<any>>;
+  notebookQuizzes: (notebookId: string) => Promise<NotebookQuiz[]>;
+  notebookGenerateQuiz: (payload: { notebookId: string; topic?: string; count?: number; quizType?: NotebookQuizType; fileIds?: string[]; providerId?: string; model?: string }) => Promise<{ quiz: NotebookQuiz; fallbackReason?: string | null }>;
+  notebookDeleteQuiz: (notebookId: string, quizId: string) => Promise<NotebookQuiz[]>;
+  notebookFlashcards: (notebookId: string) => Promise<NotebookFlashcardSet[]>;
+  notebookGenerateFlashcards: (payload: { notebookId: string; topic?: string; count?: number; fileIds?: string[]; providerId?: string; model?: string }) => Promise<{ set: NotebookFlashcardSet; fallbackReason?: string | null }>;
+  notebookDeleteFlashcards: (notebookId: string, setId: string) => Promise<NotebookFlashcardSet[]>;
+  notebookMindmaps: (notebookId: string) => Promise<NotebookMindmap[]>;
+  notebookGenerateMindmap: (payload: { notebookId: string; topic?: string; maxNodes?: number; fileIds?: string[]; providerId?: string; model?: string }) => Promise<{ map: NotebookMindmap; fallbackReason?: string | null }>;
+  notebookDeleteMindmap: (notebookId: string, mapId: string) => Promise<NotebookMindmap[]>;
+  notebookSummaries: (notebookId: string) => Promise<NotebookSummary[]>;
+  notebookGenerateSummary: (payload: { notebookId: string; topic?: string; length?: NotebookSummaryLength; fileIds?: string[]; providerId?: string; model?: string }) => Promise<{ summary: NotebookSummary; fallbackReason?: string | null }>;
+  notebookDeleteSummary: (notebookId: string, summaryId: string) => Promise<NotebookSummary[]>;
+  onNotebookJobProgress: (listener: (progress: { notebookId: string; sourceId: string; status: string; chunks?: number; error?: string; detail?: string }) => void) => () => void;
 
   listLearnedLessons: () => Promise<Array<{ id: string; category: "fact" | "lesson" | "preference" | "workflow"; summary: string; triggerPattern: string; fixSummary: string; evidence: { sessionId: string; failCommand?: string; failSnippet?: string; passCommand?: string; changedFiles: string[]; timestamp: string }; confidence: number; appliedCount: number; successCount: number; failureCount: number; status: "active" | "demoted"; lastUsedAt: string; createdAt: string; updatedAt: string }>>;
   deleteLearnedLesson: (lessonId: string) => Promise<Array<any>>;
@@ -342,6 +431,7 @@ export interface NexusApi {
   applySkillPatchCandidate: (id: string) => Promise<{ candidate: { id: string; skillName: string; status: string }; skill: { name: string; description: string; path: string } }>;
   dismissSkillPatchCandidate: (id: string) => Promise<Array<{ id: string; skillName: string; status: string }>>;
   registerVisualDocument?: (html: string) => Promise<{ id: string; url: string }>;
+  registerVisualPreview?: (payload: { scope: "code" | "home"; filePath: string; html?: string }) => Promise<{ id: string; url: string }>;
   unregisterVisualDocument?: (id: string) => Promise<boolean>;
 
   // Scheduled (cron) tasks
@@ -361,7 +451,15 @@ export interface NexusApi {
   listChannels: () => Promise<ChannelConfigView[]>;
   saveChannel: (input: ChannelInput) => Promise<ChannelConfigView>;
   deleteChannel: (id: string) => Promise<boolean>;
-  testChannel: (input: { id?: string; token?: string }) => Promise<{ ok: boolean; username?: string; error?: string }>;
+  listProfiles: () => Promise<{ activeProfile: string; profiles: Array<{ id: string; name: string; description?: string; createdAt: string }> }>;
+  createProfile: (input: { name: string; id?: string; description?: string }) => Promise<{ id: string; name: string; description?: string; createdAt: string }>;
+  switchProfile: (id: string) => Promise<{ activeProfile: string; profiles: Array<{ id: string; name: string; description?: string; createdAt: string }> }>;
+  deleteProfile: (id: string) => Promise<boolean>;
+  getPersona: () => Promise<{ activeId: string; personas: Array<{ id: string; name: string; description: string; source: string; content: string }>; soul: string }>;
+  setPersona: (id: string) => Promise<{ id: string; name: string }>;
+  saveSoulFile: (content: string) => Promise<{ saved: true; scanSeverity: string }>;
+
+  testChannel: (input: { id?: string; kind?: "telegram" | "discord" | "slack"; token?: string; appToken?: string }) => Promise<{ ok: boolean; username?: string; error?: string }>;
   getGatewayStatus: () => Promise<GatewayStatusView>;
   onGatewayStatus: (listener: (status: GatewayStatusView) => void) => () => void;
   onGatewayRunFinished: (listener: (info: { channelId: string; channelName: string; chatId: string; result?: any; error?: string; cancelled?: boolean }) => void) => () => void;

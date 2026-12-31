@@ -2,6 +2,7 @@ import { boundedExecFile } from "./shell-subprocess.js";
 import { promises as fs } from "node:fs";
 import { realpathSync } from "node:fs";
 import path from "node:path";
+import { isPathInsideRoot } from "./path-guard.js";
 import { getBlockedStatePathReason } from "./state-guard.js";
 
 const execFileAsync = boundedExecFile;
@@ -22,7 +23,7 @@ const IGNORED = new Set([
 export function safePath(projectRoot: string, requested: string) {
   const root = path.resolve(projectRoot);
   const candidate = path.resolve(root, requested || ".");
-  if (candidate !== root && !candidate.startsWith(`${root}${path.sep}`)) {
+  if (!isPathInsideRoot(candidate, root)) {
     throw new Error("Path escapes the selected project root.");
   }
   // Symlink containment: a link inside the workspace must not point the read
@@ -45,7 +46,7 @@ export function safePath(projectRoot: string, requested: string) {
         try { realProbe = realpathSync(parent); break; } catch { probe = parent; }
       }
     }
-    if (realProbe !== realRoot && !realProbe.startsWith(`${realRoot}${path.sep}`)) {
+    if (!isPathInsideRoot(realProbe, realRoot)) {
       escapesViaSymlink = true;
     }
   } catch {
@@ -126,7 +127,7 @@ export async function getWorkspaceGit(projectRoot: string) {
   try {
     const [{ stdout: branch }, { stdout: status }] = await Promise.all([
       execFileAsync("git", ["branch", "--show-current"], { cwd: projectRoot, maxBuffer: 200000 }),
-      execFileAsync("git", ["status", "--porcelain=v1", "--branch"], { cwd: projectRoot, maxBuffer: 200000 }),
+      execFileAsync("git", ["--no-optional-locks", "status", "--porcelain=v1", "--branch"], { cwd: projectRoot, maxBuffer: 200000 }),
     ]);
     const lines = status.trim().split(/\r?\n/).filter(Boolean);
     return { isRepository: true, branch: branch.trim() || "HEAD", status: lines.slice(1), aheadBehind: lines[0] || "" };

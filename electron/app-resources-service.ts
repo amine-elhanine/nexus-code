@@ -32,11 +32,12 @@ import { notifyAppResourcesChanged } from "./app-resources-events.js";
 const electronRequire = createRequire(import.meta.url);
 
 export const APP_PLUGIN_FILE_TYPES: Record<string, { extensions: string[]; label: string }> = {
-  powerpoint: { extensions: [".pptx", ".ppt", ".ppsx"], label: "PowerPoint presentation" },
-  word: { extensions: [".docx", ".doc"], label: "Word document" },
-  excel: { extensions: [".xlsx", ".xls", ".csv", ".tsv"], label: "Excel workbook" },
+  powerpoint: { extensions: [".pptx", ".ppsx"], label: "PowerPoint presentation" },
+  word: { extensions: [".docx"], label: "Word document" },
+  excel: { extensions: [".xlsx", ".csv", ".tsv"], label: "Excel workbook" },
   obsidian: { extensions: [".md", ".markdown"], label: "Markdown note" },
   pdf: { extensions: [".pdf"], label: "PDF document" },
+  design: { extensions: [".nxdesign.json", ".ndesign"], label: "Design file" },
 };
 
 export function isAppPluginApp(appId: string): boolean {
@@ -97,6 +98,9 @@ const MIME_BY_EXT: Record<string, string> = {
   ".md": "text/markdown",
   ".markdown": "text/markdown",
   ".pdf": "application/pdf",
+  ".nxdesign.json": "application/json",
+  ".ndesign": "application/json",
+  ".json": "application/json",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -144,6 +148,26 @@ export type OpenResourceOptions = {
   fromAgent?: boolean;
 };
 
+function matchesAllowedExtension(filePath: string, extensions: string[]): boolean {
+  const lower = path.basename(filePath).toLowerCase();
+  return extensions.some((ext) => lower.endsWith(ext.toLowerCase()));
+}
+
+function splitResourceExtension(fileName: string, extensions: string[]): { base: string; ext: string } {
+  const lower = fileName.toLowerCase();
+  const matched = [...extensions]
+    .sort((a, b) => b.length - a.length)
+    .find((ext) => lower.endsWith(ext.toLowerCase()));
+  if (matched) {
+    return {
+      base: fileName.slice(0, fileName.length - matched.length),
+      ext: fileName.slice(fileName.length - matched.length),
+    };
+  }
+  const ext = path.extname(fileName);
+  return { base: fileName.slice(0, fileName.length - ext.length), ext };
+}
+
 export async function openAppResourceFromPath(options: OpenResourceOptions): Promise<AppResourceRecord> {
   const spec = APP_PLUGIN_FILE_TYPES[options.appId];
   if (!spec) throw new Error(`App "${options.appId}" has no sidebar document workspace.`);
@@ -159,8 +183,7 @@ export async function openAppResourceFromPath(options: OpenResourceOptions): Pro
   }
   const stat = await fs.stat(source).catch(() => null);
   if (!stat || !stat.isFile()) throw new Error(`File not found: ${options.sourcePath}`);
-  const ext = path.extname(source).toLowerCase();
-  if (!spec.extensions.includes(ext)) {
+  if (!matchesAllowedExtension(source, spec.extensions)) {
     throw new Error(`Unsupported file for ${spec.label}: ${path.basename(source)}. Supported extensions: ${spec.extensions.join(", ")}`);
   }
 
@@ -206,8 +229,7 @@ export async function openAppResourceFromPath(options: OpenResourceOptions): Pro
     const originalName = sanitizeFileName(path.basename(source));
     let dest = path.join(sessionDir, originalName);
     if (await fs.stat(dest).catch(() => null)) {
-      const extName = path.extname(originalName);
-      const base = originalName.slice(0, originalName.length - extName.length);
+      const { base, ext: extName } = splitResourceExtension(originalName, spec.extensions);
       for (let n = 2; n < 1000; n++) {
         const candidate = path.join(sessionDir, `${base}-${n}${extName}`);
         if (!(await fs.stat(candidate).catch(() => null))) {
@@ -311,6 +333,77 @@ export async function markAppResourceUpdated(record: AppResourceRecord): Promise
     mode: record.mode,
     reason: "update",
   });
+}
+
+export async function createDesignAppResource(input: {
+  sessionId: string;
+  workspaceRoot?: string;
+  name?: string;
+  mode?: string;
+  fromAgent?: boolean;
+  tokens?: {
+    colors?: Record<string, string>;
+    fonts?: Record<string, string>;
+    radii?: Record<string, number>;
+    spacing?: Record<string, number>;
+  };
+  pageName?: string;
+  background?: string;
+}): Promise<AppResourceRecord> {
+  const { createEmptyDesignDocument, saveDesignDocument } = await import("./design-studio-ops.js");
+  const sessionId = String(input.sessionId || "default");
+  const rawName = String(input.name || "Untitled Design").trim() || "Untitled Design";
+  const baseStem = sanitizeFileName(rawName.replace(/\.nxdesign\.json$|\.ndesign$/i, "")) || "design";
+  const fileName = `${baseStem}.nxdesign.json`;
+  const targetDir = input.workspaceRoot
+    ? path.join(path.resolve(input.workspaceRoot), "designs")
+    : path.join(documentImportsRoot(), sessionDirName(sessionId));
+  await fs.mkdir(targetDir, { recursive: true });
+  let targetPath = path.join(targetDir, fileName);
+  try {
+    await fs.access(targetPath);
+    const stamp = Date.now().toString(36).slice(-4);
+    targetPath = path.join(targetDir, `${baseStem}_${stamp}.nxdesign.json`);
+  } catch {
+    /* path is available */
+  }
+  const doc = createEmptyDesignDocument(rawName, {
+    tokens: input.tokens,
+    pageName: input.pageName,
+    background: input.background,
+  });
+  await saveDesignDocument(targetPath, doc);
+  return openAppResourceFromPath({
+    appId: "design",
+    sessionId,
+    sourcePath: targetPath,
+    workspaceRoot: input.workspaceRoot,
+    mode: input.mode,
+    fromAgent: input.fromAgent,
+  });
+}
+
+export async function writeAppResourceText(
+  sessionId: string,
+  resourceId: string,
+  content: string
+): Promise<AppResourceRecord> {
+  const record = await getSessionResource(sessionId, resourceId);
+  if (!record) throw new Error("Document resource not found in this session.");
+  const { writeFileAtomic } = await import("./atomic-write.js");
+  await fs.mkdir(path.dirname(record.storedPath), { recursive: true });
+  await writeFileAtomic(record.storedPath, String(content ?? ""));
+  // Mirror edits back to the workspace original when it lives outside the imports directory.
+  if (
+    record.originalPath &&
+    record.originalPath !== record.storedPath &&
+    !isPathInside(documentImportsRoot(), record.originalPath)
+  ) {
+    await fs.mkdir(path.dirname(record.originalPath), { recursive: true }).catch(() => {});
+    await writeFileAtomic(record.originalPath, String(content ?? "")).catch(() => {});
+  }
+  await markAppResourceUpdated(record);
+  return (await getSessionResource(sessionId, record.id)) || record;
 }
 
 export async function listObsidianVaultNotesForPicker(): Promise<

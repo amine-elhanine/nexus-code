@@ -23,10 +23,12 @@ import { normalizeArgAliases } from "../loop-prevention.js";
 /** The run consumed its step budget without a final answer — resumable, not fatal. */
 export class StepBudgetExceededError extends Error {
   readonly isHardPause: boolean;
-  constructor(stepBudget: number, isHardPause = false) {
-    super(`Step budget exhausted after ${stepBudget} model steps`);
+  readonly reason?: string;
+  constructor(stepBudget: number, isHardPause = false, reason?: string) {
+    super(reason ? `Step budget paused: ${reason}` : `Step budget exhausted after ${stepBudget} model steps`);
     this.name = "StepBudgetExceededError";
     this.isHardPause = isHardPause;
+    this.reason = reason;
   }
 }
 
@@ -61,15 +63,17 @@ export function stepDownReasoningEffort(effort?: string): string | undefined {
 
 export function hasUnclosedTripleBacktickFence(text: string): boolean {
   if (!text || !text.includes("```")) return false;
-  let inFence = false;
+  let openLen = 0;
   for (const rawLine of text.split(/\r?\n/)) {
-    if (!inFence) {
-      if (/^[ ]{0,3}```[\w-]*\s*$/.test(rawLine)) inFence = true;
-    } else if (/^[ ]{0,3}```\s*$/.test(rawLine)) {
-      inFence = false;
+    if (openLen === 0) {
+      const m = /^[ ]{0,3}(`{3,})[^`]*$/.exec(rawLine);
+      if (m) openLen = m[1].length;
+    } else {
+      const m = /^[ ]{0,3}(`{3,})\s*$/.exec(rawLine);
+      if (m && m[1].length >= openLen) openLen = 0;
     }
   }
-  return inFence;
+  return openLen > 0;
 }
 
 export type AgentLoopEvent =
@@ -78,7 +82,7 @@ export type AgentLoopEvent =
   | { type: "tool_call"; call: ToolCall }
   | { type: "tool_result"; call: ToolCall; result: string; isError: boolean }
   | { type: "usage"; usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number } }
-  | { type: "step"; messages: ChatMessage[] }
+  | { type: "step"; messages: ChatMessage[]; isFinal?: boolean }
   | { type: "done"; messages: ChatMessage[]; answer: string; toolCallCount: number; stopReason: "stop" | "tool" | "length" };
 
 export interface SkillListing {
@@ -260,7 +264,10 @@ export function evictStaleInspectionImages(messages: ChatMessage[]): number {
     if (!textPart || !hasImages) continue;
     const pathsMatch = textPart.text.match(/^\[Loaded image\(s\) for visual inspection:\s*([^\]]+)\]/);
     const paths = pathsMatch?.[1]?.trim() || "images";
-    msg.content = `[Visual inspection completed — image payload cleared to keep turns fast: ${paths}]`;
+    messages[i] = {
+      ...msg,
+      content: `[Visual inspection completed — image payload cleared to keep turns fast: ${paths}]`,
+    };
     evicted++;
   }
   return evicted;
@@ -381,7 +388,8 @@ export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerato
         lengthContinuations++;
         const continuingFence = Boolean(stitchedPrefix || hasUnclosedTripleBacktickFence(text));
         if (continuingFence) {
-          stitchedPrefix += text;
+          const restartedMidBlock = Boolean(stitchedPrefix) && /^\s*`{3,}[^\n]*\r?\n/.test(text);
+          stitchedPrefix = restartedMidBlock ? text : `${stitchedPrefix}${text}`;
         }
         onEvent?.({ type: "step", messages: [...messages] });
         messages.push(
@@ -395,9 +403,14 @@ export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerato
       }
 
       if (stitchedPrefix) {
-        const restartedFence = /^\s*```[\w-]*\r?\n/.test(text) && !hasUnclosedTripleBacktickFence(text);
+        const restartedFence = /^\s*`{3,}[^\n]*\r?\n/.test(text) && !hasUnclosedTripleBacktickFence(text);
         const combined = restartedFence ? text : `${stitchedPrefix}${text}`;
-        assistant.content = combined;
+        const lastIdx = messages.length - 1;
+        if (lastIdx >= 0 && messages[lastIdx] === assistant) {
+          messages[lastIdx] = { ...assistant, content: combined };
+        } else {
+          assistant.content = combined;
+        }
         text = combined;
         stitchedPrefix = "";
       }
@@ -420,7 +433,7 @@ export async function* runAgentLoop(options: RunAgentLoopOptions): AsyncGenerato
         continue;
       }
       answer = text;
-      onEvent?.({ type: "step", messages: [...messages] });
+      onEvent?.({ type: "step", messages: [...messages], isFinal: true });
       onEvent?.({ type: "done", messages: [...messages], answer, toolCallCount, stopReason });
       return { messages, answer, stopReason };
     }

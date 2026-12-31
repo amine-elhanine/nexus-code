@@ -145,14 +145,19 @@ if (readinessError) {
   process.stderr.write(`${readinessError}\n`);
   process.exit(2);
 }
+const explicitBaseUrl = values["base-url"] || process.env.NEXUS_BASE_URL || "";
 const provider = runtime.configuredProvider
-  ? { ...runtime.configuredProvider, ...(explicitApiKey ? { apiKey: explicitApiKey } : {}) }
+  ? {
+      ...runtime.configuredProvider,
+      ...(explicitApiKey ? { apiKey: explicitApiKey } : {}),
+      ...(explicitBaseUrl ? { baseUrl: explicitBaseUrl } : {}),
+    }
   : {
       id: "headless",
       label: "Headless",
       provider: providerKind,
       apiKey: explicitApiKey || process.env[providerEnvKey] || "",
-      baseUrl: values["base-url"] || process.env.NEXUS_BASE_URL || undefined,
+      baseUrl: explicitBaseUrl || undefined,
       models: [],
     };
 const model = runtime.model || provider.models?.[0] || process.env.OPENAI_MODEL || "gpt-4.1-mini";

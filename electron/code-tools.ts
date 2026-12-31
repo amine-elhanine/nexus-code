@@ -232,11 +232,30 @@ async function gitGrep(projectRoot: string, pattern: string, extraArgs: string[]
 }
 
 async function walkSearch(
-  projectRoot: string,
+  searchRoot: string,
   matchesFile: (name: string) => boolean,
-  scanContent: (full: string, rel: string, stat: { size: number }) => Promise<GrepHit[]>
+  scanContent: (full: string, rel: string, stat: { size: number }) => Promise<GrepHit[]>,
+  displayRoot = searchRoot,
 ): Promise<GrepHit[]> {
   const hits: GrepHit[] = [];
+  const resolvedRoot = path.resolve(searchRoot);
+  const resolvedDisplay = path.resolve(displayRoot);
+  try {
+    const rootStat = await fs.stat(resolvedRoot);
+    if (rootStat.isFile()) {
+      if (rootStat.size <= 2_000_000) {
+        const rel = path.relative(resolvedDisplay, resolvedRoot).replace(/\\/g, "/");
+        const found = await scanContent(resolvedRoot, rel, rootStat);
+        for (const hit of found) {
+          if (hits.length >= 200) break;
+          hits.push(hit);
+        }
+      }
+      return hits;
+    }
+  } catch {
+    return hits;
+  }
   async function walk(dir: string, depth = 0) {
     if (depth > 8 || hits.length >= 200) return;
     let entries;
@@ -254,7 +273,7 @@ async function walkSearch(
         try {
           const stat = await fs.stat(full);
           if (stat.size > 2_000_000) continue;
-          const found = await scanContent(full, path.relative(projectRoot, full).replace(/\\/g, "/"), stat);
+          const found = await scanContent(full, path.relative(resolvedDisplay, full).replace(/\\/g, "/"), stat);
           for (const hit of found) {
             if (hits.length >= 200) return;
             hits.push(hit);
@@ -263,7 +282,7 @@ async function walkSearch(
       }
     }
   }
-  await walk(path.resolve(projectRoot));
+  await walk(resolvedRoot);
   return hits;
 }
 
@@ -283,7 +302,10 @@ function parseTscLine(line: string): DiagnosticItem | null {
  */
 export async function runDiagnostics(projectRoot: string, files: string[] = []): Promise<{ items: DiagnosticItem[]; summary: string }> {
   const root = path.resolve(projectRoot);
-  const cleanFiles = files.map((f) => f.replace(/"/g, "").trim()).filter(Boolean).slice(0, 10);
+  const cleanFiles = files
+    .map((f) => f.replace(/"/g, "").trim().replace(/\\/g, "/").replace(/^\.\//, ""))
+    .filter(Boolean)
+    .slice(0, 10);
   const items: DiagnosticItem[] = [];
   try {
     const pkgPath = path.join(root, "package.json");
@@ -337,16 +359,17 @@ export async function runDiagnostics(projectRoot: string, files: string[] = []):
         await execFileAsync("ruff", ["check", "--output-format", "concise", ...cleanFiles], { cwd: root, timeout: 30000, maxBuffer: 4_000_000 });
         return { items, summary: "No ruff errors." };
       } catch (error: any) {
-        const output = String(error?.stdout || error?.output || error?.message || "").slice(0, 4000);
-        return { items, summary: output || "Ruff reported issues." };
+        const isMissingBinary = error?.code === "ENOENT" || /\b(ENOENT|spawn)\b/i.test(String(error?.message || ""));
+        if (!isMissingBinary) {
+          const output = String(error?.stdout || error?.output || error?.message || "").slice(0, 4000);
+          return { items, summary: output || "Ruff reported issues." };
+        }
       }
-    }
-    if (cleanFiles.length === 1 && cleanFiles[0].endsWith(".py")) {
       try {
-        await execFileAsync("python", ["-m", "py_compile", cleanFiles[0]], { cwd: root, timeout: 30000, maxBuffer: 1_000_000 });
-        return { items, summary: `No syntax errors in ${cleanFiles[0]}.` };
+        await execFileAsync("python", ["-m", "py_compile", ...cleanFiles], { cwd: root, timeout: 30000, maxBuffer: 1_000_000 });
+        return { items, summary: `No syntax errors in ${cleanFiles.join(", ")}.` };
       } catch (error: any) {
-        return { items, summary: String(error?.stdout || error?.message || "Python syntax error.").slice(0, 2000) };
+        return { items, summary: String(error?.stdout || error?.stderr || error?.message || "Python syntax error.").slice(0, 2000) };
       }
     }
     return { items, summary: "No supported checker found for diagnostics (need tsconfig.json/package.json or Python files)." };
@@ -572,7 +595,7 @@ export function createCodeIntelligenceTools(
             if (regex.test(lines[i])) found.push({ path: rel, line: i + 1, text: lines[i] });
           }
           return found;
-        });
+        }, path.resolve(projectRoot));
       }
 
       hits = hits.slice(0, 50);

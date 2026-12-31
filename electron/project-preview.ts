@@ -3,6 +3,13 @@ export function isLikelyDevServerCommand(command: string): boolean {
   return /\b(?:npm|pnpm|yarn|bun)\s+(?:(?:run)\s+)?(?:dev|start|preview)\b|\b(?:vite|next\s+dev|react-scripts\s+start|ng\s+serve|serve|http-server|uvicorn|flask\s+run|manage\.py\s+runserver|dotnet\s+run|cargo\s+run|go\s+run)\b/i.test(command || "");
 }
 
+function isLoopbackHost(host: string): boolean {
+  const lower = host.toLowerCase();
+  if (lower === "localhost" || lower === "[::1]") return true;
+  const ipv4 = lower.match(/^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  return Boolean(ipv4 && ipv4.slice(1).every((octet) => Number(octet) <= 255));
+}
+
 export function extractLocalDevServerUrl(output: string): string | null {
   const plain = String(output || "").replace(/\u001b\[[0-9;]*m/g, "");
   const candidates = plain.match(/https?:\/\/(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|\[::1\]|\[::\])(?::\d{1,5})?(?:\/[^\s"'<>]*)?/gi) || [];
@@ -11,9 +18,7 @@ export function extractLocalDevServerUrl(output: string): string | null {
     try {
       const url = new URL(cleaned);
       const host = url.hostname.toLowerCase();
-      const ipv4 = host.match(/^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-      if (host !== "localhost" && host !== "0.0.0.0" && host !== "[::1]" && host !== "[::]" &&
-        !(ipv4 && ipv4.slice(1).every((octet) => Number(octet) <= 255))) continue;
+      if (!isLoopbackHost(host) && host !== "0.0.0.0" && host !== "[::]") continue;
       if (url.port && Number(url.port) > 65535) continue;
       if (host === "0.0.0.0" || host === "[::]") url.hostname = "localhost";
       return url.toString();
@@ -32,9 +37,14 @@ export async function waitForLocalServer(
     return true;
   },
 ): Promise<boolean> {
-  const target = new URL(url);
-  const host = target.hostname.toLowerCase();
-  if (host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]") return false;
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch {
+    return false;
+  }
+  if (target.protocol !== "http:" && target.protocol !== "https:") return false;
+  if (!isLoopbackHost(target.hostname)) return false;
   const deadline = Date.now() + Math.max(0, timeoutMs);
   do {
     const controller = new AbortController();

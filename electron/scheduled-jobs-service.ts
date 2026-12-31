@@ -15,7 +15,7 @@
 // - Each job keeps a capped run history (newest first) with status, session
 //   id, verification and a short response preview for the UI.
 
-import { nextCronOccurrence, parseCronExpression } from "./cron.js";
+import { isValidTimezone, nextCronOccurrence, parseCronExpression, parseOneShotSchedule } from "./cron.js";
 import { RunQueue, RunQueueCancelledError } from "./run-queue.js";
 import { uid } from "./uid.js";
 import {
@@ -70,6 +70,7 @@ export type ScheduledJobsServiceOptions = {
   cancelActiveRun?: (sessionId: string) => void;
   onChanged?: (jobs: ScheduledJobRecord[]) => void;
   onRunFinished?: (job: ScheduledJobRecord, run: ScheduledJobRun) => void;
+  onDeliver?: (job: ScheduledJobRecord, run: ScheduledJobRun, response: string) => Promise<void>;
   onEvent?: (jobId: string, sessionId: string | undefined, event: unknown) => void;
 };
 
@@ -144,12 +145,36 @@ function validateCron(value: unknown): string {
 
 /** Parse-tolerant next occurrence: a corrupted or hand-edited cron in persisted
  *  state must never crash start()/tick(). Validation happens at create/update. */
-function nextOccurrenceSafe(cron: string, from: Date): Date | null {
+function nextOccurrenceSafe(cron: string, from: Date, timezone?: string): Date | null {
   try {
-    return nextCronOccurrence(cron, from);
+    return nextCronOccurrence(cron, from, timezone ? { timezone } : undefined);
   } catch {
     return null;
   }
+}
+
+function validateTimezone(value: unknown): string | undefined {
+  const tz = optionalTrimmed(value);
+  if (!tz) return undefined;
+  if (!isValidTimezone(tz)) {
+    throw new Error(`Invalid timezone "${tz}". Use an IANA timezone such as "UTC" or "America/New_York".`);
+  }
+  return tz;
+}
+
+function validateDeliverTo(value: unknown): { channelId: string; chatId: string } | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const entry = value as Record<string, unknown>;
+  const channelId = optionalTrimmed(entry.channelId);
+  const chatId = optionalTrimmed(entry.chatId);
+  if (!channelId || !chatId) return undefined;
+  return { channelId, chatId };
+}
+
+function validateSkills(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const list = [...new Set(value.map((s) => String(s || "").trim()).filter(Boolean))].slice(0, 12);
+  return list.length ? list : undefined;
 }
 
 function normalizeStoredJob(raw: unknown): ScheduledJobRecord | null {
@@ -159,7 +184,12 @@ function normalizeStoredJob(raw: unknown): ScheduledJobRecord | null {
   const name = typeof entry.name === "string" ? entry.name.slice(0, SCHEDULED_JOB_LIMITS.maxName) : "";
   const prompt = typeof entry.prompt === "string" ? entry.prompt.slice(0, SCHEDULED_JOB_LIMITS.maxPrompt) : "";
   const cron = typeof entry.cron === "string" ? entry.cron.trim().slice(0, SCHEDULED_JOB_LIMITS.maxCron) : "";
-  if (!id || !name || !prompt || !cron) return null;
+  const oneShot = entry.oneShot === true;
+  const runAt = optionalTrimmed(entry.runAt);
+  if (!id || !name || !prompt || (!cron && !(oneShot && runAt))) return null;
+  const timezone = optionalTrimmed(entry.timezone);
+  const deliverTo = validateDeliverTo(entry.deliverTo);
+  const skills = validateSkills(entry.skills);
   const createdAt = typeof entry.createdAt === "string" ? entry.createdAt : new Date().toISOString();
   const updatedAt = typeof entry.updatedAt === "string" ? entry.updatedAt : createdAt;
   const lastStatus = typeof entry.lastStatus === "string" && ["success", "failed", "cancelled", "running"].includes(entry.lastStatus)
@@ -176,6 +206,11 @@ function normalizeStoredJob(raw: unknown): ScheduledJobRecord | null {
     name,
     prompt,
     cron,
+    ...(timezone ? { timezone } : {}),
+    ...(oneShot ? { oneShot: true } : {}),
+    ...(runAt ? { runAt } : {}),
+    ...(deliverTo ? { deliverTo } : {}),
+    ...(skills ? { skills } : {}),
     enabled: entry.enabled !== false,
     target,
     mode: normalizeMode(entry.mode),
@@ -203,6 +238,7 @@ export class ScheduledJobsService {
   private readonly cancelActiveRun?: (sessionId: string) => void;
   private readonly onChanged?: (jobs: ScheduledJobRecord[]) => void;
   private readonly onRunFinished?: (job: ScheduledJobRecord, run: ScheduledJobRun) => void;
+  private readonly onDeliver?: (job: ScheduledJobRecord, run: ScheduledJobRun, response: string) => Promise<void>;
   private readonly onEvent?: (jobId: string, sessionId: string | undefined, event: unknown) => void;
   private readonly queue: RunQueue;
   private readonly active = new Map<string, { runId: string; runFor: string; sessionId?: string }>();
@@ -221,6 +257,7 @@ export class ScheduledJobsService {
     this.cancelActiveRun = options.cancelActiveRun;
     this.onChanged = options.onChanged;
     this.onRunFinished = options.onRunFinished;
+    this.onDeliver = options.onDeliver;
     this.onEvent = options.onEvent;
     this.queue = new RunQueue({ concurrency: options.concurrency ?? 1 });
   }
@@ -241,7 +278,20 @@ export class ScheduledJobsService {
         changed = true;
       }
       if (!job.enabled) continue;
-      const next = nextOccurrenceSafe(job.cron, now);
+      if (job.oneShot && job.runAt) {
+        const due = Date.parse(job.runAt);
+        if (!Number.isFinite(due) || due <= now.getTime()) {
+          // Missed one-shot reminder while closed — disable instead of replaying unexpectedly.
+          job.enabled = false;
+          delete job.nextRunAt;
+          changed = true;
+        } else if (job.nextRunAt !== job.runAt) {
+          job.nextRunAt = job.runAt;
+          changed = true;
+        }
+        continue;
+      }
+      const next = nextOccurrenceSafe(job.cron, now, job.timezone);
       const nextIso = next ? next.toISOString() : undefined;
       const current = job.nextRunAt ? Date.parse(job.nextRunAt) : Number.NaN;
       // Missing, invalid, or overdue (missed while closed): schedule the next
@@ -322,22 +372,51 @@ export class ScheduledJobsService {
     }
     const name = validateName(input?.name);
     const prompt = validatePrompt(input?.prompt);
-    const cron = validateCron(input?.cron);
+    const timezone = validateTimezone(input?.timezone);
+    const deliverTo = validateDeliverTo(input?.deliverTo);
+    const skills = validateSkills(input?.skills);
+    const oneShot = input?.oneShot === true || Boolean(optionalTrimmed(input?.runAt));
+    const now = this.now();
+    let cron = optionalTrimmed(input?.cron) || "";
+    let runAt: string | undefined;
+    let nextIso: string | undefined;
+    const enabled = input?.enabled !== false;
+
+    if (oneShot) {
+      const candidate = optionalTrimmed(input?.runAt) || cron;
+      const parsed = parseOneShotSchedule(candidate, now);
+      if (!parsed) {
+        throw new Error(`Invalid one-shot time "${candidate}". Use an ISO timestamp or relative offset like "in 30m" / "in 2h".`);
+      }
+      runAt = parsed.runAt;
+      if (Date.parse(runAt) <= now.getTime()) {
+        throw new Error("One-shot schedule time must be in the future.");
+      }
+      cron = cron || candidate;
+      nextIso = enabled ? runAt : undefined;
+    } else {
+      cron = validateCron(cron);
+      const next = enabled ? nextCronOccurrence(cron, now, timezone ? { timezone } : undefined) : null;
+      nextIso = next ? next.toISOString() : undefined;
+    }
+
     const projectId = optionalTrimmed(input?.projectId);
     const projectRoot = optionalTrimmed(input?.projectRoot);
     const target = normalizeTarget(input?.target, projectId || projectRoot ? "code" : "home");
     if (target === "code" && !projectId && !projectRoot) {
       throw new Error("A workspace (project) is required for Code scheduled tasks.");
     }
-    const now = this.now();
     const timestamp = now.toISOString();
-    const enabled = input?.enabled !== false;
-    const next = enabled ? nextCronOccurrence(cron, now) : null;
     const job: ScheduledJobRecord = {
       id: uid("schedjob"),
       name,
       prompt,
       cron,
+      ...(timezone ? { timezone } : {}),
+      ...(oneShot ? { oneShot: true } : {}),
+      ...(runAt ? { runAt } : {}),
+      ...(deliverTo ? { deliverTo } : {}),
+      ...(skills ? { skills } : {}),
       enabled,
       target,
       mode: normalizeMode(input?.mode),
@@ -347,7 +426,7 @@ export class ScheduledJobsService {
       ...(optionalTrimmed(input?.model) ? { model: optionalTrimmed(input?.model) } : {}),
       createdAt: timestamp,
       updatedAt: timestamp,
-      ...(next ? { nextRunAt: next.toISOString() } : {}),
+      ...(nextIso ? { nextRunAt: nextIso } : {}),
       runCount: 0,
       runs: [],
     };
@@ -368,8 +447,41 @@ export class ScheduledJobsService {
     if (nextPatch.name !== undefined) draft.name = validateName(nextPatch.name);
     if (nextPatch.prompt !== undefined) draft.prompt = validatePrompt(nextPatch.prompt);
     let cronChanged = false;
+    if (nextPatch.timezone !== undefined) {
+      const tz = validateTimezone(nextPatch.timezone);
+      if (tz) draft.timezone = tz;
+      else delete draft.timezone;
+      cronChanged = true;
+    }
+    if (nextPatch.oneShot !== undefined) {
+      if (nextPatch.oneShot) draft.oneShot = true;
+      else delete draft.oneShot;
+      cronChanged = true;
+    }
+    if (nextPatch.runAt !== undefined) {
+      const rawRunAt = optionalTrimmed(nextPatch.runAt);
+      if (rawRunAt) {
+        const parsed = parseOneShotSchedule(rawRunAt, this.now());
+        if (!parsed) throw new Error(`Invalid one-shot time "${rawRunAt}".`);
+        draft.runAt = parsed.runAt;
+        draft.oneShot = true;
+      } else {
+        delete draft.runAt;
+      }
+      cronChanged = true;
+    }
+    if (nextPatch.deliverTo !== undefined) {
+      const target = validateDeliverTo(nextPatch.deliverTo);
+      if (target) draft.deliverTo = target;
+      else delete draft.deliverTo;
+    }
+    if (nextPatch.skills !== undefined) {
+      const list = validateSkills(nextPatch.skills);
+      if (list) draft.skills = list;
+      else delete draft.skills;
+    }
     if (nextPatch.cron !== undefined) {
-      draft.cron = validateCron(nextPatch.cron);
+      draft.cron = draft.oneShot ? (optionalTrimmed(nextPatch.cron) || "") : validateCron(nextPatch.cron);
       cronChanged = true;
     }
     if (nextPatch.mode !== undefined) draft.mode = normalizeMode(nextPatch.mode, draft.mode);
@@ -408,10 +520,31 @@ export class ScheduledJobsService {
     } else if (!draft.projectId && !draft.projectRoot) {
       throw new Error("A workspace (project) is required for Code scheduled tasks.");
     }
+    if (draft.oneShot) {
+      if (!draft.runAt) {
+        throw new Error("One-shot scheduled tasks require a valid runAt timestamp.");
+      }
+      const runAtMs = Date.parse(draft.runAt);
+      if (!Number.isFinite(runAtMs)) {
+        throw new Error(`Invalid one-shot time "${draft.runAt}".`);
+      }
+      if ((nextPatch.runAt !== undefined || (draft.enabled && (cronChanged || enabledChanged))) && runAtMs <= this.now().getTime()) {
+        throw new Error("One-shot scheduled time must be in the future.");
+      }
+    } else {
+      delete draft.runAt;
+      if (cronChanged || enabledChanged) {
+        draft.cron = validateCron(draft.cron);
+      }
+    }
     if (cronChanged || enabledChanged || (draft.enabled && !draft.nextRunAt)) {
       if (draft.enabled) {
-        const next = nextCronOccurrence(draft.cron, this.now());
-        draft.nextRunAt = next ? next.toISOString() : undefined;
+        if (draft.oneShot && draft.runAt) {
+          draft.nextRunAt = draft.runAt;
+        } else {
+          const next = nextCronOccurrence(draft.cron, this.now(), draft.timezone ? { timezone: draft.timezone } : undefined);
+          draft.nextRunAt = next ? next.toISOString() : undefined;
+        }
       } else {
         delete draft.nextRunAt;
       }
@@ -468,23 +601,38 @@ export class ScheduledJobsService {
     for (const job of this.jobs) {
       if (!job.enabled) continue;
       if (!job.nextRunAt) {
-        const next = nextOccurrenceSafe(job.cron, now);
-        job.nextRunAt = next ? next.toISOString() : undefined;
-        if (job.nextRunAt) changed = true;
+        if (job.oneShot && job.runAt) {
+          job.nextRunAt = job.runAt;
+          changed = true;
+        } else {
+          const next = nextOccurrenceSafe(job.cron, now, job.timezone);
+          job.nextRunAt = next ? next.toISOString() : undefined;
+          if (job.nextRunAt) changed = true;
+        }
         continue;
       }
       const dueAt = Date.parse(job.nextRunAt);
       if (!Number.isFinite(dueAt)) {
-        const next = nextOccurrenceSafe(job.cron, now);
-        job.nextRunAt = next ? next.toISOString() : undefined;
+        if (job.oneShot) {
+          job.enabled = false;
+          delete job.nextRunAt;
+        } else {
+          const next = nextOccurrenceSafe(job.cron, now, job.timezone);
+          job.nextRunAt = next ? next.toISOString() : undefined;
+        }
         changed = true;
         continue;
       }
       if (dueAt > nowMs) continue;
 
       // Advance the schedule BEFORE running so a long run can't retrigger.
-      const next = nextOccurrenceSafe(job.cron, now);
-      job.nextRunAt = next ? next.toISOString() : undefined;
+      if (job.oneShot) {
+        job.enabled = false;
+        delete job.nextRunAt;
+      } else {
+        const next = nextOccurrenceSafe(job.cron, now, job.timezone);
+        job.nextRunAt = next ? next.toISOString() : undefined;
+      }
       changed = true;
       if (this.active.has(job.id)) continue; // still busy: skip this occurrence
       this.enqueueRun(job, "schedule", now);
@@ -536,12 +684,14 @@ export class ScheduledJobsService {
     let result: ScheduledJobExecutionResult = {};
     let status: ScheduledJobRunStatus = "success";
     let runError: string | undefined;
+    let createdSessionId: string | undefined;
     try {
       result = await this.executor(clone(job), {
         runId,
         trigger,
         signal,
         onSessionCreated: (sessionId) => {
+          createdSessionId = sessionId;
           const entry = this.active.get(jobId);
           if (entry) entry.sessionId = sessionId;
         },
@@ -568,6 +718,7 @@ export class ScheduledJobsService {
 
     this.active.delete(jobId);
     const finishedAt = this.now();
+    const resolvedSessionId = result.sessionId || createdSessionId;
     const run: ScheduledJobRun = {
       id: runId,
       trigger,
@@ -575,7 +726,7 @@ export class ScheduledJobsService {
       finishedAt: finishedAt.toISOString(),
       durationMs: Math.max(0, finishedAt.getTime() - startedAt.getTime()),
       status,
-      ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+      ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
       ...(result.verification ? { verification: String(result.verification) } : {}),
       ...(result.response !== undefined
         ? { responsePreview: String(result.response).slice(0, SCHEDULED_JOB_LIMITS.previewChars) }
@@ -590,7 +741,7 @@ export class ScheduledJobsService {
       delete current.lastError;
       if (runError) current.lastError = runError;
       current.lastRunAt = startedIso;
-      if (result.sessionId) current.lastSessionId = result.sessionId;
+      if (resolvedSessionId) current.lastSessionId = resolvedSessionId;
       current.runCount = (current.runCount || 0) + 1;
       current.runs = [run, ...(current.runs || [])].slice(0, SCHEDULED_JOB_LIMITS.maxRuns);
       await this.safePersist();
@@ -598,6 +749,16 @@ export class ScheduledJobsService {
       try {
         this.onRunFinished?.(clone(current), clone(run));
       } catch { /* listeners are best-effort */ }
+      if (current.deliverTo && this.onDeliver) {
+        const body = status === "success"
+          ? String(result.response || "(completed with no text output)")
+          : String(runError || "Scheduled run failed.");
+        try {
+          await this.onDeliver(clone(current), clone(run), body);
+        } catch (err) {
+          console.error(`[scheduler] delivery failed for "${current.name}":`, errorMessage(err));
+        }
+      }
     }
   }
 
@@ -641,3 +802,13 @@ export class ScheduledJobsService {
 }
 
 export { RunQueueCancelledError };
+
+// Live singleton registration so agent tools (schedule_cronjob) can inspect
+// and mutate the active scheduler in Electron main or headless daemons.
+let activeScheduledJobsService: ScheduledJobsService | null = null;
+export function setActiveScheduledJobsService(service: ScheduledJobsService | null): void {
+  activeScheduledJobsService = service;
+}
+export function getActiveScheduledJobsService(): ScheduledJobsService | null {
+  return activeScheduledJobsService;
+}

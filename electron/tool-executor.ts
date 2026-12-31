@@ -66,7 +66,10 @@ export async function executePluginTool(
   if (!record || record.kind !== "tool") {
     return { ok: false, error: `Unknown tool "${id}".`, code: "validation" };
   }
-  const def = record.data as PluginToolDefinition;
+  const def = record.data as Partial<PluginToolDefinition> | undefined;
+  if (!def || typeof def.handler !== "function") {
+    return { ok: false, error: `Plugin tool "${toolName}" has no executable handler.`, code: "validation" };
+  }
 
   if (context.signal?.aborted) {
     return { ok: false, error: "Tool execution cancelled.", code: "cancelled" };
@@ -197,8 +200,10 @@ export function createPluginAgentTools(options: {
 
   for (const record of records) {
     const pluginId = record.owner;
+    if (pluginId === "builtin") continue;
     const toolName = record.name;
     const def = record.data as Partial<PluginToolDefinition> | undefined;
+    if (!def || typeof def.handler !== "function") continue;
 
     // Sanitize identifier to safe characters for LangChain / models [a-zA-Z0-9_]
     const safePluginId = pluginId.replace(/[^a-zA-Z0-9_]/g, "_");

@@ -32,8 +32,36 @@ export class DoomLoopError extends Error {
  * this; the three private copies here, in loop.ts, and in agent-service.ts
  * had begun to drift.
  */
+const FILESYSTEM_PATH_TOOLS = new Set([
+  "read_file",
+  "read_file_range",
+  "write_file",
+  "edit_file",
+  "delete",
+  "delete_file",
+  "ls",
+  "list_dir",
+  "glob",
+  "grep",
+  "search_files",
+  "view_image",
+  "create_deliverable",
+  "apply_patch",
+  "find_symbol_references",
+  "get_file_outline",
+  "move_file",
+  "lsp_diagnostics",
+  "lsp_definition",
+  "lsp_references",
+  "lsp_hover",
+  "lsp_rename",
+]);
+
+const SHELL_COMMAND_TOOLS = new Set(["execute", "run_command", "run_background"]);
+
 export function normalizeArgAliases(call: { name: string; args: any }): void {
   if (!call.args || typeof call.args !== "object") return;
+  if (!FILESYSTEM_PATH_TOOLS.has(call.name)) return;
   if ("filePath" in call.args && !("file_path" in call.args)) {
     call.args.file_path = call.args.filePath;
   }
@@ -44,26 +72,29 @@ export function normalizeArgAliases(call: { name: string; args: any }): void {
 
 export function normalizeToolCallArgs(call: { name: string; args: any }, projectRoot?: string): void {
   if (!call.args || typeof call.args !== "object") return;
+  if (call.name.startsWith("mcp__")) return;
   normalizeArgAliases(call);
   if (projectRoot) {
-    const pathKeys = [
-      "file_path",
-      "filePath",
-      "path",
-      "file",
-      "target",
-      "dirPath",
-      "dir_path",
-      "directory",
-      "search_path",
-      "searchPath",
-    ] as const;
-    for (const key of pathKeys) {
-      if (typeof call.args[key] === "string" && call.args[key]) {
-        call.args[key] = normalizeVirtualPath(call.args[key], projectRoot);
+    if (FILESYSTEM_PATH_TOOLS.has(call.name)) {
+      const pathKeys = [
+        "file_path",
+        "filePath",
+        "path",
+        "file",
+        "target",
+        "dirPath",
+        "dir_path",
+        "directory",
+        "search_path",
+        "searchPath",
+      ] as const;
+      for (const key of pathKeys) {
+        if (typeof call.args[key] === "string" && call.args[key]) {
+          call.args[key] = normalizeVirtualPath(call.args[key], projectRoot);
+        }
       }
     }
-    if (typeof call.args.command === "string") {
+    if (SHELL_COMMAND_TOOLS.has(call.name) && typeof call.args.command === "string") {
       call.args.command = normalizeCommandPaths(call.args.command, projectRoot);
     }
   }
@@ -293,16 +324,15 @@ export function loopPreventionMiddleware(options: {
             return blocked(`[RESEARCH TARGET BANNED]: '${targetKey.slice(2)}' failed or repeated ${repeatCount}x without progress — it is now banned for this run. Do NOT retry it. Switch to a different source or rephrased query and continue with the next plan item.`);
           }
           if (repeatCount === 2) {
+            if (researchBudget !== null) {
+              researchCallCount++;
+              if (researchCallCount > researchBudget) {
+                return `[SUPERVISOR INTERVENTION] The research budget for this task has been reached (${researchBudget} web lookups). Use the evidence already collected and take the next result-producing action. Do not perform another web search or page fetch unless it directly unblocks creation of the requested output.`;
+              }
+            }
             const result = await next(request);
             let currentContent = resultText(result);
             currentContent += `\n\n[Notice: You already fetched '${targetKey.slice(2)}'. If this result is not useful, do NOT fetch it again — try a different source URL or a rephrased query, or move to the next plan item.]`;
-            const budgetBlocked = researchBudget !== null && (() => {
-              researchCallCount++;
-              return researchCallCount > researchBudget;
-            })();
-            if (budgetBlocked) {
-              return `[SUPERVISOR INTERVENTION] The research budget for this task has been reached (${researchBudget} web lookups). Use the evidence already collected and take the next result-producing action. Do not perform another web search or page fetch unless it directly unblocks creation of the requested output.`;
-            }
             return withText(result, currentContent);
           }
         }

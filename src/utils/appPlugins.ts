@@ -69,6 +69,13 @@ export const APP_PLUGIN_META: Record<string, AppPluginMeta> = {
     extensions: [".pdf"],
     fileLabel: "PDF",
   },
+  design: {
+    appId: "design",
+    title: "Design Studio",
+    mcpServer: "design",
+    extensions: [".nxdesign.json", ".ndesign"],
+    fileLabel: "design",
+  },
 };
 
 export function getAppPluginMeta(appId?: string | null): AppPluginMeta | null {

@@ -1146,6 +1146,10 @@ button.danger:hover:not(:disabled) {
   animation: fadeIn var(--transition-fast) ease-out;
 }
 
+.confirm-layer {
+  z-index: 1100;
+}
+
 .modal-dialog,
 .modal-card {
   background-color: var(--bg-surface-elevated);

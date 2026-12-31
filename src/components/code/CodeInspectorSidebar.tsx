@@ -1,7 +1,6 @@
 import React, { useState } from "react";
 import {
   Search,
-  MoreVertical,
   GitBranch,
   FileCode2,
   Terminal,
@@ -13,7 +12,9 @@ import {
   CheckCircle2,
   CircleDot,
   Circle,
+  Folder,
   FolderOpen,
+  Gauge,
 } from "lucide-react";
 
 export interface InspectorTask {
@@ -33,11 +34,13 @@ export interface CodeInspectorSidebarProps {
   tasks: InspectorTask[];
   goals: InspectorGoal[];
   onOpenDiff?: () => void;
+  onOpenFiles?: () => void;
   onOpenEditor?: () => void;
   onOpenTerminal?: () => void;
   onOpenBrowser: () => void;
   onOpenMemory?: () => void;
   onOpenArtifacts?: () => void;
+  onOpenContext?: () => void;
   artifactsCount?: number;
   onNavigateUrl: (url: string) => void;
   onOpenAllDaemons: () => void;
@@ -47,11 +50,13 @@ export const CodeInspectorSidebar: React.FC<CodeInspectorSidebarProps> = ({
   tasks,
   goals,
   onOpenDiff,
+  onOpenFiles,
   onOpenEditor,
   onOpenTerminal,
   onOpenBrowser,
   onOpenMemory,
   onOpenArtifacts,
+  onOpenContext,
   artifactsCount,
   onNavigateUrl,
   onOpenAllDaemons,
@@ -96,9 +101,6 @@ export const CodeInspectorSidebar: React.FC<CodeInspectorSidebarProps> = ({
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
         />
-        <button type="button" className="inspector-menu-btn" title="Options">
-          <MoreVertical size={13} />
-        </button>
       </form>
 
       {/* Quick Action Navigation Buttons */}
@@ -112,6 +114,18 @@ export const CodeInspectorSidebar: React.FC<CodeInspectorSidebarProps> = ({
           >
             <GitBranch size={14} className="inspector-action-icon" />
             <span>Review</span>
+          </button>
+        )}
+
+        {onOpenFiles && (
+          <button
+            type="button"
+            className="inspector-action-item"
+            onClick={onOpenFiles}
+            title="Browse workspace files"
+          >
+            <Folder size={14} className="inspector-action-icon" />
+            <span>Files</span>
           </button>
         )}
 
@@ -170,6 +184,18 @@ export const CodeInspectorSidebar: React.FC<CodeInspectorSidebarProps> = ({
           >
             <FolderOpen size={14} className="inspector-action-icon" />
             <span>Artifacts{typeof artifactsCount === "number" && artifactsCount > 0 ? ` (${artifactsCount})` : ""}</span>
+          </button>
+        )}
+
+        {onOpenContext && (
+          <button
+            type="button"
+            className="inspector-action-item"
+            onClick={onOpenContext}
+            title="Context window usage, cache hits, and breakdown"
+          >
+            <Gauge size={14} className="inspector-action-icon" />
+            <span>Context</span>
           </button>
         )}
       </div>

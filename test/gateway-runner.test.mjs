@@ -43,7 +43,7 @@ function makeHarness(options = {}) {
     homeMemoryUpdates: [],
   };
   const deps = {
-    listProviders: async () => [provider],
+    listProviders: async () => options.providers ?? [provider],
     listProjects: async () => (options.projects ?? [project]),
     upsertProject: async (input) => {
       records.upserted.push(input);
@@ -459,4 +459,231 @@ test("gateway runner: home follow-up reuses the Home conversation history; stale
   });
   assert.equal(stale.createdSession, true);
   assert.equal(stale.sessionId, "home-sess-1");
+});
+
+test("gateway runner: follows active Nexus selected model (defaultProviderId/defaultModel/defaultEffort) in both Home and Code modes", async () => {
+  const providers = [
+    { id: "prov-first", label: "First", provider: "openai", apiKey: "sk-1", models: ["first-a", "first-b"] },
+    { id: "prov-selected", label: "Selected", provider: "anthropic", apiKey: "sk-2", models: ["claude-sonnet", "claude-opus"] },
+  ];
+  const h = makeHarness({
+    providers,
+    appSettings: {
+      defaultProviderId: "prov-selected",
+      defaultModel: "claude-opus",
+      defaultEffort: "high",
+    },
+  });
+  const runner = createGatewayRunner(h.deps);
+
+  // Home turn with no channel override uses the active Nexus selection.
+  await runner(input({ agentMode: "home", projectId: undefined, projectRoot: undefined, providerId: undefined, model: undefined }), {
+    signal: new AbortController().signal,
+  });
+  assert.equal(h.records.runOptions[0].settings.provider.id, "prov-selected");
+  assert.equal(h.records.runOptions[0].settings.model, "claude-opus");
+  assert.equal(h.records.runOptions[0].settings.effort, "high");
+  assert.deepEqual(h.records.homeUpdated[0].patch.model, { providerId: "prov-selected", model: "claude-opus", effort: "high" });
+
+  // Code turn with no channel override uses the active Nexus selection.
+  await runner(input({ agentMode: "code", providerId: undefined, model: undefined }), {
+    signal: new AbortController().signal,
+  });
+  assert.equal(h.records.runOptions[1].settings.provider.id, "prov-selected");
+  assert.equal(h.records.runOptions[1].settings.model, "claude-opus");
+  assert.equal(h.records.runOptions[1].settings.effort, "high");
+  assert.deepEqual(h.records.updated[0].patch.model, { providerId: "prov-selected", model: "claude-opus", effort: "high" });
+});
+
+test("gateway runner: explicit channel providerId/model override wins over active Nexus selection", async () => {
+  const providers = [
+    { id: "prov-first", label: "First", provider: "openai", apiKey: "sk-1", models: ["first-a", "first-b"] },
+    { id: "prov-selected", label: "Selected", provider: "anthropic", apiKey: "sk-2", models: ["claude-sonnet", "claude-opus"] },
+  ];
+  const h = makeHarness({
+    providers,
+    appSettings: {
+      defaultProviderId: "prov-selected",
+      defaultModel: "claude-opus",
+      defaultEffort: "high",
+    },
+  });
+  const runner = createGatewayRunner(h.deps);
+
+  await runner(input({ agentMode: "home", projectId: undefined, projectRoot: undefined, providerId: "prov-first", model: "first-b" }), {
+    signal: new AbortController().signal,
+  });
+  assert.equal(h.records.runOptions[0].settings.provider.id, "prov-first");
+  assert.equal(h.records.runOptions[0].settings.model, "first-b");
+  assert.equal(h.records.runOptions[0].settings.effort, undefined);
+});
+
+test("gateway runner: falls back to session.model when defaultProviderId is disabled/missing, then to first usable provider", async () => {
+  const providers = [
+    { id: "prov-first", label: "First", provider: "openai", apiKey: "sk-1", models: ["first-a"] },
+    { id: "prov-sess", label: "SessionProv", provider: "google", apiKey: "sk-2", models: ["gemini-2.5-pro", "gemini-2.5-flash"] },
+    { id: "prov-off", label: "Disabled", provider: "openai", apiKey: "sk-3", enabled: false, models: ["off-model"] },
+  ];
+  const existing = {
+    id: "home-with-model",
+    title: "Existing",
+    memory: "",
+    model: { providerId: "prov-sess", model: "gemini-2.5-flash", effort: "low" },
+    messages: [{ role: "user", text: "hi" }],
+  };
+  const h = makeHarness({
+    providers,
+    appSettings: { defaultProviderId: "prov-off", defaultModel: "off-model" },
+    getHomeSession: async (id) => (id === "home-with-model" ? existing : null),
+  });
+  const runner = createGatewayRunner(h.deps);
+
+  // Disabled defaultProviderId falls back gracefully to bound session.model.
+  await runner(input({ agentMode: "home", projectId: undefined, projectRoot: undefined, sessionId: "home-with-model", providerId: undefined, model: undefined }), {
+    signal: new AbortController().signal,
+  });
+  assert.equal(h.records.runOptions[0].settings.provider.id, "prov-sess");
+  assert.equal(h.records.runOptions[0].settings.model, "gemini-2.5-flash");
+  assert.equal(h.records.runOptions[0].settings.effort, "low");
+
+  // With no valid defaultProviderId and no session model, falls back to first usable provider.
+  await runner(input({ agentMode: "home", projectId: undefined, projectRoot: undefined, providerId: undefined, model: undefined }), {
+    signal: new AbortController().signal,
+  });
+  assert.equal(h.records.runOptions[1].settings.provider.id, "prov-first");
+  assert.equal(h.records.runOptions[1].settings.model, "first-a");
+});
+
+test("gateway runner: keyless local providers (ollama and loopback custom baseUrl) are usable; unkeyed remote and disabled ollama are rejected", async () => {
+  const providers = [
+    { id: "ollama-local", label: "Ollama", provider: "ollama", apiKey: "", models: ["qwen3-coder", "llama3.3"] },
+    { id: "lmstudio", label: "LM Studio", provider: "custom", apiKey: "", baseUrl: "http://127.0.0.1:1234/v1", models: ["local-model"] },
+    { id: "remote-empty", label: "Remote", provider: "openai", apiKey: "", models: ["gpt-5"] },
+    { id: "ollama-off", label: "Ollama Off", provider: "ollama", apiKey: "", enabled: false, models: ["qwen3-coder"] },
+  ];
+  const h = makeHarness({
+    providers,
+    appSettings: { defaultProviderId: "ollama-local", defaultModel: "llama3.3" },
+  });
+  const runner = createGatewayRunner(h.deps);
+
+  // Explicit ollama with empty apiKey works.
+  await runner(input({ agentMode: "home", projectId: undefined, projectRoot: undefined, providerId: "ollama-local", model: "qwen3-coder" }), {
+    signal: new AbortController().signal,
+  });
+  assert.equal(h.records.runOptions[0].settings.provider.id, "ollama-local");
+  assert.equal(h.records.runOptions[0].settings.model, "qwen3-coder");
+
+  // Default ollama with empty apiKey works.
+  await runner(input({ agentMode: "home", projectId: undefined, projectRoot: undefined, providerId: undefined, model: undefined }), {
+    signal: new AbortController().signal,
+  });
+  assert.equal(h.records.runOptions[1].settings.provider.id, "ollama-local");
+  assert.equal(h.records.runOptions[1].settings.model, "llama3.3");
+
+  // Explicit loopback custom endpoint with empty apiKey works.
+  await runner(input({ agentMode: "home", projectId: undefined, projectRoot: undefined, providerId: "lmstudio", model: "local-model" }), {
+    signal: new AbortController().signal,
+  });
+  assert.equal(h.records.runOptions[2].settings.provider.id, "lmstudio");
+  assert.equal(h.records.runOptions[2].settings.model, "local-model");
+
+  // Unkeyed remote provider is still rejected.
+  await assert.rejects(
+    () => runner(input({ agentMode: "home", projectId: undefined, projectRoot: undefined, providerId: "remote-empty" }), {
+      signal: new AbortController().signal,
+    }),
+    /remote-empty.*missing, disabled, or has no API key/i,
+  );
+
+  // Disabled ollama provider is still rejected.
+  await assert.rejects(
+    () => runner(input({ agentMode: "home", projectId: undefined, projectRoot: undefined, providerId: "ollama-off" }), {
+      signal: new AbortController().signal,
+    }),
+    /ollama-off.*missing, disabled, or has no API key/i,
+  );
+});
+
+test("gateway runner: extracts inbound files, collects generated/linked artifacts, and deduplicates sent files", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const os = await import("node:os");
+  const pathMod = await import("node:path");
+  const homeDir = await mkdtemp(pathMod.join(os.tmpdir(), "gw-runner-art-"));
+  const chartFile = pathMod.join(homeDir, "chart.png");
+  const reportFile = pathMod.join(homeDir, "report.pdf");
+  const alreadySentFile = pathMod.join(homeDir, "sent.png");
+  await writeFile(chartFile, Buffer.from("png-bytes"));
+  await writeFile(reportFile, Buffer.from("pdf-bytes"));
+  await writeFile(alreadySentFile, Buffer.from("sent-bytes"));
+
+  const h = makeHarness({
+    deps: {
+      ensureHomeDir: async () => homeDir,
+      runProjectAgent: async (runOptions) => {
+        h.records.runOptions.push(runOptions);
+        runOptions.onEvent({
+          type: "artifact",
+          text: "Generated chart",
+          artifact: { filename: "chart.png", path: chartFile },
+        });
+        runOptions.onEvent({
+          type: "artifact",
+          text: "Already sent",
+          artifact: { filename: "sent.png", path: alreadySentFile },
+        });
+        runOptions.gatewayContext?.onFileSent?.(alreadySentFile);
+        return {
+          response: "Here are your files: ![Chart](chart.png) and [Report](report.pdf) and ![Sent](sent.png).",
+          verification: "passed",
+        };
+      },
+    },
+  });
+
+  try {
+    const runner = createGatewayRunner(h.deps);
+    const result = await runner(
+      input({
+        agentMode: "home",
+        projectId: undefined,
+        projectRoot: undefined,
+        channelKind: "telegram",
+        attachments: [
+          {
+            kind: "file",
+            filename: "data.json",
+            mimeType: "application/json",
+            dataBase64: Buffer.from('{"ok":true}').toString("base64"),
+            size: 11,
+          },
+          {
+            kind: "image",
+            filename: "shot.png",
+            mimeType: "image/png",
+            dataBase64: Buffer.from("img").toString("base64"),
+            size: 3,
+          },
+        ],
+      }),
+      { signal: new AbortController().signal },
+    );
+
+    const runOpts = h.records.runOptions[0];
+    assert.equal(runOpts.layoutVisuals, "simple");
+    assert.equal(runOpts.gatewayContext.kind, "telegram");
+    assert.equal(runOpts.attachmentDocs.length, 1);
+    assert.equal(runOpts.attachmentDocs[0].name, "data.json");
+    assert.equal(runOpts.attachmentDocs[0].text, '{"ok":true}');
+    assert.equal(runOpts.importableAttachments.length, 2);
+    assert.equal(runOpts.images.length, 1);
+
+    assert.ok(Array.isArray(result.artifacts));
+    const names = result.artifacts.map((a) => a.filename).sort();
+    assert.deepEqual(names, ["chart.png", "report.pdf"], "must deduplicate chart.png and exclude already-sent sent.png");
+    assert.equal(result.artifacts.find((a) => a.filename === "chart.png")?.kind, "photo");
+    assert.equal(result.artifacts.find((a) => a.filename === "report.pdf")?.kind, "document");
+  } finally {
+    await rm(homeDir, { recursive: true, force: true }).catch(() => undefined);
+  }
 });

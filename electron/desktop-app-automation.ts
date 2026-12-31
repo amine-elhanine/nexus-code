@@ -3,16 +3,19 @@
 // Connected desktop apps are meant to be used BY THE AGENT to do tasks — not
 // opened by the user to work in manually. This pure module is the single
 // source of truth for HOW the agent drives each connected app:
-//   - mcp    : document apps driven through their MCP tools (mcp__<server>__*)
-//   - cli    : CLI-automatable apps / coding-agent CLIs run headlessly
-//   - script : apps driven by running a batch script (Blender, FreeCAD)
-//   - web    : web apps opened inside Nexus's built-in Browser drawer
-//   - viewer : no headless task API — only hand-off via open_in_app
+//   - mcp          : built-in document apps driven through in-process MCP tools (mcp__<server>__*)
+//   - external-mcp : apps driven through real external MCP servers (Notion, GitHub, Slack, Discord, Postman, Docker, Zotero)
+//   - cli          : CLI-automatable apps / coding-agent CLIs run headlessly
+//   - script       : apps driven by running a batch script (Blender, FreeCAD, GIMP)
+//   - web          : browser-only web apps opened inside Nexus's built-in Browser drawer (LinkedIn)
+//   - viewer       : no headless task API — only hand-off via open_in_app
 //
 // No Electron/store imports here so unit tests, the agent tool, and the
 // connected-apps prompt builder can all share it.
 
-export type AppAutomationKind = "mcp" | "cli" | "script" | "web" | "viewer";
+import { getAppExternalMcpSpec, type DesktopAppExternalMcpStatus } from "./app-mcp-presets.js";
+
+export type AppAutomationKind = "mcp" | "external-mcp" | "cli" | "script" | "web" | "viewer";
 
 export interface AppAutomationActionInfo {
   action: string;
@@ -35,6 +38,7 @@ export const APP_MCP_SERVERS: Record<string, string> = {
   powerpoint: "presentations",
   obsidian: "notes",
   pdf: "pdf",
+  design: "design",
 };
 
 /** CLI coding-agent CLIs: non-interactive one-shot invocation for a prompt. */
@@ -48,9 +52,8 @@ const CLI_AGENT_RECIPES: Record<string, { bin: string; argv: (prompt: string) =>
   pi: { bin: "pi", argv: (prompt) => ["-p", prompt], label: "Pi Coding Agent" },
 };
 
-/** Web apps the agent can open inside the built-in Browser drawer. */
+/** Browser-only web apps the agent can open inside the built-in Browser drawer. */
 export const APP_WEB_URLS: Record<string, string> = {
-  figma: "https://www.figma.com/files/",
   linkedin: "https://www.linkedin.com/feed/",
 };
 
@@ -84,7 +87,7 @@ export function getAppAutomationInfo(appId: string): AppAutomationInfo | null {
     return {
       kind: "cli",
       summary: "headless coding-agent CLI — run a task prompt and read its result",
-      actions: [{ action: "prompt", description: "Run the ${label} CLI headlessly (non-interactive) on a task prompt in the workspace" }],
+      actions: [{ action: "prompt", description: `Run the ${cliAgent.label} CLI headlessly (non-interactive) on a task prompt in the workspace` }],
       usage: `automate_app({ app: "${id}", action: "prompt", prompt: "…" })`,
     };
   }
@@ -124,6 +127,14 @@ export function getAppAutomationInfo(appId: string): AppAutomationInfo | null {
       usage: `automate_app({ app: "freecad", action: "script", script: "scripts/model.py" })`,
     };
   }
+  if (id === "gimp") {
+    return {
+      kind: "script",
+      summary: "headless GIMP batch scripting (gimp -i -b)",
+      actions: [{ action: "batch", description: "Run a GIMP Script-Fu / Python-Fu batch expression headlessly" }],
+      usage: `automate_app({ app: "gimp", action: "batch", script: "(gimp-message \\"ok\\")" })`,
+    };
+  }
   if (id === "vscode") {
     return {
       kind: "cli",
@@ -133,6 +144,16 @@ export function getAppAutomationInfo(appId: string): AppAutomationInfo | null {
         { action: "diff", description: "Open a side-by-side diff of two files in VS Code" },
       ],
       usage: `automate_app({ app: "vscode", action: "open", path: "src/App.tsx" })`,
+    };
+  }
+
+  const extMcp = getAppExternalMcpSpec(id);
+  if (extMcp) {
+    return {
+      kind: "external-mcp",
+      summary: `MCP server \`mcp__${extMcp.serverName}__*\` — the agent calls its MCP tools directly (no browser automation)`,
+      actions: [],
+      usage: `mcp__${extMcp.serverName}__* tools`,
     };
   }
 
@@ -155,16 +176,28 @@ export function getAppAutomationInfo(appId: string): AppAutomationInfo | null {
 }
 
 /** One-line, prompt-friendly description of how the agent uses an app. */
-export function describeAppAutomationLine(appId: string): string {
+export function describeAppAutomationLine(appId: string, externalMcp?: DesktopAppExternalMcpStatus): string {
   const info = getAppAutomationInfo(appId);
   if (!info) return "";
   if (info.kind === "mcp") {
     const server = APP_MCP_SERVERS[String(appId).toLowerCase()];
     return `agent uses it directly via MCP tools (mcp__${server}__*): open/read/edit documents itself with mcp__${server}__open_document — no manual sidebar step needed`;
   }
+  if (info.kind === "external-mcp") {
+    const spec = getAppExternalMcpSpec(appId);
+    const serverName = externalMcp?.serverName || spec?.serverName || String(appId).toLowerCase();
+    if (externalMcp && (!externalMcp.configured || !externalMcp.enabled)) {
+      return `MCP server (${serverName}) needs setup — ${externalMcp.setupHint}`;
+    }
+    return `agent uses it directly via MCP tools (mcp__${serverName}__*) — do NOT drive it via browser`;
+  }
   if (info.kind === "viewer") return "agent can open files in it via open_in_app (no headless task API)";
   if (info.kind === "web") return `agent opens it inside the built-in Browser via ${info.usage} then drives it with browser_inspect/browser_act`;
-  return `agent uses it itself via ${info.usage}`;
+  const extraMcp =
+    String(appId).toLowerCase() === "blender" && externalMcp?.enabled && externalMcp?.configured
+      ? ` (or live MCP tools mcp__${externalMcp.serverName}__*)`
+      : "";
+  return `agent uses it itself via ${info.usage}${extraMcp}`;
 }
 
 export function getAppAutomationKind(appId: string): AppAutomationKind {
@@ -218,6 +251,7 @@ function resolveExecutable(appId: string, installedPath: string | undefined, pla
   if (appId === "libreoffice") return installed || (platform === "win32" ? "soffice.exe" : "soffice");
   if (appId === "inkscape") return installed || (platform === "win32" ? "inkscape.exe" : "inkscape");
   if (appId === "blender") return installed || (platform === "win32" ? "blender.exe" : "blender");
+  if (appId === "gimp") return installed || (platform === "win32" ? "gimp-3.0.exe" : "gimp");
   if (appId === "freecad") {
     if (platform === "win32") {
       if (installed && /FreeCAD\.exe$/i.test(installed)) return installed.replace(/FreeCAD\.exe$/i, "FreeCADCmd.exe");
@@ -311,6 +345,18 @@ export function buildAppAutomationCommand(input: AppAutomationBuildInput): AppAu
     return { ok: true, command, args, cwd: projectRoot, display: formatCommandDisplay(command, args) };
   }
 
+  if (appId === "gimp") {
+    if (action !== "batch") {
+      return { ok: false, error: `Unsupported action "${input.action}" for GIMP. Available actions: batch.` };
+    }
+    const expr = String(input.script || input.prompt || "").trim();
+    if (!expr) return { ok: false, error: 'Action "batch" needs a GIMP Script-Fu / Python-Fu batch expression in `script`.' };
+    if (expr.length > 20_000) return { ok: false, error: "The batch script expression is too long (max 20000 characters)." };
+    const command = resolveExecutable(appId, input.installedPath, platform);
+    const args = ["-i", "-b", expr, "-b", "(gimp-quit 0)"];
+    return { ok: true, command, args, cwd: projectRoot, display: formatCommandDisplay(command, args) };
+  }
+
   if (appId === "vscode") {
     const command = resolveExecutable(appId, input.installedPath, platform);
     if (action === "open") {
@@ -331,6 +377,13 @@ export function buildAppAutomationCommand(input: AppAutomationBuildInput): AppAu
 
   const info = getAppAutomationInfo(appId);
   if (!info) return { ok: false, error: `No automation recipe for app "${input.appId}".` };
+  if (info.kind === "external-mcp") {
+    const spec = getAppExternalMcpSpec(appId);
+    return {
+      ok: false,
+      error: `${input.appId} is driven by its MCP server (mcp__${spec?.serverName || appId}__*), not a CLI command.`,
+    };
+  }
   if (info.kind === "web") return { ok: false, error: `${input.appId} is a web app — open it in the built-in Browser with action "browse" instead.` };
   return { ok: false, error: `${input.appId} does not support headless automation (${info.summary}).` };
 }

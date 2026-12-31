@@ -75,7 +75,7 @@ function openAiBaseFor(config: ClientProviderConfig): string {
 // Providers with a built-in wire protocol / default base URL. Everything else
 // (plugins, ad-hoc gateways) must supply an explicit baseUrl.
 const BUILTIN_PROVIDERS = new Set([
-  "openai", "anthropic", "google", "azure", "custom", "ollama",
+  "openai", "anthropic", "google", "azure", "bedrock", "custom", "ollama",
   "together", "fireworks", "openrouter", "tokenrouter", "deepseek", "groq",
   "xai", "mistral", "opencode-zen", "zai", "moonshot", "nvidia", "mimo",
   "minimax", "qwen", "cerebras",
@@ -106,6 +106,18 @@ export async function createChatClient(config: ClientProviderConfig, modelName: 
     extraHeaders: zenHeaders,
     ...(reasoning ? { defaultReasoningEffort: reasoning } : {}),
   };
+
+  if (provider === "azure") {
+    const isUrl = Boolean(config.baseUrl && /^https?:\/\//i.test(config.baseUrl));
+    return createOpenAICompatClient({
+      ...common,
+      baseUrl: config.baseUrl || "",
+      apiKey: key,
+      protocol: endpoint === "responses" ? "responses" : "chat",
+      azure: { endpointOrInstance: config.baseUrl || "", isFullUrl: isUrl, apiVersion: "2024-10-21" },
+      reasoningStyle: "effort",
+    });
+  }
 
   if (endpoint === "responses") {
     return createOpenAICompatClient({
@@ -161,16 +173,6 @@ export async function createChatClient(config: ClientProviderConfig, modelName: 
     }
     case "google":
       return createGoogleClient({ ...common, baseUrl: config.baseUrl?.trim(), apiKey: key });
-    case "azure": {
-      const isUrl = Boolean(config.baseUrl && /^https?:\/\//i.test(config.baseUrl));
-      return createOpenAICompatClient({
-        ...common,
-        baseUrl: config.baseUrl || "",
-        apiKey: key,
-        azure: { endpointOrInstance: config.baseUrl || "", isFullUrl: isUrl, apiVersion: "2024-10-21" },
-        reasoningStyle: "effort",
-      });
-    }
     case "bedrock":
       throw new Error("AWS Bedrock support is deferred in the self-built provider layer. Configure an OpenAI-compatible or Anthropic-compatible endpoint instead.");
     case "ollama": {

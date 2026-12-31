@@ -286,6 +286,7 @@ export function applySearchReplaceBlocks(original: string, updateBody: string): 
 }
 
 export function applyUnifiedDiffHunks(original: string, updateBody: string): string | null {
+  updateBody = String(updateBody ?? "").replace(/\r\n/g, "\n");
   if (!/^@@ -\d+/m.test(updateBody)) return null;
 
   const hunkRegex = /@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@[^\n]*\n([\s\S]*?)(?=(?:\n@@ -|\n\*\*\*|$))/g;
@@ -469,19 +470,42 @@ export function createEditTools(projectRoot: string, options: { attachedImages?:
           }
           return { ...op, file: cleanFile, targetPath: await safePath(projectRoot, op.file) };
         }));
+        const virtualExists = new Map<string, boolean>();
+        const virtualModified = new Set<string>();
+        const checkExists = (p: string): boolean => {
+          const hit = virtualExists.get(p);
+          return hit !== undefined ? hit : Boolean(snapshots.get(p)?.existed);
+        };
         for (const op of resolvedOps) {
           if (op.kind === "move") {
             await snapshot(op.fromPath);
             await snapshot(op.toPath);
-            if (!snapshots.get(op.fromPath)!.existed) throw new Error(`Cannot move missing file: ${op.from}`);
-            if (snapshots.get(op.toPath)!.existed) throw new Error(`Move target already exists: ${op.to}`);
+            if (!checkExists(op.fromPath)) throw new Error(`Cannot move missing file: ${op.from}`);
+            if (checkExists(op.toPath)) throw new Error(`Move target already exists: ${op.to}`);
+            virtualExists.set(op.fromPath, false);
+            virtualExists.set(op.toPath, true);
+            virtualModified.add(op.fromPath);
+            virtualModified.add(op.toPath);
           } else {
             await snapshot(op.targetPath);
-            if (op.kind === "add" && snapshots.get(op.targetPath)!.existed) throw new Error(`Cannot add over existing file: ${op.file}`);
-            if (op.kind === "update" && !snapshots.get(op.targetPath)!.existed) throw new Error(`Cannot update missing file: ${op.file}`);
-            if (op.kind === "update" && op.expectedHash) {
-              const actualHash = crypto.createHash("sha256").update(snapshots.get(op.targetPath)!.content!).digest("hex");
-              if (actualHash !== op.expectedHash) throw new Error(`Stale update rejected for ${op.file}: expected sha256 ${op.expectedHash}, found ${actualHash}`);
+            if (op.kind === "add") {
+              if (checkExists(op.targetPath)) throw new Error(`Cannot add over existing file: ${op.file}`);
+              virtualExists.set(op.targetPath, true);
+              virtualModified.add(op.targetPath);
+            } else if (op.kind === "update") {
+              if (!checkExists(op.targetPath)) throw new Error(`Cannot update missing file: ${op.file}`);
+              if (op.expectedHash) {
+                const snapContent = snapshots.get(op.targetPath)?.content;
+                if (virtualModified.has(op.targetPath) || !snapContent) {
+                  throw new Error(`Stale update rejected for ${op.file}: file was created or modified earlier in the patch`);
+                }
+                const actualHash = crypto.createHash("sha256").update(snapContent).digest("hex");
+                if (actualHash !== op.expectedHash) throw new Error(`Stale update rejected for ${op.file}: expected sha256 ${op.expectedHash}, found ${actualHash}`);
+              }
+              virtualModified.add(op.targetPath);
+            } else if (op.kind === "delete") {
+              virtualExists.set(op.targetPath, false);
+              virtualModified.add(op.targetPath);
             }
           }
         }
@@ -490,14 +514,20 @@ export function createEditTools(projectRoot: string, options: { attachedImages?:
         for (const op of resolvedOps) {
           if (op.kind === "delete") {
             await fs.rm(op.targetPath, { force: true });
+            updatedBuffers.delete(op.targetPath);
             applied.push(`deleted ${op.file}`);
           } else if (op.kind === "move") {
             await fs.mkdir(path.dirname(op.toPath), { recursive: true });
             await fs.rename(op.fromPath, op.toPath);
+            const movedContent = updatedBuffers.get(op.fromPath) ?? snapshots.get(op.fromPath)?.content?.toString("utf8");
+            updatedBuffers.delete(op.fromPath);
+            if (movedContent !== undefined) updatedBuffers.set(op.toPath, movedContent);
             applied.push(`moved ${op.from} -> ${op.to}`);
           } else if (op.kind === "add") {
             await fs.mkdir(path.dirname(op.targetPath), { recursive: true });
-            await fs.writeFile(op.targetPath, op.body.replace(/\s+$/, "") + "\n", "utf8");
+            const addedContent = op.body.replace(/\s+$/, "") + "\n";
+            await fs.writeFile(op.targetPath, addedContent, "utf8");
+            updatedBuffers.set(op.targetPath, addedContent);
             applied.push(`added ${op.file}`);
           } else {
             await fs.mkdir(path.dirname(op.targetPath), { recursive: true });
@@ -544,20 +574,26 @@ export function createEditTools(projectRoot: string, options: { attachedImages?:
         const match = source.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
         if (!match) return "Attachment import failed: the selected attachment is not an available image file.";
         const destination = await safePath(projectRoot, targetPath);
-        try { await fs.access(destination); return `Attachment import refused: ${targetPath} already exists.`; } catch { /* new file */ }
-        const data = Buffer.from(match[2], "base64");
-        if (!data.length || data.length > 20 * 1024 * 1024) return "Attachment import failed: image is empty or larger than 20 MB.";
-        const ext = match[1].toLowerCase().replace("jpeg", "jpg");
-        if (!/^[a-z0-9]+$/.test(ext)) return "Attachment import failed: unsupported image type.";
-        const finalPath = destination.includes(".") ? destination : `${destination}.${ext}`;
-        const relDest = path.relative(path.resolve(projectRoot), finalPath).replace(/\\/g, "/");
-        if (options.beforeEdit) {
-          const denial = await options.beforeEdit({ tool: "import_attached_image", files: [relDest] });
-          if (denial) return denial;
+        try {
+          const data = Buffer.from(match[2], "base64");
+          if (!data.length || data.length > 20 * 1024 * 1024) return "Attachment import failed: image is empty or larger than 20 MB.";
+          const ext = match[1].toLowerCase().replace("jpeg", "jpg");
+          if (!/^[a-z0-9]+$/.test(ext)) return "Attachment import failed: unsupported image type.";
+          const finalPath = path.basename(destination).includes(".") ? destination : `${destination}.${ext}`;
+          try { await fs.access(finalPath); return `Attachment import refused: ${path.relative(path.resolve(projectRoot), finalPath).replace(/\\/g, "/")} already exists.`; } catch { /* new file */ }
+          const relDest = path.relative(path.resolve(projectRoot), finalPath).replace(/\\/g, "/");
+          const blocked = getBlockedStatePathReason(relDest, projectRoot);
+          if (blocked) return blocked;
+          if (options.beforeEdit) {
+            const denial = await options.beforeEdit({ tool: "import_attached_image", files: [relDest] });
+            if (denial) return denial;
+          }
+          await fs.mkdir(path.dirname(finalPath), { recursive: true });
+          await fs.writeFile(finalPath, data, { flag: "wx" });
+          return `Imported attached image ${index} to ${relDest}.`;
+        } catch (error) {
+          return `Attachment import failed: ${error instanceof Error ? error.message : String(error)}`;
         }
-        await fs.mkdir(path.dirname(finalPath), { recursive: true });
-        await fs.writeFile(finalPath, data, { flag: "wx" });
-        return `Imported attached image ${index} to ${relDest}.`;
       },
       {
         name: "import_attached_image",
@@ -579,22 +615,28 @@ export function createEditTools(projectRoot: string, options: { attachedImages?:
         if (!parsed) return "Attachment import failed: the selected attachment is not available.";
         if (!parsed.data.length || parsed.data.length > 20 * 1024 * 1024) return "Attachment import failed: file is empty or larger than 20 MB.";
         const destination = await safePath(projectRoot, targetPath);
-        try { await fs.access(destination); return `Attachment import refused: ${targetPath} already exists.`; } catch { /* new file */ }
-        let finalPath = destination;
-        if (!path.basename(destination).includes(".")) {
-          const fromName = (parsed.suggestedName.split(".").pop() || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
-          const fromMime = ATTACH_IMPORT_EXT_BY_MIME[parsed.mime];
-          const ext = /^[a-z0-9]{1,10}$/.test(fromName) ? fromName : fromMime || "bin";
-          finalPath = `${destination}.${ext}`;
+        try {
+          let finalPath = destination;
+          if (!path.basename(destination).includes(".")) {
+            const fromName = (parsed.suggestedName.split(".").pop() || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+            const fromMime = ATTACH_IMPORT_EXT_BY_MIME[parsed.mime];
+            const ext = /^[a-z0-9]{1,10}$/.test(fromName) ? fromName : fromMime || "bin";
+            finalPath = `${destination}.${ext}`;
+          }
+          try { await fs.access(finalPath); return `Attachment import refused: ${path.relative(path.resolve(projectRoot), finalPath).replace(/\\/g, "/")} already exists.`; } catch { /* new file */ }
+          const relDest = path.relative(path.resolve(projectRoot), finalPath).replace(/\\/g, "/");
+          const blocked = getBlockedStatePathReason(relDest, projectRoot);
+          if (blocked) return blocked;
+          if (options.beforeEdit) {
+            const denial = await options.beforeEdit({ tool: "import_attachment", files: [relDest] });
+            if (denial) return denial;
+          }
+          await fs.mkdir(path.dirname(finalPath), { recursive: true });
+          await fs.writeFile(finalPath, parsed.data, { flag: "wx" });
+          return `Imported attachment ${index} (${parsed.suggestedName}) to ${relDest}.`;
+        } catch (error) {
+          return `Attachment import failed: ${error instanceof Error ? error.message : String(error)}`;
         }
-        const relDest = path.relative(path.resolve(projectRoot), finalPath).replace(/\\/g, "/");
-        if (options.beforeEdit) {
-          const denial = await options.beforeEdit({ tool: "import_attachment", files: [relDest] });
-          if (denial) return denial;
-        }
-        await fs.mkdir(path.dirname(finalPath), { recursive: true });
-        await fs.writeFile(finalPath, parsed.data, { flag: "wx" });
-        return `Imported attachment ${index} (${parsed.suggestedName}) to ${relDest}.`;
       },
       {
         name: "import_attachment",
@@ -635,16 +677,22 @@ export function createQuestionTool(onAsk?: (questions: Array<{ header: string; q
           .map((q) => ({ header: q.header || "Question", question: q.question, options: (q.options || []).slice(0, 6) }));
         if (!normalized.length) return "No questions provided.";
         let answer: string | null | void = null;
+        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           const pending = onAsk?.(normalized);
           answer = pending instanceof Promise
             ? await Promise.race([
                 pending,
-                new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+                new Promise<null>((resolve) => {
+                  timer = setTimeout(() => resolve(null), timeoutMs);
+                  timer.unref?.();
+                }),
               ])
             : pending;
         } catch {
           answer = null;
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
         }
         if (typeof answer === "string" && answer.trim()) {
           return `User answered:\n${answer.trim().slice(0, 2000)}\nProceed with these answers.`;
@@ -741,6 +789,12 @@ export function createViewImageTool(
           try {
             const abs = await safePath(projectRoot, clean);
             const rel = path.relative(realRoot, abs).replace(/\\/g, "/");
+            if (/^(?:\.nexus\/browser\/)?vault-shot-/i.test(rel) || rel.toLowerCase().startsWith(".nexus/browser/vault-shot-")) {
+              const msg = `view_image refused: ${rel} was captured on a Vault-protected page and is visible to the user only so saved credentials cannot leak into visual model context. Use browser_act snapshot or text (which are automatically redacted) instead.`;
+              if (single) return msg;
+              notes.push(msg);
+              continue;
+            }
             const ext = path.extname(abs).toLowerCase();
             const mimeType = VIEW_IMAGE_MIME[ext];
             if (!mimeType) {

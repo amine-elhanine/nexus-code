@@ -4,6 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { tool } from "../agentcore/tools.js";
 import { writeFileAtomic } from "../atomic-write.js";
+import { scanUntrustedMarkdown } from "../skill-security.js";
 import {
   createSkill,
   globalSkillsDir,
@@ -334,23 +335,29 @@ export async function loadLessons(projectRoot: string): Promise<LessonRecord[]> 
   }
 }
 
+async function writeLessonsUnlocked(filePath: string, lessons: LessonRecord[]): Promise<void> {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const bounded = [...lessons]
+    .sort((a, b) => (b.confidence - a.confidence) || b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, MAX_LESSONS);
+  await writeFileAtomic(filePath, `${JSON.stringify(bounded, null, 2)}\n`);
+}
+
 export async function saveLessons(projectRoot: string, lessons: LessonRecord[]): Promise<void> {
   if (!projectRoot) return;
   const filePath = lessonsRegistryPath(projectRoot);
-  await withLessonLock(filePath, async () => {
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    const bounded = [...lessons]
-      .sort((a, b) => (b.confidence - a.confidence) || b.updatedAt.localeCompare(a.updatedAt))
-      .slice(0, MAX_LESSONS);
-    await writeFileAtomic(filePath, `${JSON.stringify(bounded, null, 2)}\n`);
-  });
+  await withLessonLock(filePath, () => writeLessonsUnlocked(filePath, lessons));
 }
 
 export async function deleteLesson(projectRoot: string, lessonId: string): Promise<LessonRecord[]> {
-  const current = await loadLessons(projectRoot);
-  const next = current.filter((l) => l.id !== lessonId);
-  await saveLessons(projectRoot, next);
-  return next;
+  if (!projectRoot) return [];
+  const filePath = lessonsRegistryPath(projectRoot);
+  return withLessonLock(filePath, async () => {
+    const current = await loadLessons(projectRoot);
+    const next = current.filter((l) => l.id !== lessonId);
+    await writeLessonsUnlocked(filePath, next);
+    return next;
+  });
 }
 
 /**
@@ -450,27 +457,31 @@ export function extractProofOfFixLesson(input: {
 }
 
 export async function upsertProofOfFixLesson(projectRoot: string, candidate: LessonRecord): Promise<LessonRecord[]> {
-  const existing = await loadLessons(projectRoot);
-  const idx = existing.findIndex((l) => l.id === candidate.id || l.triggerPattern === candidate.triggerPattern);
-  const next = [...existing];
-  if (idx >= 0) {
-    const prev = next[idx];
-    next[idx] = {
-      ...prev,
-      summary: candidate.summary,
-      fixSummary: candidate.fixSummary,
-      evidence: candidate.evidence,
-      confidence: clampConfidence(prev.confidence + 0.08),
-      successCount: prev.successCount + 1,
-      status: "active",
-      lastUsedAt: candidate.updatedAt,
-      updatedAt: candidate.updatedAt,
-    };
-  } else {
-    next.push(candidate);
-  }
-  await saveLessons(projectRoot, next);
-  return next;
+  if (!projectRoot) return [];
+  const filePath = lessonsRegistryPath(projectRoot);
+  return withLessonLock(filePath, async () => {
+    const existing = await loadLessons(projectRoot);
+    const idx = existing.findIndex((l) => l.id === candidate.id || l.triggerPattern === candidate.triggerPattern);
+    const next = [...existing];
+    if (idx >= 0) {
+      const prev = next[idx];
+      next[idx] = {
+        ...prev,
+        summary: candidate.summary,
+        fixSummary: candidate.fixSummary,
+        evidence: candidate.evidence,
+        confidence: clampConfidence(prev.confidence + 0.08),
+        successCount: prev.successCount + 1,
+        status: "active",
+        lastUsedAt: candidate.updatedAt,
+        updatedAt: candidate.updatedAt,
+      };
+    } else {
+      next.push(candidate);
+    }
+    await writeLessonsUnlocked(filePath, next);
+    return next;
+  });
 }
 
 export async function recordLessonOutcome(
@@ -480,33 +491,36 @@ export async function recordLessonOutcome(
 ): Promise<LessonRecord[]> {
   if (!projectRoot || !lessonIds.length) return [];
   const targetIds = new Set(lessonIds);
-  const existing = await loadLessons(projectRoot);
-  let changed = false;
-  const now = new Date().toISOString();
-  const next = existing.map((lesson) => {
-    if (!targetIds.has(lesson.id)) return lesson;
-    changed = true;
-    const appliedCount = lesson.appliedCount + 1;
-    const successCount = outcome === "passed" ? lesson.successCount + 1 : lesson.successCount;
-    const failureCount = outcome === "passed" ? lesson.failureCount : lesson.failureCount + 1;
-    const delta = outcome === "passed" ? 0.08 : outcome === "undone" ? -0.3 : -0.2;
-    const confidence = clampConfidence(lesson.confidence + delta);
-    const shouldDemote = confidence < 0.35 || (failureCount >= 3 && successCount < failureCount);
-    return {
-      ...lesson,
-      appliedCount,
-      successCount,
-      failureCount,
-      confidence,
-      status: shouldDemote ? ("demoted" as const) : ("active" as const),
-      lastUsedAt: now,
-      updatedAt: now,
-    };
+  const filePath = lessonsRegistryPath(projectRoot);
+  return withLessonLock(filePath, async () => {
+    const existing = await loadLessons(projectRoot);
+    let changed = false;
+    const now = new Date().toISOString();
+    const next = existing.map((lesson) => {
+      if (!targetIds.has(lesson.id)) return lesson;
+      changed = true;
+      const appliedCount = lesson.appliedCount + 1;
+      const successCount = outcome === "passed" ? lesson.successCount + 1 : lesson.successCount;
+      const failureCount = outcome === "passed" ? lesson.failureCount : lesson.failureCount + 1;
+      const delta = outcome === "passed" ? 0.08 : outcome === "undone" ? -0.3 : -0.2;
+      const confidence = clampConfidence(lesson.confidence + delta);
+      const shouldDemote = confidence < 0.35 || (failureCount >= 3 && successCount < failureCount);
+      return {
+        ...lesson,
+        appliedCount,
+        successCount,
+        failureCount,
+        confidence,
+        status: shouldDemote ? ("demoted" as const) : ("active" as const),
+        lastUsedAt: now,
+        updatedAt: now,
+      };
+    });
+    if (changed) {
+      await writeLessonsUnlocked(filePath, next);
+    }
+    return next;
   });
-  if (changed) {
-    await saveLessons(projectRoot, next);
-  }
-  return next;
 }
 
 /**
@@ -930,16 +944,18 @@ export async function loadSkillCandidates(projectRoot: string): Promise<SkillPat
   }
 }
 
+async function writeSkillCandidatesUnlocked(filePath: string, candidates: SkillPatchCandidate[]): Promise<void> {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const bounded = [...candidates]
+    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""))
+    .slice(0, MAX_SKILL_CANDIDATES);
+  await writeFileAtomic(filePath, `${JSON.stringify(bounded, null, 2)}\n`);
+}
+
 async function saveSkillCandidates(projectRoot: string, candidates: SkillPatchCandidate[]): Promise<void> {
   if (!projectRoot) return;
   const filePath = skillCandidatesPath(projectRoot);
-  await withLessonLock(filePath, async () => {
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    const bounded = [...candidates]
-      .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""))
-      .slice(0, MAX_SKILL_CANDIDATES);
-    await writeFileAtomic(filePath, `${JSON.stringify(bounded, null, 2)}\n`);
-  });
+  await withLessonLock(filePath, () => writeSkillCandidatesUnlocked(filePath, candidates));
 }
 
 /** Auto-patching is limited to user-owned global/project skill libraries. */
@@ -1028,34 +1044,37 @@ export async function upsertSkillPatchCandidate(
   }
   const instructions = sanitizeSkillInstructions(input.instructions);
   if (instructions.length < 40) return null;
-  const now = new Date().toISOString();
-  const existing = await loadSkillCandidates(projectRoot);
-  const id = `skillpatch_${crypto.createHash("sha1").update(validatedPath).digest("hex").slice(0, 12)}`;
-  const idx = existing.findIndex((c) => c.skillPath === validatedPath || c.id === id);
-  // A newer failure proposal replaces the pending one; carry over its proposed
-  // description when the newer proposal omits one so the improvement is kept.
-  const priorDescription = idx >= 0 && existing[idx].status === "pending" ? existing[idx].description : undefined;
-  const description = input.description ?? priorDescription;
-  const nextCandidate: SkillPatchCandidate = {
-    id,
-    skillName: normalizeSkillSlug(input.skillName || path.basename(path.dirname(validatedPath))),
-    skillPath: validatedPath,
-    ...(description ? { description: sanitizeFrontmatterScalar(description, 320) } : {}),
-    instructions,
-    reason: redactSecrets(String(input.reason || "")).replace(/\s+/g, " ").trim().slice(0, 400),
-    evidence: {
-      sessionId: String(input.sessionId || "").slice(0, 120),
-      request: redactSecrets(String(input.request || "")).replace(/\s+/g, " ").trim().slice(0, 300),
-      failureSummary: redactSecrets(String(input.failureSummary || "")).replace(/\s+/g, " ").trim().slice(0, 500),
-      timestamp: now,
-    },
-    status: "pending",
-    createdAt: idx >= 0 ? existing[idx].createdAt : now,
-    updatedAt: now,
-  };
-  const next = idx >= 0 ? existing.map((c, i) => (i === idx ? nextCandidate : c)) : [...existing, nextCandidate];
-  await saveSkillCandidates(projectRoot, next);
-  return nextCandidate;
+  const filePath = skillCandidatesPath(projectRoot);
+  return withLessonLock(filePath, async () => {
+    const now = new Date().toISOString();
+    const existing = await loadSkillCandidates(projectRoot);
+    const id = `skillpatch_${crypto.createHash("sha1").update(validatedPath).digest("hex").slice(0, 12)}`;
+    const idx = existing.findIndex((c) => c.skillPath === validatedPath || c.id === id);
+    // A newer failure proposal replaces the pending one; carry over its proposed
+    // description when the newer proposal omits one so the improvement is kept.
+    const priorDescription = idx >= 0 && existing[idx].status === "pending" ? existing[idx].description : undefined;
+    const description = input.description ?? priorDescription;
+    const nextCandidate: SkillPatchCandidate = {
+      id,
+      skillName: normalizeSkillSlug(input.skillName || path.basename(path.dirname(validatedPath))),
+      skillPath: validatedPath,
+      ...(description ? { description: sanitizeFrontmatterScalar(description, 320) } : {}),
+      instructions,
+      reason: redactSecrets(String(input.reason || "")).replace(/\s+/g, " ").trim().slice(0, 400),
+      evidence: {
+        sessionId: String(input.sessionId || "").slice(0, 120),
+        request: redactSecrets(String(input.request || "")).replace(/\s+/g, " ").trim().slice(0, 300),
+        failureSummary: redactSecrets(String(input.failureSummary || "")).replace(/\s+/g, " ").trim().slice(0, 500),
+        timestamp: now,
+      },
+      status: "pending",
+      createdAt: idx >= 0 ? existing[idx].createdAt : now,
+      updatedAt: now,
+    };
+    const next = idx >= 0 ? existing.map((c, i) => (i === idx ? nextCandidate : c)) : [...existing, nextCandidate];
+    await writeSkillCandidatesUnlocked(filePath, next);
+    return nextCandidate;
+  });
 }
 
 /**
@@ -1067,70 +1086,77 @@ export async function applySkillPatchCandidate(
   projectRoot: string,
   candidateId: string
 ): Promise<{ candidate: SkillPatchCandidate; skill: SkillInfo }> {
-  const candidates = await loadSkillCandidates(projectRoot);
-  const idx = candidates.findIndex((c) => c.id === candidateId);
-  if (idx < 0) throw new Error("Skill patch candidate not found.");
-  const candidate = candidates[idx];
-  if (candidate.status !== "pending") throw new Error(`Skill patch candidate is already ${candidate.status}.`);
-  if (!isPatchableSkillPath(candidate.skillPath, projectRoot)) {
-    throw new Error("Skill patch target is outside the editable skill libraries.");
-  }
-  const validatedPath = validateSkillPathAllowed(candidate.skillPath, projectRoot);
-  const current = await fs.readFile(validatedPath, "utf8");
-  const fmMatch = current.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  const frontmatter = fmMatch ? fmMatch[0].trimEnd() : "";
-  let name = candidate.skillName;
-  let description = candidate.description || "";
-  let modesRaw = "";
-  let draft = false;
-  if (fmMatch) {
-    for (const line of fmMatch[1].split(/\r?\n/)) {
-      const m = line.match(/^([A-Za-z_-]+)\s*:\s*(.*)$/);
-      if (!m) continue;
-      const k = m[1].trim().toLowerCase();
-      const v = m[2].trim().replace(/^["']|["']$/g, "");
-      if (k === "name" && v) name = v;
-      else if (k === "description" && !candidate.description && v) description = v;
-      else if (k === "modes") modesRaw = v;
-      else if (k === "status") draft = v.toLowerCase() === "draft";
+  const filePath = skillCandidatesPath(projectRoot);
+  return withLessonLock(filePath, async () => {
+    const candidates = await loadSkillCandidates(projectRoot);
+    const idx = candidates.findIndex((c) => c.id === candidateId);
+    if (idx < 0) throw new Error("Skill patch candidate not found.");
+    const candidate = candidates[idx];
+    if (candidate.status !== "pending") throw new Error(`Skill patch candidate is already ${candidate.status}.`);
+    if (!isPatchableSkillPath(candidate.skillPath, projectRoot)) {
+      throw new Error("Skill patch target is outside the editable skill libraries.");
     }
-  }
-  const nextFrontmatter = candidate.description
-    ? upsertFrontmatterKey(frontmatter, "description", sanitizeFrontmatterScalar(candidate.description, 320))
-    : frontmatter;
-  const body = candidate.instructions.trim();
-  const updatedFile = nextFrontmatter ? `${nextFrontmatter}\n\n${body}\n` : `${body}\n`;
-  await writeFileAtomic(validatedPath, updatedFile);
+    const validatedPath = validateSkillPathAllowed(candidate.skillPath, projectRoot);
+    const current = await fs.readFile(validatedPath, "utf8");
+    const fmMatch = current.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    const frontmatter = fmMatch ? fmMatch[0].trimEnd() : "";
+    let name = candidate.skillName;
+    let description = candidate.description || "";
+    let modesRaw = "";
+    let draft = false;
+    if (fmMatch) {
+      for (const line of fmMatch[1].split(/\r?\n/)) {
+        const m = line.match(/^([A-Za-z_-]+)\s*:\s*(.*)$/);
+        if (!m) continue;
+        const k = m[1].trim().toLowerCase();
+        const v = m[2].trim().replace(/^["']|["']$/g, "");
+        if (k === "name" && v) name = v;
+        else if (k === "description" && !candidate.description && v) description = v;
+        else if (k === "modes") modesRaw = v;
+        else if (k === "status") draft = v.toLowerCase() === "draft";
+      }
+    }
+    const nextFrontmatter = candidate.description
+      ? upsertFrontmatterKey(frontmatter, "description", sanitizeFrontmatterScalar(candidate.description, 320))
+      : frontmatter;
+    const body = candidate.instructions.trim();
+    const updatedFile = nextFrontmatter ? `${nextFrontmatter}\n\n${body}\n` : `${body}\n`;
+    await writeFileAtomic(validatedPath, updatedFile);
 
-  const now = new Date().toISOString();
-  const applied: SkillPatchCandidate = { ...candidate, status: "applied", updatedAt: now };
-  const next = candidates.map((c, i) => (i === idx ? applied : c));
-  await saveSkillCandidates(projectRoot, next);
+    const now = new Date().toISOString();
+    const applied: SkillPatchCandidate = { ...candidate, status: "applied", updatedAt: now };
+    const next = candidates.map((c, i) => (i === idx ? applied : c));
+    await writeSkillCandidatesUnlocked(filePath, next);
 
-  const globalRoot = path.resolve(globalSkillsDir());
-  const source: SkillInfo["source"] = path.resolve(validatedPath).startsWith(`${globalRoot}${path.sep}`) ? "global" : "project";
-  const skill: SkillInfo = {
-    name,
-    description,
-    path: validatedPath,
-    source,
-    modes: normalizeSkillModes(modesRaw),
-    status: draft ? "draft" : "active",
-  };
-  return { candidate: applied, skill };
+    const globalRoot = path.resolve(globalSkillsDir());
+    const source: SkillInfo["source"] = path.resolve(validatedPath).startsWith(`${globalRoot}${path.sep}`) ? "global" : "project";
+    const skill: SkillInfo = {
+      name,
+      description,
+      path: validatedPath,
+      source,
+      modes: normalizeSkillModes(modesRaw),
+      status: draft ? "draft" : "active",
+    };
+    return { candidate: applied, skill };
+  });
 }
 
 export async function dismissSkillPatchCandidate(
   projectRoot: string,
   candidateId: string
 ): Promise<SkillPatchCandidate[]> {
-  const candidates = await loadSkillCandidates(projectRoot);
-  const idx = candidates.findIndex((c) => c.id === candidateId);
-  if (idx < 0) return candidates;
-  const now = new Date().toISOString();
-  const next = candidates.map((c, i) => (i === idx ? { ...c, status: "dismissed" as const, updatedAt: now } : c));
-  await saveSkillCandidates(projectRoot, next);
-  return next;
+  if (!projectRoot) return [];
+  const filePath = skillCandidatesPath(projectRoot);
+  return withLessonLock(filePath, async () => {
+    const candidates = await loadSkillCandidates(projectRoot);
+    const idx = candidates.findIndex((c) => c.id === candidateId);
+    if (idx < 0) return candidates;
+    const now = new Date().toISOString();
+    const next = candidates.map((c, i) => (i === idx ? { ...c, status: "dismissed" as const, updatedAt: now } : c));
+    await writeSkillCandidatesUnlocked(filePath, next);
+    return next;
+  });
 }
 
 // ── Memory fact outcome tracking ────────────────────────────────────────────
@@ -1490,4 +1516,132 @@ export async function selectRelevantHomeMemorySemantic(
   const out = sections.join("\n\n").trim();
   if (!out) return "";
   return hidden > 0 ? `${out}\n\n[+${hidden} more memorized item(s) not shown — ask to recall a specific topic]` : out;
+}
+
+// ── Multi-file Skill CRUD (`skill_manage` — Phase 8, Hermes parity) ─────────
+const ALLOWED_SKILL_SUBDIRS = new Set(["scripts", "references", "templates", "assets"]);
+
+function validateSkillSupportRelPath(raw: string): string | null {
+  const clean = String(raw || "").replace(/\\/g, "/").replace(/^\/+/, "").trim();
+  if (!clean || clean.includes("..") || clean.includes("\0")) return null;
+  const parts = clean.split("/").filter(Boolean);
+  if (parts.length < 2 || !ALLOWED_SKILL_SUBDIRS.has(parts[0].toLowerCase())) return null;
+  return parts.join("/");
+}
+
+export function createSkillManageTool(options: {
+  projectRoot: string;
+  taskKind: "code" | "general";
+  beforeEdit?: (info: { tool: string; files: string[] }) => Promise<string | null>;
+}) {
+  return tool(
+    async (args: {
+      action: "create" | "edit" | "patch" | "delete" | "write_file" | "remove_file";
+      name: string;
+      description?: string;
+      instructions?: string;
+      old_string?: string;
+      new_string?: string;
+      file_path?: string;
+      file_content?: string;
+      scope?: "project" | "global";
+    }) => {
+      try {
+        const slug = normalizeSkillSlug(args.name);
+        const effectiveScope: "project" | "global" = options.taskKind === "general"
+          ? "global"
+          : (args.scope === "global" || !options.projectRoot ? "global" : "project");
+        const targetRoot = effectiveScope === "global" ? globalSkillsDir() : projectSkillsDir(options.projectRoot);
+        const skillDir = path.join(targetRoot, slug);
+        const skillMd = path.join(skillDir, "SKILL.md");
+
+        if (args.action === "create" || args.action === "edit") {
+          const content = String(args.instructions || "").trim();
+          if (content.length < 10) return "Error: `instructions` is required (min 10 chars).";
+          const scan = scanUntrustedMarkdown(content, `${slug}/SKILL.md`);
+          if (scan.severity === "block") {
+            return `Blocked by security scan: ${scan.findings.map((f) => f.message).join(" | ")}`;
+          }
+          if (options.beforeEdit) {
+            const denied = await options.beforeEdit({ tool: "skill_manage", files: [skillMd] });
+            if (denied) return denied;
+          }
+          const modes: SkillMode[] = options.taskKind === "general" ? ["home"] : ["code"];
+          const body = buildLearnedSkillBody(slug, args.description || `Workflow skill ${slug}`, scan.sanitized, modes, { draft: true });
+          await fs.mkdir(skillDir, { recursive: true });
+          await writeFileAtomic(skillMd, body);
+          return `${args.action === "create" ? "Created" : "Updated"} skill "${slug}" (${effectiveScope}, draft).`;
+        }
+
+        if (args.action === "patch") {
+          if (!args.old_string || args.new_string === undefined) {
+            return "Error: `old_string` and `new_string` are required for patch.";
+          }
+          const current = await fs.readFile(skillMd, "utf8");
+          if (!current.includes(args.old_string)) return `Error: old_string not found in skill "${slug}".`;
+          const scan = scanUntrustedMarkdown(args.new_string, `${slug}/SKILL.md`);
+          if (scan.severity === "block") {
+            return `Blocked by security scan: ${scan.findings.map((f) => f.message).join(" | ")}`;
+          }
+          if (options.beforeEdit) {
+            const denied = await options.beforeEdit({ tool: "skill_manage", files: [skillMd] });
+            if (denied) return denied;
+          }
+          await writeFileAtomic(skillMd, current.replace(args.old_string, () => scan.sanitized));
+          return `Patched skill "${slug}".`;
+        }
+
+        if (args.action === "delete") {
+          if (options.beforeEdit) {
+            const denied = await options.beforeEdit({ tool: "skill_manage", files: [skillDir] });
+            if (denied) return denied;
+          }
+          await fs.rm(skillDir, { recursive: true, force: true });
+          return `Deleted skill "${slug}" (${effectiveScope}).`;
+        }
+
+        if (args.action === "write_file" || args.action === "remove_file") {
+          const rel = validateSkillSupportRelPath(args.file_path || "");
+          if (!rel) return "Error: `file_path` must be under scripts/, references/, templates/, or assets/ without traversal.";
+          const abs = path.join(skillDir, rel);
+          if (options.beforeEdit) {
+            const denied = await options.beforeEdit({ tool: "skill_manage", files: [abs] });
+            if (denied) return denied;
+          }
+          if (args.action === "remove_file") {
+            await fs.rm(abs, { force: true });
+            return `Removed "${rel}" from skill "${slug}".`;
+          }
+          const content = String(args.file_content ?? "");
+          const scan = scanUntrustedMarkdown(content, `${slug}/${rel}`);
+          if (scan.severity === "block") {
+            return `Blocked by security scan: ${scan.findings.map((f) => f.message).join(" | ")}`;
+          }
+          await fs.mkdir(path.dirname(abs), { recursive: true });
+          await writeFileAtomic(abs, scan.sanitized);
+          return `Wrote supporting file "${rel}" in skill "${slug}".`;
+        }
+
+        return `Unsupported action "${String(args.action)}".`;
+      } catch (err) {
+        return `skill_manage error: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    },
+    {
+      name: "skill_manage",
+      description:
+        "Full CRUD manager for multi-file skill bundles (SKILL.md plus supporting files under scripts/, references/, templates/, assets/). Actions: create, edit, patch, delete, write_file, remove_file. Security-scanned automatically; system skills are read-only.",
+      schema: z.object({
+        action: z.enum(["create", "edit", "patch", "delete", "write_file", "remove_file"]),
+        name: z.string().min(2).max(64).describe("Skill slug name."),
+        description: z.string().max(320).optional(),
+        instructions: z.string().optional(),
+        old_string: z.string().optional(),
+        new_string: z.string().optional(),
+        file_path: z.string().optional().describe("Relative supporting file path under scripts/, references/, templates/, or assets/."),
+        file_content: z.string().optional(),
+        scope: z.enum(["project", "global"]).optional(),
+      }),
+    },
+  );
 }

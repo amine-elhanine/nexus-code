@@ -218,6 +218,8 @@ export function formatSessionSearchResults(hits: SessionSearchHit[], query: stri
 /** Model-facing tool wrapper over a search callback wired by the host process. */
 export function createSessionSearchTool(options: {
   search: (query: string, limit: number) => Promise<string>;
+  /** Optional auxiliary LLM synthesizer to turn raw snippets into a concise answer. */
+  synthesize?: (query: string, rawHits: string) => Promise<string | null>;
 }) {
   return tool(
     async ({ query, limit }: { query: string; limit?: number }) => {
@@ -225,7 +227,16 @@ export function createSessionSearchTool(options: {
         const text = String(query || "").trim();
         if (!text) return "A non-empty search query is required.";
         const max = Math.min(Math.max(Math.floor(limit ?? 5), 1), 10);
-        return await options.search(text, max);
+        const raw = await options.search(text, max);
+        if (options.synthesize && raw && !raw.startsWith("No past conversations")) {
+          try {
+            const summary = await options.synthesize(text, raw);
+            if (summary && summary.trim()) {
+              return `${summary.trim()}\n\n---\nSources:\n${raw}`;
+            }
+          } catch { /* fall back to raw snippets */ }
+        }
+        return raw;
       } catch (error) {
         return `Session search failed: ${error instanceof Error ? error.message : String(error)}`;
       }

@@ -1,5 +1,5 @@
 import React from "react";
-import { FileSpreadsheet, FileText, NotebookPen, Presentation } from "lucide-react";
+import { FileSpreadsheet, FileText, NotebookPen, PenTool, Presentation } from "lucide-react";
 
 export function AppPluginIcon({ appId, size = 14 }: { appId: string; size?: number }) {
   switch (appId) {
@@ -13,6 +13,8 @@ export function AppPluginIcon({ appId, size = 14 }: { appId: string; size?: numb
       return <NotebookPen size={size} />;
     case "pdf":
       return <FileText size={size} />;
+    case "design":
+      return <PenTool size={size} />;
     default:
       return <FileText size={size} />;
   }

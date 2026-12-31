@@ -10,7 +10,7 @@ import { codeTaskJournalPath } from "../code-task-service.js";
 import { deleteSessionTelemetry } from "../artifacts-service.js";
 import { parseHomeMemory, removeMemoryFact } from "../home-memory-service.js";
 import { getArtifactVersions, readArtifactVersionContent, restoreArtifactVersion, snapshotArtifactVersion } from "../home-artifact-service.js";
-import { synthesizeSpeech, transcribeAudio } from "../voice-service.js";
+import { getVoiceStatus, synthesizeSpeech, transcribeAudio } from "../voice-service.js";
 import type { MainIpcContext } from "./context.js";
 import { assertPayload, HomeSessionUpdateSchema, HomeWriteFileSchema, VoiceSpeakSchema, VoiceTranscribeSchema } from "./schemas.js";
 
@@ -131,11 +131,12 @@ export function registerHomeRoutes(ctx: MainIpcContext): void {
   });
 
   // ── Voice Dictation & Speech Synthesis IPC ──
-  ipcMain.handle("voice:transcribe", async (_event, payload: { audioBase64: string; mimeType?: string; providerId?: string; language?: string }) => {
+  ipcMain.handle("voice:status", () => getVoiceStatus());
+  ipcMain.handle("voice:transcribe", async (_event, payload: { audioBase64: string; mimeType?: string; providerId?: string; model?: string; language?: string }) => {
     assertPayload(VoiceTranscribeSchema, payload ?? {}, "voice:transcribe");
     return transcribeAudio(payload);
   });
-  ipcMain.handle("voice:speak", async (_event, payload: { text: string; providerId?: string; voice?: string }) => {
+  ipcMain.handle("voice:speak", async (_event, payload: { text: string; providerId?: string; model?: string; voice?: string }) => {
     assertPayload(VoiceSpeakSchema, payload ?? {}, "voice:speak");
     return synthesizeSpeech(payload);
   });

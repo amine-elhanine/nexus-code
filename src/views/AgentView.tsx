@@ -42,6 +42,8 @@ export function ModelContextLine({
   sessionUsage,
   contextUsage,
   activeSessionId,
+  canCompact = true,
+  onCompacted,
 }: {
   providerId: string;
   model: string;
@@ -50,6 +52,8 @@ export function ModelContextLine({
   sessionUsage?: AgentUsage | null;
   contextUsage?: AgentContextUsageSnapshot | null;
   activeSessionId?: string;
+  canCompact?: boolean;
+  onCompacted?: () => void | Promise<void>;
 }) {
   const [detectedContext, setDetectedContext] = useState<{ contextWindow?: number; maxOutput?: number } | null>(null);
   const [isHovered, setIsHovered] = useState(false);
@@ -241,6 +245,7 @@ export function ModelContextLine({
     setCompactNotice(null);
     try {
       const res = await api.compactSession({ sessionId: activeSessionId });
+      await onCompacted?.();
       if (res?.freedTokens) {
         setCompactNotice(`Freed ${formatTokenCount(res.freedTokens)} tokens`);
       } else if (res?.notice) {
@@ -429,26 +434,28 @@ export function ModelContextLine({
             )}
           </div>
 
-          <div className="ctx-actions">
-            <button
-              type="button"
-              className="ctx-compact-btn"
-              disabled={isCompacting || usedTokens < 1000}
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleCompactNow();
-              }}
-              title={usedTokens < 1000 ? "Session is fresh, compaction not needed yet" : "Compact context now (like Claude Code /compact)"}
-            >
-              <Sparkles size={11} />
-              {isCompacting ? "Compacting History…" : "Compact Context Now"}
-            </button>
-            {compactNotice && (
-              <div className="ctx-compact-notice">
-                <span>{compactNotice}</span>
-              </div>
-            )}
-          </div>
+          {canCompact !== false && (
+            <div className="ctx-actions">
+              <button
+                type="button"
+                className="ctx-compact-btn"
+                disabled={isCompacting || usedTokens < 1000}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleCompactNow();
+                }}
+                title={usedTokens < 1000 ? "Session is fresh, compaction not needed yet" : "Compact context now (like Claude Code /compact)"}
+              >
+                <Sparkles size={11} />
+                {isCompacting ? "Compacting History…" : "Compact Context Now"}
+              </button>
+              {compactNotice && (
+                <div className="ctx-compact-notice">
+                  <span>{compactNotice}</span>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="ctx-tip-footer">
             <span>Auto-compacts near context window limit like Claude Code & Codex</span>
@@ -479,6 +486,8 @@ export function ModelSelect({
   sessionUsage,
   contextUsage,
   activeSessionId,
+  canCompact = true,
+  onCompacted,
   supervisorConfig,
   onUpdateSupervisorConfig,
   onOpenSupervisorSettings,
@@ -494,6 +503,8 @@ export function ModelSelect({
   sessionUsage?: AgentUsage | null;
   contextUsage?: AgentContextUsageSnapshot | null;
   activeSessionId?: string;
+  canCompact?: boolean;
+  onCompacted?: () => void | Promise<void>;
   supervisorConfig?: SupervisorConfig;
   onUpdateSupervisorConfig?: (patch: Partial<SupervisorConfig>) => void;
   onOpenSupervisorSettings?: () => void;
@@ -1128,6 +1139,8 @@ export function ModelSelect({
           sessionUsage={sessionUsage}
           contextUsage={contextUsage}
           activeSessionId={activeSessionId}
+          canCompact={canCompact}
+          onCompacted={onCompacted}
         />
       )}
     </div>
@@ -1137,6 +1150,7 @@ export function ModelSelect({
 export function AgentView({
   hasProject,
   projectName,
+  projectRoot,
   gitBranch,
   onOpenProject,
   activeFile,
@@ -1199,9 +1213,11 @@ export function AgentView({
   supervisorConfig,
   onUpdateSupervisorConfig,
   onOpenSupervisorSettings,
+  onRefreshActiveSession,
 }: {
   hasProject: boolean;
   projectName?: string;
+  projectRoot?: string;
   gitBranch?: string;
   onOpenProject?: () => void;
   activeFile: string;
@@ -1264,6 +1280,7 @@ export function AgentView({
   supervisorConfig?: SupervisorConfig;
   onUpdateSupervisorConfig?: (patch: Partial<SupervisorConfig>) => void;
   onOpenSupervisorSettings?: () => void;
+  onRefreshActiveSession?: () => void | Promise<void>;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
@@ -1285,10 +1302,28 @@ export function AgentView({
 
   const api = window.nexus;
   const [showComposerMenu, setShowComposerMenu] = useState(false);
+  const [composerMenuPos, setComposerMenuPos] = useState<{ bottom: number; left: number }>({ bottom: 96, left: 24 });
+  const composerMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [activeCodePill, setActiveCodePill] = useState<string | null>(null);
 
-  // Auto-resize textarea (shared composer hook, Code-tuned 28-180px)
-  useAutosizeTextarea(textareaRef, draft, { min: 28, max: 180 });
+  // Auto-resize textarea (shared composer hook, Home-tuned 26-180px)
+  useAutosizeTextarea(textareaRef, draft, { min: 26, max: 180 });
+
+  useEffect(() => {
+    if (!showComposerMenu) return;
+    const close = (e: PointerEvent | MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".composer-plus-menu") || target?.closest(".code-attach-btn")) return;
+      setShowComposerMenu(false);
+    };
+    const closeOnResize = () => setShowComposerMenu(false);
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("resize", closeOnResize);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("resize", closeOnResize);
+    };
+  }, [showComposerMenu]);
 
   // The composer adapts to its own column width (the inspector sidebar resizes
   // the center column without changing the viewport). CSS container queries
@@ -1367,6 +1402,7 @@ export function AgentView({
           running={false}
           startedAt={lastUserCreatedAt}
           finishedAt={finishedAt}
+          artifactScope="code"
           onOpenArtifact={onOpenArtifact}
           onOpenImage={onOpenImage}
           onOpenAttachment={onOpenAttachment}
@@ -1414,6 +1450,9 @@ export function AgentView({
           sessionId={activeSessionId}
           artifacts={turnArtifacts}
           turnDurationMs={turnDurationMs}
+          artifactScope="code"
+          workspaceFiles={files}
+          projectRoot={projectRoot}
           onOpenArtifact={onOpenArtifact}
           onOpenImage={onOpenImage}
           onOpenAttachment={onOpenAttachment}
@@ -1799,6 +1838,7 @@ export function AgentView({
             running={true}
             startedAt={activeRunStartedAt}
             currentText={streamingText ? "Writing response…" : undefined}
+            artifactScope="code"
             onOpenArtifact={onOpenArtifact}
             onOpenImage={onOpenImage}
             onOpenAttachment={openAttachment}
@@ -1806,7 +1846,13 @@ export function AgentView({
           />
         )}
         {running && streamingText && (
-          <StreamingAssistantMessage text={streamingText} onOpenArtifact={onOpenArtifact} />
+          <StreamingAssistantMessage
+            text={streamingText}
+            artifactScope="code"
+            workspaceFiles={files}
+            projectRoot={projectRoot}
+            onOpenArtifact={onOpenArtifact}
+          />
         )}
         <div ref={bottomAnchorRef} className="transcript-bottom-anchor" style={{ height: 1, minHeight: 1, flexShrink: 0 }} />
       </ChatShell>
@@ -1912,6 +1958,7 @@ export function AgentView({
           <textarea
             ref={textareaRef}
             className="code-composer-textarea"
+            rows={1}
             value={draft}
             onFocus={() => {
               onRefreshSkills?.();
@@ -1954,31 +2001,66 @@ export function AgentView({
             <div className="code-composer-tools-group">
               <div className="composer-more-wrap">
                 <button
+                  ref={composerMenuBtnRef}
                   type="button"
                   className={`code-attach-btn${showComposerMenu ? " active" : ""}`}
-                  onClick={() => setShowComposerMenu(!showComposerMenu)}
+                  onClick={() => {
+                    const rect = composerMenuBtnRef.current?.getBoundingClientRect();
+                    if (rect) {
+                      setComposerMenuPos({
+                        bottom: Math.max(16, window.innerHeight - rect.top + 8),
+                        left: Math.max(12, Math.min(rect.left, window.innerWidth - 275)),
+                      });
+                    }
+                    setShowComposerMenu((v) => !v);
+                  }}
                   title="Attach context (Current file, Git diff, files, images)"
                   aria-label="Attach context"
                 >
-                  <Plus size={14} />
+                  <Plus size={15} />
                 </button>
-                {showComposerMenu && (
-                  <div className="composer-menu">
-                    <button disabled={!activeFile} onClick={onAttachFile}>
-                      <FileCode2 size={13} /> Attach current file {activeFile ? `(${activeFile.split("/").pop()})` : ""}
-                    </button>
-                    <button onClick={onAttachDiff}>
-                      <GitBranch size={13} /> Attach Git diff
+                {showComposerMenu && typeof document !== "undefined" && createPortal(
+                  <div
+                    className="home-plus-menu-popover composer-plus-menu"
+                    style={{ bottom: `${composerMenuPos.bottom}px`, left: `${composerMenuPos.left}px` }}
+                    role="menu"
+                  >
+                    <button
+                      type="button"
+                      className="home-plus-menu-item"
+                      disabled={!activeFile}
+                      onClick={() => {
+                        setShowComposerMenu(false);
+                        onAttachFile();
+                      }}
+                    >
+                      <FileCode2 size={14} />
+                      <span>Attach current file{activeFile ? ` (${activeFile.split("/").pop()})` : ""}</span>
                     </button>
                     <button
+                      type="button"
+                      className="home-plus-menu-item"
+                      onClick={() => {
+                        setShowComposerMenu(false);
+                        onAttachDiff();
+                      }}
+                    >
+                      <GitBranch size={14} />
+                      <span>Attach Git diff</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="home-plus-menu-item"
                       onClick={() => {
                         imageInputRef.current?.click();
                         setShowComposerMenu(false);
                       }}
                     >
-                      <Paperclip size={13} /> Attach file (image, PDF, Word, Excel, …)
+                      <Paperclip size={14} />
+                      <span>Attach file (image, PDF, Word, Excel, …)</span>
                     </button>
-                  </div>
+                  </div>,
+                  document.body
                 )}
               </div>
               <div className="code-mode-segmented mode-select" role="radiogroup" aria-label="Execution autonomy mode">
@@ -2017,6 +2099,7 @@ export function AgentView({
                 sessionUsage={sessionUsage}
                 contextUsage={contextUsage}
                 activeSessionId={activeSessionId}
+                onCompacted={onRefreshActiveSession}
                 supervisorConfig={supervisorConfig}
                 onUpdateSupervisorConfig={onUpdateSupervisorConfig}
                 onOpenSupervisorSettings={onOpenSupervisorSettings}

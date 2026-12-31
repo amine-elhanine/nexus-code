@@ -184,6 +184,7 @@ export async function generateNotebookSummary(
   };
   const summaries = await readSummaries(notebookId);
   assertNotebookGenerationActive(input);
+  ensureNotebookAlive(notebookId);
   await writeSummaries(notebookId, [summary, ...summaries]);
   return summary;
 }

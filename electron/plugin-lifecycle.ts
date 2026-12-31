@@ -324,7 +324,7 @@ export async function enablePlugin(options: {
               ? async (args: Record<string, unknown>, context: { mode: string; signal?: AbortSignal }) => {
                   const live = getPluginProcess(record.id);
                   if (!live) throw new Error(`Plugin "${record.id}" is not running.`);
-                  return live.callTool(def.name, args, context.mode, toolTimeout) as Promise<unknown>;
+                  return live.callTool(def.name, args, context.mode, toolTimeout, context.signal) as Promise<unknown>;
                 }
               : async () => {
                   throw new Error(`Tool "${def.name}" from "${record.id}" declares no executable handler.`);
@@ -350,12 +350,15 @@ export async function enablePlugin(options: {
         });
         if (!registered.ok) throw new Error(registered.error.message);
       }
+      const seenEvents = new Set<string>();
       for (const sub of activation.subscriptions) {
         const eventName = String(sub?.event ?? "").trim();
-        if (!eventName) continue;
+        if (!eventName || seenEvents.has(eventName)) continue;
+        seenEvents.add(eventName);
+        const capName = `event-${eventName.replace(/[^a-zA-Z0-9_-]+/g, "_")}`;
         registerCapability({
           owner: record.id,
-          name: `event-${eventName}`,
+          name: capName,
           kind: "service",
           description: `Event subscription: ${eventName}`,
           modes: (manifest.modes ?? []) as PluginMode[],
@@ -395,7 +398,7 @@ export async function enablePlugin(options: {
 
     // Plugin-bundled MCP servers (require explicit enable approval and resolved secrets).
     if (record.mcpServers && record.mcpServers.length > 0) {
-      if (manifest.permissions.includes("mcp.connect") && !approvedPermissions.includes("mcp.connect")) {
+      if (!approvedPermissions.includes("mcp.connect")) {
         throw new Error('Plugin MCP servers require "mcp.connect" permission approval.');
       }
       const secrets = options.secrets ?? {};
@@ -416,6 +419,9 @@ export async function enablePlugin(options: {
       await invalidateMcpCache().catch(() => undefined);
     }
 
+    if (manifest.ui.length > 0 && manifest.permissions.includes("ui.contribute") && !approvedPermissions.includes("ui.contribute")) {
+      throw new Error('Plugin UI contributions require "ui.contribute" permission approval.');
+    }
     for (const ui of manifest.ui) {
       const registered = registerCapability({
         owner: record.id,
@@ -423,7 +429,9 @@ export async function enablePlugin(options: {
         kind: "ui",
         description: ui.title,
         modes: (manifest.modes ?? []) as PluginMode[],
-        permissions: ["ui.contribute" as PluginPermission],
+        permissions: manifest.permissions.includes("ui.contribute")
+          ? (["ui.contribute"] as PluginPermission[])
+          : [],
         data: ui,
       });
       if (!registered.ok) throw new Error(registered.error.message);

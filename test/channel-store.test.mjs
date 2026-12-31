@@ -11,8 +11,10 @@ import { fileURLToPath } from "node:url";
 import { mkdirScratch } from "./helpers/scratch.mjs";
 import {
   setElectronShimForTesting,
+  resetStoreCache,
   listChannels,
   saveChannels,
+  saveAppSettings,
   getGatewayBindings,
   saveGatewayBindings,
 } from "../dist-electron/store.js";
@@ -87,6 +89,68 @@ test("store: channel bot tokens are encrypted at rest, decrypted for main, and m
     assert.equal(bindings["channel_test_1|111"].mode, "plan");
   } finally {
     setElectronShimForTesting(null);
+    resetStoreCache();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("store: unavailable safeStorage preserves encrypted channel tokens & memoryProvider key across unrelated persists, and re-entry clears stale ciphertext", async () => {
+  const dir = await mkdirScratch("nexus-channel-preserve-");
+  const workingShim = {
+    app: { getPath: () => dir },
+    safeStorage: {
+      isEncryptionAvailable: () => true,
+      encryptString: (value) => Buffer.from(`enc:${Buffer.from(value, "utf8").toString("base64")}`),
+      decryptString: (buffer) => Buffer.from(buffer.toString("utf8").replace(/^enc:/, ""), "base64").toString("utf8"),
+    },
+  };
+  const unavailableShim = {
+    app: { getPath: () => dir },
+    safeStorage: {
+      isEncryptionAvailable: () => false,
+      encryptString: () => { throw new Error("unavailable"); },
+      decryptString: () => { throw new Error("unavailable"); },
+    },
+  };
+  try {
+    // 1. Persist encrypted channel token, appToken, and memoryProvider apiKey.
+    resetStoreCache();
+    setElectronShimForTesting(workingShim);
+    await saveChannels([channel({ id: "ch_keep", kind: "slack", token: "xoxb-orig-token", appToken: "xapp-orig-token" })]);
+    await saveAppSettings({ memoryProvider: { kind: "mem0", apiKey: "mem0-orig-key" } });
+    const initialDisk = JSON.parse(await fs.readFile(path.join(dir, "nexus-state.json"), "utf8"));
+    const origTokenCipher = initialDisk.channels[0].token;
+    const origAppCipher = initialDisk.channels[0].appToken;
+    const origMemCipher = initialDisk.appSettings.memoryProvider.apiKey;
+    assert.match(origTokenCipher, /^safeStorage:v1:/);
+    assert.match(origAppCipher, /^safeStorage:v1:/);
+    assert.match(origMemCipher, /^safeStorage:v1:/);
+
+    // 2. Simulate plain-Node daemon / unisolated process with unavailable safeStorage.
+    resetStoreCache();
+    setElectronShimForTesting(unavailableShim);
+    const loadedPlain = await listChannels();
+    assert.equal(loadedPlain[0].token, "");
+    assert.equal(loadedPlain[0].appToken, "");
+    // Trigger unrelated writes that re-persist nexus-state.json.
+    await saveGatewayBindings({ "ch_keep|111": { channelId: "ch_keep", chatId: "111", mode: "auto", updatedAt: "2026-01-01T00:00:00.000Z" } });
+    await saveAppSettings({ theme: "midnight" });
+
+    const afterDaemonWrite = JSON.parse(await fs.readFile(path.join(dir, "nexus-state.json"), "utf8"));
+    assert.equal(afterDaemonWrite.channels[0].token, origTokenCipher, "channel token ciphertext must survive plain-Node persist");
+    assert.equal(afterDaemonWrite.channels[0].appToken, origAppCipher, "channel appToken ciphertext must survive plain-Node persist");
+    assert.equal(afterDaemonWrite.appSettings.memoryProvider.apiKey, origMemCipher, "memoryProvider apiKey ciphertext must survive plain-Node persist");
+
+    // 3. Re-enter a brand-new token under working safeStorage — clearFailedSecrets must let it replace the old ciphertext.
+    setElectronShimForTesting(workingShim);
+    await saveChannels([channel({ id: "ch_keep", kind: "slack", token: "xoxb-replaced-token", appToken: "xapp-replaced-token" })]);
+    resetStoreCache();
+    const reloaded = await listChannels();
+    assert.equal(reloaded[0].token, "xoxb-replaced-token");
+    assert.equal(reloaded[0].appToken, "xapp-replaced-token");
+  } finally {
+    setElectronShimForTesting(null);
+    resetStoreCache();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

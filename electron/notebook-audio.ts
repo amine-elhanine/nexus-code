@@ -196,6 +196,7 @@ export async function generateNotebookAudioOverview(
   };
 
   const dir = audioDirPath(notebookId);
+  ensureNotebookAlive(notebookId);
   await fs.mkdir(dir, { recursive: true });
   await writeFileAtomic(audioOverviewPath(notebookId, audioId), JSON.stringify(overview, null, 2));
 
@@ -206,6 +207,7 @@ export async function generateNotebookAudioOverview(
   try {
     finalOverview = await synthesizeAudioEpisode(notebookId, overview, input);
     if (finalOverview !== overview) {
+      ensureNotebookAlive(notebookId);
       await writeFileAtomic(audioOverviewPath(notebookId, audioId), JSON.stringify(finalOverview, null, 2));
     }
   } catch { /* the script itself is still valid without audio */ }
@@ -355,6 +357,7 @@ export async function synthesizeAudioEpisode(
   const mp3 = Buffer.concat(chunks);
   const fileName = `${overview.id}.mp3`;
   const filePath = path.join(audioDirPath(notebookId), fileName);
+  ensureNotebookAlive(notebookId);
   await fs.mkdir(audioDirPath(notebookId), { recursive: true });
   await writeFileAtomic(filePath, mp3);
   const durationMinutes = Math.max(0.1, Math.round((cursorMs / 60_000) * 10) / 10);

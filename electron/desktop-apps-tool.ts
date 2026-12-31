@@ -14,12 +14,13 @@
 // from app-plugins-mcp.ts.
 
 import { spawn } from "node:child_process";
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { z } from "zod";
 import { tool, type AgentTool } from "./agentcore/tools.js";
-import { getAppPluginModes, getConnectedApps } from "./store.js";
+import { getAppPluginModes, getConnectedApps, listMcpServers } from "./store.js";
+import { getAppExternalMcpSpec } from "./app-mcp-presets.js";
 import {
   appAllowsMode,
   buildDesktopOpenCommand,
@@ -69,6 +70,43 @@ function openSystemPath(targetPath: string): Promise<void> {
   return Promise.reject(new Error("Opening files with the system handler is only available in the desktop app."));
 }
 
+const WIN_CMD_METACHARS = /[\r\n&|<>^%!]/;
+
+/**
+ * Resolve Windows npm `.cmd`/`.bat` shims directly to `node <script.js>` so
+ * untrusted/multi-line arguments (prompts, paths) spawn with `shell: false`
+ * instead of passing through `cmd.exe` command parsing.
+ */
+export function resolveWindowsCmdShim(
+  commandPath: string,
+  opts?: {
+    platform?: NodeJS.Platform;
+    readFileSyncImpl?: (p: string) => string;
+    existsSyncImpl?: (p: string) => boolean;
+  }
+): { command: string; prefixArgs: string[]; isCmdShim: boolean } {
+  const platform = opts?.platform ?? process.platform;
+  if (platform !== "win32" || !/\.(cmd|bat)$/i.test(commandPath)) {
+    return { command: commandPath, prefixArgs: [], isCmdShim: false };
+  }
+  const readFn = opts?.readFileSyncImpl ?? ((p: string) => readFileSync(p, "utf8"));
+  const existsFn = opts?.existsSyncImpl ?? existsSync;
+  try {
+    const content = readFn(commandPath);
+    const dir = path.win32.dirname(commandPath);
+    const dp0Match = content.match(/["']?%(?:~)?dp0%[\\/]([^"'\r\n]+?\.(?:m?c?js))["']?/i);
+    const nmMatch = dp0Match || content.match(/["']?(node_modules[\\/][^"'\r\n]+?\.(?:m?c?js))["']?/i);
+    if (nmMatch?.[1]) {
+      const rel = nmMatch[1].replace(/\//g, "\\");
+      const candidate = path.win32.resolve(dir, rel);
+      if (existsFn(candidate)) {
+        return { command: "node", prefixArgs: [candidate], isCmdShim: false };
+      }
+    }
+  } catch { /* fall back to cmd shim check below */ }
+  return { command: commandPath, prefixArgs: [], isCmdShim: true };
+}
+
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
@@ -116,7 +154,8 @@ async function spawnInTerminal(command: string, args: string[], cwd?: string): P
 async function getStatuses(): Promise<DesktopAppStatus[]> {
   const connected = await getConnectedApps();
   const appPluginModes = await getAppPluginModes().catch(() => ({} as Record<string, string[]>));
-  return listDesktopAppsStatus({ connected, appPluginModes });
+  const mcpServers = await listMcpServers().catch(() => []);
+  return listDesktopAppsStatus({ connected, appPluginModes, mcpServers });
 }
 
 function appUsableInMode(app: DesktopAppStatus, mode?: string): boolean {
@@ -129,6 +168,11 @@ function describeAppLine(app: DesktopAppStatus): string {
   if (app.extensions.length) bits.push(`opens ${app.extensions.join(", ")}`);
   if (app.vaults?.length) bits.push(`vaults: ${app.vaults.map((vault) => path.basename(vault)).join(", ")}`);
   if (app.mcpServer) bits.push(`MCP server ${app.mcpServer.id}`);
+  if (app.externalMcp) {
+    bits.push(
+      `MCP server ${app.externalMcp.serverName} (${app.externalMcp.enabled && app.externalMcp.configured ? "ready" : "setup needed"})`
+    );
+  }
   if (app.modes?.length) bits.push(`modes: ${app.modes.join("/")}`);
   return `${app.name} (id: ${app.id})${bits.length ? ` — ${bits.join(" · ")}` : ""}`;
 }
@@ -166,7 +210,7 @@ export function createDesktopAppsTools(options: {
         lines.push(`Connected desktop apps (usable by YOU in ${options.mode || "this"} mode):`);
         lines.push(
           ...connected.map((app) => {
-            const automation = describeAppAutomationLine(app.id);
+            const automation = describeAppAutomationLine(app.id, app.externalMcp);
             return `- ${describeAppLine(app)}${automation ? ` — ${automation}` : ""}`;
           })
         );
@@ -185,16 +229,17 @@ export function createDesktopAppsTools(options: {
       lines.push(
         "",
         "Connected apps are YOUR tools — use them directly to complete tasks instead of asking the user to open or work in an app.",
-        "• CLI-automatable apps (Claude Code, Codex, Gemini, OpenCode, Aider, Copilot, Pi, LibreOffice, Inkscape, Blender, FreeCAD, VS Code) → `automate_app` runs them headlessly for the task and returns the result.",
-        "• Document app plugins (Presentations, Documents, Spreadsheets, Notes, PDF) → their MCP tools (`mcp__presentations__*`, `mcp__documents__*`, `mcp__spreadsheets__*`, `mcp__notes__*`, `mcp__pdf__*`): call `<server>__open_document` yourself to open or create a file in the session workspace, then read/edit/delete it.",
-        "• Web apps (Figma, LinkedIn) → `automate_app({ app, action: \"browse\" })` opens them inside Nexus's built-in Browser drawer for browser_inspect/browser_act.",
+        "• CLI-automatable apps (Claude Code, Codex, Gemini, OpenCode, Aider, Copilot, Pi, LibreOffice, Inkscape, Blender, FreeCAD, GIMP, VS Code) → `automate_app` runs them headlessly for the task and returns the result.",
+        "• Built-in app plugins (Design Studio, Presentations, Documents, Spreadsheets, Notes, PDF) → their MCP tools (`mcp__design__*`, `mcp__presentations__*`, `mcp__documents__*`, `mcp__spreadsheets__*`, `mcp__notes__*`, `mcp__pdf__*`): call `<server>__create_document` or `<server>__open_document` yourself to open or create a file in the session workspace, then read/edit/export/delete it.",
+        "• External MCP apps (Notion, GitHub, Slack, Discord, Postman, Docker, Zotero, Blender) → call their real `mcp__<server>__*` tools directly (do NOT drive MCP-backed apps via the built-in Browser).",
+        "• Browser-only web apps (LinkedIn) → `automate_app({ app: \"linkedin\", action: \"browse\" })` opens them inside Nexus's built-in Browser drawer for browser_inspect/browser_act.",
         "• `open_in_app` only hands a file/folder to a connected app for the user to view — not for doing the task yourself."
       );
       return lines.join("\n");
     },
     {
       name: "list_desktop_apps",
-      description: "List connected desktop apps (Word, Excel, PowerPoint, Obsidian, PDF, VS Code, LibreOffice, Blender, Claude Code, Figma, …) and how the agent can use each one.",
+      description: "List connected desktop apps (Design Studio, Word, Excel, PowerPoint, Obsidian, PDF, VS Code, LibreOffice, Blender, Claude Code, …) and how the agent can use each one.",
       schema: z.object({}),
     }
   );
@@ -360,6 +405,9 @@ export function createDesktopAppsTools(options: {
       }
       const status = statuses.find((entry) => entry.id === appId);
       if (!status) return `Unknown desktop app "${input.app}".`;
+      if (!status.installed) {
+        return `${status.name} is not installed on this computer. Ask the user to install it from Marketplace → Apps.`;
+      }
       if (!status.connected) {
         return `${status.name} is installed but not connected. Ask the user to connect it in Marketplace → Apps.`;
       }
@@ -372,6 +420,13 @@ export function createDesktopAppsTools(options: {
       if (info.kind === "mcp") {
         const serverId = APP_MCP_SERVERS[appId];
         return `${status.name} is driven by its MCP tools (${describeAppAutomationLine(appId)}). Call mcp__${serverId}__open_document with a path yourself, then get_view/update/append/delete.`;
+      }
+      if (info.kind === "external-mcp") {
+        const spec = getAppExternalMcpSpec(appId);
+        if (status.externalMcp?.enabled && status.externalMcp?.configured) {
+          return `${status.name} uses its MCP server (mcp__${status.externalMcp.serverName}__*) rather than browser or CLI automation. Call the mcp__${status.externalMcp.serverName}__* tools directly. If those tools are not loaded in this turn, tell the user to check the server (${status.externalMcp.setupHint}) or test it in Marketplace → Apps → ${status.name} → Configure MCP.`;
+        }
+        return `${status.name} uses an MCP server that is not configured yet. Ask the user to open Marketplace → Apps → ${status.name} → Configure MCP and follow: ${status.externalMcp?.setupHint || spec?.presets[0]?.setupHint || "add credentials and save."}`;
       }
       if (info.kind === "viewer") {
         return `${status.name} has no headless task API — the agent can only hand it a file with open_in_app.`;
@@ -444,13 +499,17 @@ export function createDesktopAppsTools(options: {
         }
       }
 
+      const resolvedCmd = resolveWindowsCmdShim(built.command);
+      if (resolvedCmd.isCmdShim && built.args.some((arg) => WIN_CMD_METACHARS.test(arg))) {
+        return `Refused to run ${status.name} via Windows .cmd wrapper because arguments contain shell metacharacters that cannot be passed safely without a resolved Node entrypoint.`;
+      }
       const spawnImpl = options.spawnImpl ?? spawnCollect;
-      const res = await spawnImpl(built.command, built.args, {
+      const res = await spawnImpl(resolvedCmd.command, [...resolvedCmd.prefixArgs, ...built.args], {
         cwd: built.cwd || options.projectRoot,
         env: scrubSecretEnv(),
         timeoutMs: 300_000,
         maxBuffer: 8_000_000,
-        shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(built.command),
+        shell: resolvedCmd.isCmdShim,
       });
       const combined = [res.stdout, res.stderr].filter(Boolean).join("\n");
       if (res.exitCode === 127 && /ENOENT|not found|failed to start/i.test(combined)) {
@@ -465,10 +524,10 @@ export function createDesktopAppsTools(options: {
     {
       name: "automate_app",
       description:
-        "Use a connected desktop app YOURSELF to complete a task — no manual clicking. Actions by app: CLI coding agents (claude, codex, gemini, opencode, aider, copilot, pi) → action 'prompt' with prompt; LibreOffice → action 'convert' (path, format, optional output dir); Inkscape → action 'export' (path, type, optional output) or 'actions' (path, actions); Blender/FreeCAD → action 'script' (script, optional path/args); VS Code → 'open' (path) or 'diff' (left, right); web apps (figma, linkedin) → 'browse' (optional url). Requires user approval unless Full Access; plan mode is read-only.",
+        "Use a connected desktop app YOURSELF to complete a task — no manual clicking. Actions by app: CLI coding agents (claude, codex, gemini, opencode, aider, copilot, pi) → action 'prompt' with prompt; LibreOffice → action 'convert' (path, format, optional output dir); Inkscape → action 'export' (path, type, optional output) or 'actions' (path, actions); Blender/FreeCAD → action 'script' (script, optional path/args); GIMP → action 'batch' (script); VS Code → 'open' (path) or 'diff' (left, right); browser-only web apps (linkedin) → 'browse' (optional url). MCP-backed apps (design, notion, github-desktop, slack, discord, postman, docker, zotero) use their mcp__<server>__* tools directly. Requires user approval unless Full Access; plan mode is read-only.",
       schema: z.object({
-        app: z.string().describe("Connected app id or name (e.g. claude, codex, libreoffice, inkscape, blender, freecad, vscode, figma)"),
-        action: z.string().describe("Automation action: prompt, convert, export, actions, script, open, diff, browse"),
+        app: z.string().describe("Connected app id or name (e.g. claude, codex, libreoffice, inkscape, blender, freecad, gimp, vscode, linkedin)"),
+        action: z.string().describe("Automation action: prompt, convert, export, actions, script, batch, open, diff, browse"),
         prompt: z.string().optional().describe("Task prompt for CLI coding agents (claude/codex/gemini/opencode/aider/copilot/pi)"),
         path: z.string().optional().describe("Input file path (workspace-relative or absolute)"),
         format: z.string().optional().describe("Target format for LibreOffice convert (pdf, docx, xlsx, pptx, odt, html, txt, …)"),

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { extractDeliverablesFromText } from "../../src/utils/deliverables.js";
+import { extractDeliverablesFromText, resolveWorkspaceArtifactPath } from "../../src/utils/deliverables.js";
 
 let passed = 0;
 let failed = 0;
@@ -56,6 +56,49 @@ test("extracts legitimate explicit labeled, linked, backticked, and bold deliver
   );
   assert.equal(items[0].meta, "13 slides");
   assert.equal(items[2].extension, "docx");
+});
+
+test("preserves safe relative paths from backticks and markdown links", () => {
+  const md = [
+    "Built `landing_page/index.html` and [notes.md](landing_page/notes.md).",
+    "Also check [report.pdf](https://example.com/report.pdf) and `../outside.md`.",
+  ].join("\n");
+
+  const items = extractDeliverablesFromText(md);
+  const byName = new Map(items.map((i) => [i.filename, i]));
+  assert.equal(byName.get("index.html")?.path, "landing_page/index.html");
+  assert.equal(byName.get("index.html")?.filename, "index.html");
+  assert.equal(byName.get("notes.md")?.path, "landing_page/notes.md");
+  assert.equal(byName.get("report.pdf")?.path, undefined);
+  assert.equal(byName.get("outside.md")?.path, undefined);
+});
+
+test("resolveWorkspaceArtifactPath resolves bare names, roots, and prefers shallowest match", () => {
+  const files = [
+    { path: "landing_page", kind: "folder" },
+    { path: "landing_page/index.html", kind: "file" },
+    { path: "docs/nested/demo/index.html", kind: "file" },
+    { path: "README.md", kind: "file" },
+  ];
+
+  // Exact match
+  assert.equal(resolveWorkspaceArtifactPath("landing_page/index.html", files), "landing_page/index.html");
+  // Bare filename picks shallowest match
+  assert.equal(resolveWorkspaceArtifactPath("index.html", files), "landing_page/index.html");
+  // Strips Windows/POSIX projectRoot prefix
+  assert.equal(
+    resolveWorkspaceArtifactPath("C:\\work\\test2\\landing_page\\index.html", files, "C:\\work\\test2"),
+    "landing_page/index.html"
+  );
+  assert.equal(
+    resolveWorkspaceArtifactPath("/work/test2/README.md", files, "/work/test2/"),
+    "README.md"
+  );
+  // Leaves .nexus/artifacts/... intact when not listed in workspace files
+  assert.equal(
+    resolveWorkspaceArtifactPath(".nexus/artifacts/session_1/walkthrough.md", files),
+    ".nexus/artifacts/session_1/walkthrough.md"
+  );
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

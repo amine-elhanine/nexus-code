@@ -3,7 +3,7 @@
 // project/session/root state (through the shared IPC context).
 
 import { ipcMain, dialog, app, shell } from "electron";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, promises as fsp, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -18,6 +18,7 @@ import { deleteSessionTelemetry } from "../artifacts-service.js";
 import { discoverProjectRules } from "../rules-service.js";
 import { discardSessionWorktree } from "../worktree-service.js";
 import { removeMemoryFactWithCount } from "../home-memory-service.js";
+import { codeTaskJournalPath } from "../code-task-service.js";
 import { clearLastRunCheckpoint } from "../agent-service.js";
 import { assertPayload, SessionUpdateSchema } from "./schemas.js";
 import type { MainIpcContext } from "./context.js";
@@ -87,6 +88,15 @@ export function registerProjectRoutes(ctx: MainIpcContext): void {
   ipcMain.handle("project:get-active", async () => ctx.active().projectId
     ? { project: await getProject(ctx.active().projectId!), session: ctx.active().sessionId ? await getSession(ctx.active().projectId!, ctx.active().sessionId!) : null }
     : null);
+  ipcMain.handle("project:openFolder", async (_event, projectId: string) => {
+    const project = await getProject(projectId);
+    if (!project?.root) throw new Error("Project not found.");
+    const err = await shell.openPath(project.root);
+    if (err && typeof shell.showItemInFolder === "function") {
+      shell.showItemInFolder(project.root);
+    }
+    return true;
+  });
   ipcMain.handle("project:delete", async (_event, projectId: string) => {
     const project = await getProject(projectId);
     const root = project?.root || (projectId === ctx.active().projectId ? ctx.active().projectRoot : null);
@@ -115,6 +125,13 @@ export function registerProjectRoutes(ctx: MainIpcContext): void {
       shell.showItemInFolder(file);
       return file;
     }
+    const homeSession = await getHomeSession(sessionId);
+    if (homeSession) {
+      const { exportSessionHtml } = await import("../session-export.js");
+      const file = await exportSessionHtml(homeSession, "Home", path.join(app.getPath("userData"), "exports"));
+      shell.showItemInFolder(file);
+      return file;
+    }
     throw new Error("Session not found.");
   });
   ipcMain.handle("session:create", async (_event, projectId: string, title?: string) => {
@@ -136,13 +153,23 @@ export function registerProjectRoutes(ctx: MainIpcContext): void {
     assertPayload(SessionUpdateSchema, patch ?? {}, "session update");
     return updateSession(projectId, sessionId, patch);
   });
-  ipcMain.handle("session:delete", async (_event, projectId: string, sessionId: string) => {
+  ipcMain.handle("session:delete", async (_event, projectId: string, sessionId: string, options?: { deleteFiles?: boolean }) => {
     const project = await getProject(projectId);
     const root = project?.root || ctx.active().projectRoot;
     const updated = await deleteSession(projectId, sessionId);
     if (root) {
       await discardSessionWorktree(root, sessionId);
       await deleteSessionTelemetry(root, sessionId);
+      await fsp.rm(codeTaskJournalPath(root, sessionId), { force: true }).catch(() => {});
+    }
+    if (options?.deleteFiles) {
+      // Code sessions share the user's real workspace repo, so never delete
+      // repo source files; clean up only session-owned app resources.
+      const { deleteAppResource, listAppResources } = await import("../app-resources-service.js");
+      const resources = await listAppResources(sessionId).catch(() => []);
+      for (const res of resources) {
+        await deleteAppResource(sessionId, res.id).catch(() => {});
+      }
     }
     clearLastRunCheckpoint(sessionId);
     if (sessionId === ctx.active().sessionId) {

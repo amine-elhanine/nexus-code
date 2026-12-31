@@ -10,6 +10,7 @@ import { globalPluginsDir, pluginsDir, pluginSkillDirsWithModes } from "./plugin
 import { foldToken, SKILLS_ES_RE } from "./notebook-text.js";
 import { getBlockedStatePathReason } from "./state-guard.js";
 import { safePath } from "./path-guard.js";
+import { resolveActiveProfileDir } from "./profiles-service.js";
 
 // Skills are plain folders containing a SKILL.md (name + description frontmatter,
 // instructions below). Per-project skills live inside the repository; the global
@@ -31,6 +32,7 @@ export const COMPAT_PROJECT_SKILL_DIRS = [".claude/skills", ".agents/skills"];
 const LEGACY_PROJECT_SKILLS_DIR = ".deepagents/skills";
 export const GLOBAL_SKILLS_ROUTE = "/global-skills";
 export const SYSTEM_SKILLS_ROUTE = "/system-skills";
+export const PLUGIN_SKILLS_ROUTE = "/plugin-skills";
 
 export type SkillInfo = { name: string; description: string; path: string; source: "global" | "project" | "system"; modes: SkillMode[]; status?: "draft" | "active" };
 
@@ -56,7 +58,7 @@ export function skillAppliesToMode(skill: Pick<SkillInfo, "modes">, mode: SkillM
 }
 
 export function globalSkillsDir() {
-  if (app?.getPath) return path.join(app.getPath("userData"), "skills");
+  if (app?.getPath) return path.join(resolveActiveProfileDir(app.getPath("userData")), "skills");
   if (process.env.NEXUS_GLOBAL_SKILLS_DIR) return process.env.NEXUS_GLOBAL_SKILLS_DIR;
   return path.join(process.cwd(), ".nexus", "skills");
 }
@@ -397,6 +399,9 @@ function sanitizeSkillName(raw: string): string {
 }
 
 export async function importSkill(projectRoot: string, sourcePath: string, scope: "global" | "project"): Promise<SkillInfo> {
+  if (scope === "project" && !projectRoot) {
+    throw new Error("Select a project before importing a project-scoped skill.");
+  }
   const source = path.resolve(sourcePath);
   let stat;
   try {
@@ -429,7 +434,6 @@ export async function importSkill(projectRoot: string, sourcePath: string, scope
     const description = metadata?.description || `Imported from ${path.basename(source)}`;
 
     const targetDir = path.join(destinationRoot, name);
-    await fs.mkdir(targetDir, { recursive: true });
     const targetSkillMd = path.join(targetDir, "SKILL.md");
 
     let finalBody = content;
@@ -439,12 +443,12 @@ export async function importSkill(projectRoot: string, sourcePath: string, scope
     const parsedModes = parseFrontmatter(finalBody)?.modes;
     const modes = parsedModes !== undefined ? normalizeSkillModes(parsedModes) : scope === "project" ? (["code"] as SkillMode[]) : [];
     if (scope === "project" && (modes.length !== 1 || modes[0] !== "code")) {
-      await fs.rm(targetDir, { recursive: true, force: true }).catch(() => {});
       throw new Error("Only Code-mode-only skills can be imported into project scope.");
     }
     if (scope === "project" && parsedModes === undefined) {
       finalBody = upsertFrontmatterKey(finalBody, "modes", "code");
     }
+    await fs.mkdir(targetDir, { recursive: true });
     await fs.writeFile(targetSkillMd, finalBody, "utf8");
 
     return {
@@ -479,6 +483,24 @@ export async function importSkill(projectRoot: string, sourcePath: string, scope
 
     const name = sanitizeSkillName(rawName);
     const targetDir = path.join(destinationRoot, name);
+    if (path.resolve(source) === path.resolve(targetDir)) {
+      throw new Error("Skill is already in the target location.");
+    }
+
+    // Validate scope/modes BEFORE deleting or overwriting any existing skill directory.
+    let preflightContent = "";
+    try {
+      preflightContent = await fs.readFile(path.join(source, "SKILL.md"), "utf8");
+    } catch {
+      if (skillFileName) {
+        preflightContent = await fs.readFile(path.join(source, skillFileName), "utf8").catch(() => "");
+      }
+    }
+    const preflightModesRaw = parseFrontmatter(preflightContent)?.modes;
+    const preflightModes = preflightModesRaw !== undefined ? normalizeSkillModes(preflightModesRaw) : scope === "project" ? (["code"] as SkillMode[]) : [];
+    if (scope === "project" && (preflightModes.length !== 1 || preflightModes[0] !== "code")) {
+      throw new Error("Only Code-mode-only skills can be imported into project scope.");
+    }
 
     await fs.rm(targetDir, { recursive: true, force: true });
     await fs.mkdir(targetDir, { recursive: true });
@@ -653,7 +675,15 @@ const SKILL_STOPWORDS = new Set(
 /** Virtual path the agent uses to read a skill through its backend. */
 export function skillVirtualPath(skill: SkillInfo): string {
   const folder = path.basename(path.dirname(skill.path));
-  if (skill.source === "global") return `${GLOBAL_SKILLS_ROUTE}/${folder}/SKILL.md`;
+  if (skill.source === "global") {
+    const pluginRoot = path.resolve(globalPluginsDir());
+    const skillAbs = path.resolve(skill.path);
+    const rel = path.relative(pluginRoot, skillAbs);
+    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+      return `${PLUGIN_SKILLS_ROUTE}/${rel.replace(/\\/g, "/")}`;
+    }
+    return `${GLOBAL_SKILLS_ROUTE}/${folder}/SKILL.md`;
+  }
   if (skill.source === "system") {
     // System skills nest one level deeper (system-skills/<mode>/<skill>).
     const rel = path.relative(systemSkillsDir(), skill.path).replace(/\\/g, "/");
@@ -1101,8 +1131,17 @@ export function createSkillFilesTool(eligibleSkills: SkillInfo[], workspaceRoot:
       const denial = await options.beforeEdit({ tool: "materialize_skill_files", files: [rel.replace(/\\/g, "/")] });
       if (denial) return denial;
     }
+    const existingEntries = await fs.readdir(target).catch(() => null);
+    if (existingEntries && existingEntries.length > 0) {
+      const markerPath = path.join(target, ".nexus-skill-materialized");
+      const hasMarker = await fs.stat(markerPath).then(() => true).catch(() => false);
+      if (!relNorm.startsWith(".skills/") && !hasMarker) {
+        return `Blocked: destination "${rel}" already exists and contains non-skill files. Pick an empty or new subdirectory (for example ".skills/${sanitizeSkillName(match.name)}").`;
+      }
+    }
     await fs.rm(target, { recursive: true, force: true });
     await fs.mkdir(target, { recursive: true });
+    await fs.writeFile(path.join(target, ".nexus-skill-materialized"), `${match.name}\n`, "utf8").catch(() => {});
     const copied: string[] = [];
     await copySkillDir(path.dirname(match.path), target, { remaining: SKILL_COPY_TOTAL_CAP }, copied);
     const files = copied.map((p) => path.relative(root, p).replace(/\\/g, "/")).slice(0, 100);
@@ -1122,7 +1161,7 @@ export function createSkillFilesTool(eligibleSkills: SkillInfo[], workspaceRoot:
  * Also sanitizes `resolvePath` on virtual backends so multi-slash paths (`//...`)
  * never escape root directory.
  */
-export function buildSkillMounts(globalBackend?: any, systemBackend?: any): Record<string, any> {
+export function buildSkillMounts(globalBackend?: any, systemBackend?: any, pluginBackend?: any): Record<string, any> {
   const mounts: Record<string, any> = {};
   const sanitizeBackend = (b: any) => {
     if (!b || typeof b !== "object") return;
@@ -1165,6 +1204,22 @@ export function buildSkillMounts(globalBackend?: any, systemBackend?: any): Reco
     for (const prefix of systemPrefixes) {
       mounts[prefix] = systemBackend;
       mounts[`${prefix}/`] = systemBackend;
+    }
+  }
+
+  if (pluginBackend) {
+    sanitizeBackend(pluginBackend);
+    const pluginPrefixes = [
+      "/plugin-skills",
+      "/plugin-skill",
+      "plugin-skills",
+      "plugin-skill",
+      "//plugin-skills",
+      "//plugin-skill",
+    ];
+    for (const prefix of pluginPrefixes) {
+      mounts[prefix] = pluginBackend;
+      mounts[`${prefix}/`] = pluginBackend;
     }
   }
 

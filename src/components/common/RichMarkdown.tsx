@@ -68,11 +68,50 @@ function ChartActions({
     } catch { /* best effort */ }
   };
 
+  const serializeStyledSvg = (svgEl: SVGSVGElement): string => {
+    const clone = svgEl.cloneNode(true) as SVGSVGElement;
+    if (!clone.getAttribute("xmlns")) {
+      clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    }
+    const vb = svgEl.viewBox?.baseVal;
+    const width = Math.max(1, svgEl.clientWidth || (vb && vb.width) || 760);
+    const height = Math.max(1, svgEl.clientHeight || (vb && vb.height) || 420);
+    if (!clone.getAttribute("width")) clone.setAttribute("width", String(width));
+    if (!clone.getAttribute("height")) clone.setAttribute("height", String(height));
+    const props = [
+      "fill",
+      "stroke",
+      "stroke-width",
+      "stroke-dasharray",
+      "stroke-linecap",
+      "stroke-linejoin",
+      "opacity",
+      "fill-opacity",
+      "stroke-opacity",
+      "font-family",
+      "font-size",
+      "font-weight",
+      "text-anchor",
+      "dominant-baseline",
+    ];
+    const srcNodes = [svgEl, ...Array.from(svgEl.querySelectorAll("*"))];
+    const dstNodes = [clone, ...Array.from(clone.querySelectorAll("*"))];
+    for (let i = 0; i < srcNodes.length && i < dstNodes.length; i++) {
+      const computed = getComputedStyle(srcNodes[i]);
+      const dst = dstNodes[i] as SVGElement;
+      for (const prop of props) {
+        const val = computed.getPropertyValue(prop);
+        if (val) dst.style.setProperty(prop, val);
+      }
+    }
+    return new XMLSerializer().serializeToString(clone);
+  };
+
   const handleDownloadSvg = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!svgRef.current) return;
     try {
-      const svgXml = new XMLSerializer().serializeToString(svgRef.current);
+      const svgXml = serializeStyledSvg(svgRef.current);
       const blob = new Blob([svgXml], { type: "image/svg+xml;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -97,7 +136,7 @@ function ChartActions({
     if (!svgEl || pngBusy) return;
     setPngBusy(true);
     try {
-      const svgXml = new XMLSerializer().serializeToString(svgEl);
+      const svgXml = serializeStyledSvg(svgEl);
       const svgBlob = new Blob([svgXml], { type: "image/svg+xml;charset=utf-8" });
       const url = URL.createObjectURL(svgBlob);
       const img = new Image();
@@ -297,9 +336,15 @@ function tightenTimelineConnectors(rootSvg: SVGSVGElement) {
 function MermaidBlock({ source }: { source: string }) {
   const [svg, setSvg] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const [isLight, setIsLight] = useState(() => document.documentElement.classList.contains("theme-light"));
   // Ref on the diagram host itself: a container-wide querySelector("svg")
   // would return the Full button's lucide icon (it precedes the diagram).
   const diagramRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const syncTheme = () => setIsLight(document.documentElement.classList.contains("theme-light"));
+    window.addEventListener("nexus-theme-change", syncTheme);
+    return () => window.removeEventListener("nexus-theme-change", syncTheme);
+  }, []);
   useEffect(() => {
     let alive = true;
     const id = `nexus-mermaid-${++mermaidSequence}`;
@@ -309,7 +354,7 @@ function MermaidBlock({ source }: { source: string }) {
         if (!alive) return;
         // (Re)initialize when the app theme flips: light theme gets mermaid's
         // "default" (light) palette instead of the previous hardcoded "dark".
-        const theme = document.documentElement.classList.contains("theme-light") ? "default" as const : "dark" as const;
+        const theme = isLight ? "default" as const : "dark" as const;
         if (!mermaidConfigured || mermaidTheme !== theme) {
           mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme });
           mermaidConfigured = true;
@@ -322,7 +367,7 @@ function MermaidBlock({ source }: { source: string }) {
       }
     })();
     return () => { alive = false; };
-  }, [source]);
+  }, [source, isLight]);
 
   // Post-render cleanup: snap timeline connectors to their own events (runs on
   // the live DOM so getBBox measures actual laid-out geometry).
@@ -809,6 +854,20 @@ function PieBlock({ source, donut = false }: { source: string; donut?: boolean }
             slicesWithAngles.map((slice, idx) => {
               const isHovered = hoveredIndex === idx;
               const isDimmed = hoveredIndex !== null && !isHovered;
+              if (slice.angleDelta >= Math.PI * 2 - 1e-4) {
+                return (
+                  <g
+                    key={`${slice.label}-${idx}`}
+                    className={`rich-pie-slice ${isHovered ? "active" : ""}`}
+                    style={{ opacity: isDimmed ? 0.35 : 1 }}
+                    onMouseEnter={() => setHoveredIndex(idx)}
+                    onMouseLeave={() => setHoveredIndex(null)}
+                  >
+                    <circle cx={cx} cy={cy} r={radius} fill={slice.color} />
+                    {isDonut && <circle cx={cx} cy={cy} r={innerRadius} fill="var(--bg, #1a1b26)" />}
+                  </g>
+                );
+              }
               const x1 = cx + radius * Math.cos(slice.startAngle);
               const y1 = cy + radius * Math.sin(slice.startAngle);
               const x2 = cx + radius * Math.cos(slice.endAngle);
@@ -1153,6 +1212,8 @@ function ChatImageBlock({ alt, src }: { alt: string; src: string }) {
     loadImage();
   }, [src]);
 
+  const lightboxBodyRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     if (!zoomed) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -1160,6 +1221,18 @@ function ChatImageBlock({ alt, src }: { alt: string; src: string }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+  }, [zoomed]);
+
+  useEffect(() => {
+    if (!zoomed) return;
+    const el = lightboxBodyRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      setLightboxScale((s) => Math.min(8, Math.max(0.25, event.deltaY < 0 ? s * 1.15 : s / 1.15)));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
   }, [zoomed]);
 
   const handleDownload = async (e: React.MouseEvent) => {
@@ -1305,11 +1378,8 @@ function ChatImageBlock({ alt, src }: { alt: string; src: string }) {
               </div>
             </div>
             <div
+              ref={lightboxBodyRef}
               className="chat-image-lightbox-body"
-              onWheel={(event) => {
-                event.preventDefault();
-                setLightboxScale((s) => Math.min(8, Math.max(0.25, event.deltaY < 0 ? s * 1.15 : s / 1.15)));
-              }}
               onDoubleClick={() => setLightboxScale(1)}
             >
               <img
@@ -1363,10 +1433,22 @@ function SearchImageLightbox({
   onNavigate: (nextIndex: number) => void;
 }) {
   const [scale, setScale] = useState(1);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const item = items[index];
 
   useEffect(() => {
     setScale(1);
+  }, [index]);
+
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      setScale((s) => Math.min(8, Math.max(0.25, event.deltaY < 0 ? s * 1.15 : s / 1.15)));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
   }, [index]);
 
   useEffect(() => {
@@ -1430,11 +1512,8 @@ function SearchImageLightbox({
           </div>
         </div>
         <div
+          ref={bodyRef}
           className="chat-image-lightbox-body"
-          onWheel={(event) => {
-            event.preventDefault();
-            setScale((s) => Math.min(8, Math.max(0.25, event.deltaY < 0 ? s * 1.15 : s / 1.15)));
-          }}
           onDoubleClick={() => setScale(1)}
         >
           <img
@@ -1731,7 +1810,7 @@ function buildRichPieces(
   if (videos.length > 1) {
     for (const item of videos.slice(1)) {
       const escaped = item.src.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      renderSource = renderSource.replace(new RegExp("^[^\n]*\(" + escaped.replace(/\$/g, "\$") + "\)[^\n]*\n?", "gim"), "");
+      renderSource = renderSource.replace(new RegExp(`^[^\\n]*\\(${escaped}\\)[^\\n]*\\n?`, "gim"), "");
     }
   }
   const searchImageMatches = [...renderSource.matchAll(imagePattern)]
@@ -1874,8 +1953,9 @@ function buildRichPieces(
   {
     const seenDomains = new Set<string>();
     for (const match of (renderSource || "").matchAll(/\[([^\]]{1,120})\]\((https?:\/\/[^)\s]+)\)/g)) {
+      if ((match.index ?? 0) > 0 && renderSource[(match.index ?? 0) - 1] === "!") continue;
       const url = match[2];
-      if (youTubeId(url)) continue;
+      if (youTubeId(url) || isSearchImageUrl(url)) continue;
       let domain = "";
       try { domain = new URL(url).hostname.replace(/^www\./, ""); } catch { continue; }
       if (seenDomains.has(domain)) continue;

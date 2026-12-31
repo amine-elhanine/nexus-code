@@ -3,7 +3,7 @@
 // Every path-based handler funnels through ctx.requireRoot() so containment
 // always applies to the ACTIVE project root.
 
-import { ipcMain, dialog, app } from "electron";
+import { ipcMain, dialog, app, shell } from "electron";
 import crypto from "node:crypto";
 import path from "node:path";
 import { promises as fs } from "node:fs";
@@ -25,6 +25,7 @@ import { clearCheckpoint, popCheckpoint } from "../checkpoint-stack.js";
 import { getSession } from "../store.js";
 import { recordUserFeedback } from "../agent/run-telemetry.js";
 import { recordLessonOutcome, recordMemoryOutcome, recordSkillOutcome } from "../agent/self-improvement.js";
+import { WorkspaceWatcher } from "../workspace-watcher.js";
 import type { MainIpcContext } from "./context.js";
 import {
   assertPayload, WorkspaceReadSchema, WorkspaceWriteSchema, WorkspaceCommandSchema, WorkspaceRevertHunkSchema,
@@ -34,7 +35,7 @@ import {
 
 const execFileAsync = boundedExecFile;
 
-async function resolveEffectiveRoot(ctx: MainIpcContext): Promise<string> {
+export async function resolveEffectiveRoot(ctx: MainIpcContext): Promise<string> {
   const root = ctx.requireRoot();
   const activeSessionId = ctx.active().sessionId;
   if (!activeSessionId) return root;
@@ -42,8 +43,37 @@ async function resolveEffectiveRoot(ctx: MainIpcContext): Promise<string> {
   return wt?.worktreePath || root;
 }
 
+let workspaceWatcher: WorkspaceWatcher | null = null;
+
+function ensureWorkspaceWatcher(ctx: MainIpcContext): WorkspaceWatcher {
+  if (!workspaceWatcher) {
+    workspaceWatcher = new WorkspaceWatcher((payload) => {
+      const win = ctx.window();
+      if (win && !win.isDestroyed()) {
+        win.webContents.send("workspace:changed", payload);
+      }
+    });
+  }
+  return workspaceWatcher;
+}
+
+export async function syncWorkspaceWatcher(ctx: MainIpcContext): Promise<string | null> {
+  if (!ctx.active().projectRoot) {
+    stopWorkspaceWatcher();
+    return null;
+  }
+  const effectiveRoot = await resolveEffectiveRoot(ctx);
+  ensureWorkspaceWatcher(ctx).watch(effectiveRoot);
+  return effectiveRoot;
+}
+
+export function stopWorkspaceWatcher(): void {
+  workspaceWatcher?.stop();
+}
+
 export function registerWorkspaceRoutes(ctx: MainIpcContext): void {
   ipcMain.handle("workspace:list", async () => listWorkspaceFiles(await resolveEffectiveRoot(ctx)));
+  ipcMain.handle("workspace:watch", async () => syncWorkspaceWatcher(ctx));
   ipcMain.handle("workspace:read", async (_event, file: string) => {
     assertPayload(WorkspaceReadSchema, [file], "workspace:read");
     return readWorkspaceFile(await resolveEffectiveRoot(ctx), file);
@@ -67,9 +97,23 @@ export function registerWorkspaceRoutes(ctx: MainIpcContext): void {
     await fs.copyFile(source, filePath);
     return filePath;
   });
+  ipcMain.handle("workspace:openFile", async (_event, file: string) => {
+    assertPayload(WorkspaceReadSchema, [file], "workspace:openFile");
+    const root = await resolveEffectiveRoot(ctx);
+    const source = safePath(root, file);
+    const errorMsg = await shell.openPath(source);
+    if (errorMsg && typeof shell.showItemInFolder === "function") {
+      shell.showItemInFolder(source);
+    }
+    return true;
+  });
   ipcMain.handle("workspace:readHead", async (_event, file: string) => {
+    assertPayload(WorkspaceReadSchema, [file], "workspace:readHead");
     const targetRoot = await resolveEffectiveRoot(ctx);
     const normalized = file.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!normalized || normalized.startsWith("-") || normalized.startsWith("/") || normalized.split("/").includes("..")) {
+      return "";
+    }
     try {
       const { stdout } = await execFileAsync("git", ["show", `HEAD:${normalized}`], { cwd: targetRoot, maxBuffer: 4_000_000 });
       // `git show HEAD:binary` dumps raw bytes into a UTF-8 string — the diff
@@ -123,9 +167,9 @@ export function registerWorkspaceRoutes(ctx: MainIpcContext): void {
     const { buffer, fileName, mimeType } = await resolveAttachmentBytes(String(attachmentUrl || ""));
     return { base64: buffer.toString("base64"), fileName, mimeType, size: buffer.length };
   });
-  ipcMain.handle("workspace:write", (_event, file: string, content: string) => {
+  ipcMain.handle("workspace:write", async (_event, file: string, content: string) => {
     assertPayload(WorkspaceWriteSchema, [file, content], "workspace:write");
-    return writeWorkspaceFile(ctx.requireRoot(), file, content);
+    return writeWorkspaceFile(await resolveEffectiveRoot(ctx), file, content);
   });
   ipcMain.handle("workspace:diff", async () => {
     const root = ctx.requireRoot();
@@ -133,7 +177,7 @@ export function registerWorkspaceRoutes(ctx: MainIpcContext): void {
     const wt = activeSessionId ? await getSessionWorktree(root, activeSessionId) : null;
     return getWorkspaceDiffFiles(wt?.worktreePath || root);
   });
-  ipcMain.handle("workspace:git", () => getWorkspaceGit(ctx.requireRoot()));
+  ipcMain.handle("workspace:git", async () => getWorkspaceGit(await resolveEffectiveRoot(ctx)));
   ipcMain.handle("workspace:command", async (_event, command: string) => {
     assertPayload(WorkspaceCommandSchema, [command], "workspace:command");
     const { getProject } = await import("../store.js");
@@ -260,7 +304,9 @@ export function registerWorkspaceRoutes(ctx: MainIpcContext): void {
   // Worktree IPC handlers
   ipcMain.handle("worktree:create", async (_event, sessionId: string) => {
     const root = ctx.requireRoot();
-    return createSessionWorktree(root, sessionId);
+    const res = await createSessionWorktree(root, sessionId);
+    void syncWorkspaceWatcher(ctx).catch(() => {});
+    return res;
   });
   ipcMain.handle("worktree:status", async (_event, sessionId: string) => {
     const root = ctx.requireRoot();
@@ -271,7 +317,9 @@ export function registerWorkspaceRoutes(ctx: MainIpcContext): void {
   ipcMain.handle("worktree:merge", async (_event, sessionId: string, commitMessage?: string) => {
     assertPayload(WorktreeMergeSchema, [sessionId, commitMessage], "worktree:merge");
     const root = ctx.requireRoot();
-    return mergeWorktreeToMain(root, sessionId, commitMessage);
+    const res = await mergeWorktreeToMain(root, sessionId, commitMessage);
+    void syncWorkspaceWatcher(ctx).catch(() => {});
+    return res;
   });
   ipcMain.handle("worktree:abort-merge", async (_event, sessionId?: string) => {
     const root = ctx.requireRoot();
@@ -286,7 +334,9 @@ export function registerWorkspaceRoutes(ctx: MainIpcContext): void {
   });
   ipcMain.handle("worktree:discard", async (_event, sessionId: string) => {
     const root = ctx.requireRoot();
-    return discardSessionWorktree(root, sessionId);
+    const res = await discardSessionWorktree(root, sessionId);
+    void syncWorkspaceWatcher(ctx).catch(() => {});
+    return res;
   });
   ipcMain.handle("worktree:diff", async (_event, sessionId: string) => {
     const root = ctx.requireRoot();

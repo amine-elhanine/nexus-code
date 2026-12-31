@@ -33,6 +33,12 @@ html[data-theme="nexus"] {
   --success: var(--nexus-green);
   --warning: var(--orange);
   --danger: var(--red);
+  --danger-bg: rgba(235, 128, 138, 0.14);
+  --success-bg: rgba(52, 211, 153, 0.14);
+  --diff-add-bg: rgba(52, 211, 153, 0.14);
+  --diff-add-text: var(--green, #34d399);
+  --diff-del-bg: rgba(235, 128, 138, 0.14);
+  --diff-del-text: var(--red, #eb808a);
 
   --surface: var(--bg);
   --surface-1: var(--panel);
@@ -222,6 +228,12 @@ html[data-theme="moss"] {
 
 html[data-theme="alabaster"] {
   color-scheme: light;
+  --danger-bg: rgba(220, 38, 38, 0.12);
+  --success-bg: rgba(4, 120, 87, 0.12);
+  --diff-add-bg: rgba(4, 120, 87, 0.12);
+  --diff-add-text: #047857;
+  --diff-del-bg: rgba(220, 38, 38, 0.12);
+  --diff-del-text: #dc2626;
   --bg: #ede5d8;
   --panel: #e2d7c5;
   --panel2: #d5c8b2;
@@ -242,6 +254,12 @@ html[data-theme="alabaster"] {
 
 html[data-theme="daylight"] {
   color-scheme: light;
+  --danger-bg: rgba(220, 38, 38, 0.12);
+  --success-bg: rgba(4, 120, 87, 0.12);
+  --diff-add-bg: rgba(4, 120, 87, 0.12);
+  --diff-add-text: #047857;
+  --diff-del-bg: rgba(220, 38, 38, 0.12);
+  --diff-del-text: #dc2626;
   --bg: #e9e4d8;
   --panel: #ddd8cb;
   --panel2: #d0c9bb;

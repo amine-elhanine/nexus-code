@@ -14,24 +14,35 @@ export interface CustomSlashCommand {
   filePath?: string;
   /** Which assistant area may use the command. Absent = all areas. */
   scope?: CommandScope;
+  /** Optional multi-mode list (e.g. ["home", "code"]) when declared via `modes:`. */
+  scopes?: Array<Exclude<CommandScope, "all">>;
 }
 
 /** Assistant area a command may serve. Mirrors the system-skills folder convention. */
 export type CommandScope = "all" | "home" | "code" | "notebook";
 export const ALL_COMMAND_SCOPES: CommandScope[] = ["all", "home", "code", "notebook"];
 
+/** Parses frontmatter/user input ("home,code", ["home","code"], "all", "") → distinct area list ([] = all). */
+export function normalizeCommandScopes(value: unknown): Array<Exclude<CommandScope, "all">> {
+  const parts = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
+  const cleaned = parts.map((part) => String(part || "").trim().toLowerCase()).filter(Boolean);
+  if (cleaned.includes("all") || cleaned.length === 0) return [];
+  const valid = cleaned.filter((part): part is Exclude<CommandScope, "all"> =>
+    part === "home" || part === "code" || part === "notebook");
+  return [...new Set(valid)];
+}
+
 /** Normalizes frontmatter/user input ("home,code", ["home"], "all", "") → scope. "all" means every area. */
 export function normalizeCommandScope(value: unknown): CommandScope {
-  const parts = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
-  const cleaned = parts.map((part) => String(part || "").trim().toLowerCase());
-  if (cleaned.includes("all") || cleaned.length === 0) return "all";
-  const known = cleaned.find((part): part is CommandScope =>
-    (["home", "code", "notebook"] as string[]).includes(part));
-  return known ?? "all";
+  const scopes = normalizeCommandScopes(value);
+  return scopes.length === 1 ? scopes[0] : scopes.length === 0 ? "all" : scopes[0];
 }
 
 /** True when the command may be used in the given area ("all" = every area). */
-export function commandAppliesToScope(cmd: Pick<CustomSlashCommand, "scope">, scope: Exclude<CommandScope, "all">): boolean {
+export function commandAppliesToScope(cmd: Pick<CustomSlashCommand, "scope" | "scopes">, scope: Exclude<CommandScope, "all">): boolean {
+  if (Array.isArray(cmd.scopes) && cmd.scopes.length > 0) {
+    return cmd.scopes.includes(scope);
+  }
   const s = cmd.scope ?? "all";
   return s === "all" || s === scope;
 }
@@ -268,6 +279,7 @@ export async function discoverCustomCommands(projectRoot?: string, scope?: Exclu
         // An explicit `modes:` frontmatter key overrides the folder scope.
         const parsed = parseCommandModes(raw);
         cmd.scope = parsed.explicit ? parsed.scope : folderScope;
+        cmd.scopes = parsed.explicit ? parsed.scopes : [];
         const existingIdx = commands.findIndex((c) => c.command === cmd.command);
         if (existingIdx < 0) {
           commands.push(cmd);
@@ -366,6 +378,7 @@ export async function discoverCustomCommands(projectRoot?: string, scope?: Exclu
               cmd.source = "project";
               const parsed = parseCommandModes(raw);
               cmd.scope = parsed.explicit ? parsed.scope : folderScope;
+              cmd.scopes = parsed.explicit ? parsed.scopes : [];
               const existingIdx = commands.findIndex((c) => c.command === cmd.command);
               if (existingIdx >= 0) {
                 commands[existingIdx] = cmd;
@@ -421,18 +434,22 @@ export async function discoverCustomCommands(projectRoot?: string, scope?: Exclu
 }
 
 /** Parses the `modes:` frontmatter key (same convention as skills), reporting whether it was declared. */
-export function parseCommandModes(content: string): { scope: CommandScope; explicit: boolean } {
+export function parseCommandModes(content: string): { scope: CommandScope; scopes: Array<Exclude<CommandScope, "all">>; explicit: boolean } {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  if (!match) return { scope: "all", explicit: false };
+  if (!match) return { scope: "all", scopes: [], explicit: false };
   for (const line of match[1].split(/\r?\n/)) {
     const pair = line.match(/^\s*modes\s*:\s*(.*)$/i);
-    if (pair) return { scope: normalizeCommandScope(pair[1].trim().replace(/^["']|["']$/g, "")), explicit: true };
+    if (pair) {
+      const raw = pair[1].trim().replace(/^\[|\]$/g, "").replace(/["']/g, "");
+      const scopes = normalizeCommandScopes(raw);
+      return { scope: scopes.length === 1 ? scopes[0] : scopes.length === 0 ? "all" : scopes[0], scopes, explicit: true };
+    }
   }
-  return { scope: "all", explicit: false };
+  return { scope: "all", scopes: [], explicit: false };
 }
 
 export function parseCommandFile(fileName: string, content: string, filePath: string): CustomSlashCommand | null {
-  const baseName = fileName.replace(/\.(md|txt)$/, "").toLowerCase();
+  const baseName = fileName.replace(/\.(md|txt)$/i, "").toLowerCase();
   if (!VALID_COMMAND_NAME.test(baseName)) return null;
   const commandName = baseName.startsWith("/") ? baseName : `/${baseName}`;
 
@@ -454,7 +471,7 @@ export function parseCommandFile(fileName: string, content: string, filePath: st
       const k = key.trim().toLowerCase();
       if (k === "name") name = val;
       if (k === "description" || k === "desc") description = val;
-      if (k === "mode" && (val === "plan" || val === "ask" || val === "auto")) {
+      if (k === "mode" && (val === "plan" || val === "ask" || val === "auto" || val === "full")) {
         mode = val;
       }
     }
@@ -471,6 +488,7 @@ export function parseCommandFile(fileName: string, content: string, filePath: st
     source: "project",
     filePath,
     scope: parseCommandModes(content).scope,
+    scopes: parseCommandModes(content).scopes,
   };
 }
 
@@ -484,13 +502,13 @@ export function substituteCommandPlaceholders(
   }
 ): string {
   let result = template;
-  result = result.replace(/\{\{input\}\}/gi, variables.input || "");
+  result = result.replace(/\{\{input\}\}/gi, () => variables.input || "");
   // $ARGUMENTS is the Claude-Code convention several bundled commands were
   // written with — treat it as an alias of {{input}} so both styles expand.
-  result = result.replace(/\$ARGUMENTS/g, variables.input || "");
-  result = result.replace(/\{\{activeFile\}\}/gi, variables.activeFile || "the current workspace files");
-  result = result.replace(/\{\{gitBranch\}\}/gi, variables.gitBranch || "main");
-  result = result.replace(/\{\{diffSummary\}\}/gi, variables.diffSummary || "no current changes");
+  result = result.replace(/\$ARGUMENTS/g, () => variables.input || "");
+  result = result.replace(/\{\{activeFile\}\}/gi, () => variables.activeFile || "the current workspace files");
+  result = result.replace(/\{\{gitBranch\}\}/gi, () => variables.gitBranch || "main");
+  result = result.replace(/\{\{diffSummary\}\}/gi, () => variables.diffSummary || "no current changes");
   return result.trim();
 }
 
@@ -506,7 +524,7 @@ export async function expandSlashCommand(
   scope?: Exclude<CommandScope, "all">
 ): Promise<string> {
   const raw = (request || "").trimStart();
-  const match = raw.match(/^\/([a-z0-9][a-z0-9_-]{0,31})\b[ \t]*([\s\S]*)$/);
+  const match = raw.match(/^\/([a-z0-9][a-z0-9_-]{0,31})\b[ \t]*([\s\S]*)$/i);
   if (!match) return request;
   const name = match[1].toLowerCase();
   const input = (match[2] || "").trim();

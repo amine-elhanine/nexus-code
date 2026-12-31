@@ -27,6 +27,12 @@ export function AttachmentPreviewModal({
 
   useEffect(() => {
     let cancelled = false;
+    setStatus("loading");
+    setError("");
+    setBlobUrl(null);
+    setText("");
+    setSheets([]);
+    setActiveSheet(0);
     const trackUrl = (url: string) => {
       urlsRef.current.push(url);
       return url;

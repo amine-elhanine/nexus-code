@@ -326,8 +326,9 @@ async function parsePptx(buffer: Buffer, describeImage?: ImageDescriber, onStatu
   let slideNo = 0;
   const targets = slideTargets.length ? slideTargets : ["slides/slide1.xml"];
   for (const target of targets) {
-    const path = target.startsWith("ppt/") ? target : `ppt/${target.replace(/^\//, "")}`;
-    const file = zip.file(path);
+    const cleanTarget = target.replace(/^\/+/, "");
+    const slidePath = cleanTarget.startsWith("ppt/") ? cleanTarget : `ppt/${cleanTarget}`;
+    const file = zip.file(slidePath);
     if (!file) continue;
     slideNo++;
     const xml = String(await file.async("string"));
@@ -635,10 +636,12 @@ export async function parseToMarkdown(buffer: Buffer, filename: string, options?
       parsed = parseCsv(buffer, "\t");
       break;
     case "xlsx":
-    case "xls":
-    case "ods":
       parsed = await parseWorkbook(buffer, filename);
       break;
+    case "xls":
+      throw new Error(`Legacy binary .xls spreadsheets are not supported directly ("${filename}"). Please convert it to .xlsx or .csv and re-upload.`);
+    case "ods":
+      throw new Error(`OpenDocument .ods spreadsheets are not supported directly ("${filename}"). Please export it to .xlsx or .csv and re-upload.`);
     case "html":
     case "htm":
       parsed = parseHtml(buffer);

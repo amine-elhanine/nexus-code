@@ -2,6 +2,7 @@ import { tool } from "./agentcore/tools.js";
 import { z } from "zod";
 import { decodeHtmlEntities } from "./html-text.js";
 import { assertPublicHttpUrl } from "./net-guard.js";
+import { vaultService } from "./vault/vault-service.js";
 
 function cleanHtmlToText(html: string): string {
   // Strip script and style blocks
@@ -95,6 +96,8 @@ export type BrowserActInput = {
   key?: string;
   /** Scroll direction. */
   direction?: "up" | "down" | "top" | "bottom";
+  /** Optional batch of up to 10 sequential actions to execute in a single turn. */
+  steps?: Array<Omit<BrowserActInput, "steps">>;
 };
 
 export type AgentBrowser = {
@@ -180,7 +183,11 @@ export function createBrowserTools(_projectRoot?: string, opts?: { renderedInspe
           await assertPublicHttpUrl(safeUrl);
         }
       } catch (err: any) {
-        return `URL blocked: ${err instanceof Error ? err.message : String(err)}`;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/Could not resolve/i.test(msg)) {
+          return `Failed to inspect ${url}: ${msg}`;
+        }
+        return `URL blocked: ${msg}`;
       }
       // Prefer the rendered agent window (real Chromium with JS) when one is
       // wired in; fall back to plain fetch if it fails or isn't available
@@ -212,7 +219,7 @@ export function createBrowserTools(_projectRoot?: string, opts?: { renderedInspe
           const rawBody = (await response.text()).slice(0, 2_000_000);
 
           if (contentType.includes("application/json")) {
-            return `[HTTP ${response.status} ${response.statusText} (${durationMs}ms)]\nContent-Type: ${contentType}\n\nJSON Body:\n${rawBody.slice(0, 4000)}`;
+            return vaultService.redactSecrets(`[HTTP ${response.status} ${response.statusText} (${durationMs}ms)]\nContent-Type: ${contentType}\n\nJSON Body:\n${rawBody.slice(0, 4000)}`);
           }
 
           const { title, headings, buttons, links, inputs } = extractHeadingsAndControls(rawBody);
@@ -236,7 +243,7 @@ export function createBrowserTools(_projectRoot?: string, opts?: { renderedInspe
           }
 
           report += `Visible Page Text Content (Excerpt):\n----------------------------------------\n${textContent}\n----------------------------------------`;
-          return report;
+          return vaultService.redactSecrets(report);
         } finally {
           clearTimeout(timeoutId);
         }
@@ -244,7 +251,7 @@ export function createBrowserTools(_projectRoot?: string, opts?: { renderedInspe
         if (error.name === "AbortError") {
           return `Failed to inspect ${url}: Request timed out after 10 seconds. Verify the server is running on that port.`;
         }
-        return `Failed to inspect ${url}: ${error instanceof Error ? error.message : String(error)}`;
+        return vaultService.redactSecrets(`Failed to inspect ${url}: ${error instanceof Error ? error.message : String(error)}`);
       }
     },
     {
@@ -288,12 +295,14 @@ export function createBrowserTools(_projectRoot?: string, opts?: { renderedInspe
           const durationMs = Date.now() - startTime;
           const resText = (await response.text()).slice(0, 2_000_000);
 
-          return `[HTTP ${response.status} ${response.statusText} (${durationMs}ms)]\nHeaders: ${JSON.stringify(Object.fromEntries(response.headers.entries()), null, 2)}\n\nResponse Body:\n${resText.slice(0, 4000)}`;
+          return vaultService.redactSecrets(
+            `[HTTP ${response.status} ${response.statusText} (${durationMs}ms)]\nHeaders: ${JSON.stringify(Object.fromEntries(response.headers.entries()), null, 2)}\n\nResponse Body:\n${resText.slice(0, 4000)}`
+          );
         } finally {
           clearTimeout(timeoutId);
         }
       } catch (error: any) {
-        return `API Request to ${url} failed: ${error instanceof Error ? error.message : String(error)}`;
+        return vaultService.redactSecrets(`API Request to ${url} failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     },
     {
@@ -315,55 +324,89 @@ export function createBrowserTools(_projectRoot?: string, opts?: { renderedInspe
     extraTools.push(
       tool(
         async (input: BrowserActInput) => {
-          // Only research actions (opening pages / reading rendered text)
-          // consume the Home research budget — clicks/fills are interaction.
-          const action = String((input as BrowserActInput)?.action || "").trim().toLowerCase();
-          if (action === "navigate") {
-            const rawUrl = String((input as BrowserActInput)?.url || "").trim();
-            if (!rawUrl) return "Browser action failed: navigate requires a URL.";
-            const targetUrl = normalizeUrl(rawUrl);
-            let parsed: URL;
-            try {
-              parsed = new URL(targetUrl);
-            } catch {
-              return `Browser action failed: invalid URL "${rawUrl}".`;
-            }
-            if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-              return `Browser action failed: unsupported protocol "${parsed.protocol}". Only http(s) URLs are allowed.`;
-            }
-            if (!isLoopbackHostname(parsed.hostname)) {
+          const runOne = async (step: BrowserActInput): Promise<string> => {
+            const action = String(step?.action || "").trim().toLowerCase();
+            if (action === "navigate") {
+              const rawUrl = String(step?.url || "").trim();
+              if (!rawUrl) return "Browser action failed: navigate requires a URL.";
+              let targetUrl: string;
+              let parsed: URL;
               try {
-                await assertPublicHttpUrl(targetUrl);
-              } catch (err) {
-                return `Browser action failed: ${err instanceof Error ? err.message : String(err)}`;
+                targetUrl = normalizeUrl(rawUrl);
+                parsed = new URL(targetUrl);
+              } catch {
+                return `Browser action failed: invalid URL "${rawUrl}".`;
               }
+              if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+                return `Browser action failed: unsupported protocol "${parsed.protocol}". Only http(s) URLs are allowed.`;
+              }
+              if (!isLoopbackHostname(parsed.hostname)) {
+                try {
+                  await assertPublicHttpUrl(targetUrl);
+                } catch (err) {
+                  return `Browser action failed: ${err instanceof Error ? err.message : String(err)}`;
+                }
+              }
+              step = { ...step, url: targetUrl };
             }
-            input = { ...input, url: targetUrl };
+            if (action === "navigate" || action === "text") {
+              const guard = opts?.beforeRead?.("browser_act");
+              if (guard) return guard;
+            }
+            try {
+              return await agentBrowser.act(step);
+            } catch (error: any) {
+              return `Browser action failed: ${error instanceof Error ? error.message : String(error)}`;
+            }
+          };
+
+          if (Array.isArray(input.steps) && input.steps.length > 0) {
+            const first = input.steps[0];
+            const hasTopLevelParams =
+              input.url !== undefined ||
+              input.target !== undefined ||
+              input.value !== undefined ||
+              input.key !== undefined ||
+              input.direction !== undefined;
+            const topDiffersFromFirst =
+              Boolean(input.action) &&
+              (hasTopLevelParams || String(input.action).toLowerCase() !== String(first?.action || "").toLowerCase());
+            const queue: BrowserActInput[] = topDiffersFromFirst
+              ? [{ action: input.action, target: input.target, value: input.value, url: input.url, openInBrowser: input.openInBrowser, key: input.key, direction: input.direction }, ...input.steps.slice(0, 9)]
+              : input.steps.slice(0, 10);
+            const results: string[] = [];
+            for (let i = 0; i < queue.length; i++) {
+              const out = await runOne(queue[i]);
+              results.push(`[Step ${i + 1}: ${queue[i].action}] ${out}`);
+              if (out.startsWith("Browser action failed:") || out.includes("needs_human")) break;
+            }
+            return results.join("\n\n");
           }
-          if (action === "navigate" || action === "text") {
-            const guard = opts?.beforeRead?.("browser_act");
-            if (guard) return guard;
-          }
-          try {
-            return await agentBrowser.act(input);
-          } catch (error: any) {
-            return `Browser action failed: ${error instanceof Error ? error.message : String(error)}`;
-          }
+          return await runOne(input);
         },
         {
           name: "browser_act",
           description:
-            "Drives the built-in browser (hidden in-app webview sharing the Browser tab session — no separate window). Workflow: snapshot first to get element refs (e3, e7…), then click/fill/type against refs. Actions: snapshot (list interactive elements), click (buttons/links/checkboxes), fill (set input/textarea/select value, React-safe), type (append keystrokes), press (Enter/Escape/Tab/arrows via key), scroll (direction up/down/top/bottom), navigate (open URL), back, reload, text (full rendered text), screenshot (saves PNG under .nexus/browser/ for the user + returns page title and rendered-text excerpt for agent verification). Set openInBrowser=true when the user asked to see a running project so the Browser pane opens and follows even in headless mode. Refs expire after navigation or DOM changes — snapshot again when an action reports a missing ref.",
+            "Drives the built-in browser (or headless CDP fallback when no window is attached). Workflow: snapshot first to get element refs (e3, e7…), then click/fill/type against refs. Supports single actions OR a `steps` array (up to 10 sequential actions in one turn). Actions: snapshot, click, fill, type, press, scroll, navigate, back, reload, text, screenshot. Set openInBrowser=true when the user asked to see a running project. Refs expire after navigation or DOM changes.",
           schema: z.object({
             action: z
               .enum(["snapshot", "click", "fill", "type", "press", "scroll", "navigate", "back", "reload", "text", "screenshot"])
-              .describe("The interaction to perform"),
+              .describe("The interaction to perform (or first step when steps is provided)"),
             target: z.string().optional().describe("Element ref (e3), CSS selector, or visible text for click/fill/type/scroll"),
             value: z.string().optional().describe("Text for fill/type"),
             url: z.string().optional().describe("URL for navigate"),
             openInBrowser: z.boolean().optional().describe("Open/follow this page in the built-in Browser pane, even when headless mode is on; use when the user asks to see a running local app."),
             key: z.string().optional().describe("Key name for press (Enter, Escape, Tab, ArrowUp, ArrowDown, ArrowLeft, ArrowRight)"),
             direction: z.enum(["up", "down", "top", "bottom"]).optional().describe("Scroll direction"),
+            steps: z.array(z.object({
+              action: z.enum(["snapshot", "click", "fill", "type", "press", "scroll", "navigate", "back", "reload", "text", "screenshot"]),
+              target: z.string().optional(),
+              value: z.string().optional(),
+              url: z.string().optional(),
+              openInBrowser: z.boolean().optional(),
+              key: z.string().optional(),
+              direction: z.enum(["up", "down", "top", "bottom"]).optional(),
+            })).max(10).optional().describe("Optional batch of up to 10 sequential browser actions to run in a single turn (stops on error or needs_human)."),
           }),
         }
       )

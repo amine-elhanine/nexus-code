@@ -243,6 +243,10 @@ export function watchRepoMapRoot(projectRoot: string): void {
       if (f.startsWith(".nexus/") || f === ".nexus" || f.startsWith(".git/")) return;
       memFileCache.delete(root);
     });
+    watcher.on("error", () => {
+      try { watcher.close(); } catch { /* ignore */ }
+      activeWatchers.delete(root);
+    });
     watcher.unref?.();
     activeWatchers.set(root, watcher);
   } catch {

@@ -139,71 +139,112 @@ const MAX_SAFE_REDIRECTS = 5;
  * Uses the undici package explicitly so the dispatcher (pinned lookup) is
  * honored regardless of the runtime's bundled fetch internals.
  */
+let sharedDefaultAgent: unknown = null;
+
+function buildPublicLookup(resolver: DnsResolver) {
+  return (hostname: string, opts: any, callback: any) => {
+    resolver(hostname)
+      .then((addresses) => {
+        if (!addresses.length) {
+          callback(new Error(`Could not resolve "${hostname}"`));
+          return;
+        }
+        if (addresses.some((entry) => addressIsPrivate(entry.address) || isBlockedHostname(hostname))) {
+          callback(new Error("This address is local or private — only public websites can be fetched."));
+          return;
+        }
+        if (opts?.all) {
+          callback(null, addresses.map((a) => ({ address: a.address, family: a.family })));
+        } else {
+          const wanted = opts?.family ? addresses.find((a) => a.family === opts.family) ?? addresses[0] : addresses[0];
+          callback(null, wanted.address, wanted.family);
+        }
+      })
+      .catch((error) => callback(error instanceof Error ? error : new Error(String(error))));
+  };
+}
+
 export async function safePublicFetch(
   raw: string,
-  options: { headers?: Record<string, string>; timeoutMs?: number; resolve?: DnsResolver; method?: string; body?: string } = {}
+  options: {
+    headers?: Record<string, string>;
+    timeoutMs?: number;
+    resolve?: DnsResolver;
+    method?: string;
+    body?: string;
+    followRedirects?: boolean;
+    signal?: AbortSignal;
+  } = {}
 ): Promise<Response> {
   const { fetch: undiciFetch, Agent } = await import("undici");
   const resolver = options.resolve ?? defaultResolver;
   // Connect-time guard: every socket this agent opens re-checks the resolved
   // addresses, so DNS rebinding between URL validation and connect fails here.
-  const agent = new Agent({
-    connect: {
-      lookup: (hostname: string, opts: any, callback: any) => {
-        resolver(hostname)
-          .then((addresses) => {
-            if (!addresses.length) {
-              callback(new Error(`Could not resolve "${hostname}"`));
-              return;
-            }
-            if (addresses.some((entry) => addressIsPrivate(entry.address) || isBlockedHostname(hostname))) {
-              callback(new Error("This address is local or private — only public websites can be fetched."));
-              return;
-            }
-            // Hand undici the validated addresses only.
-            callback(null, addresses.map((a) => ({ address: a.address, family: a.family })));
-          })
-          .catch((error) => callback(error instanceof Error ? error : new Error(String(error))));
-      },
-    },
-  });
+  const isCustomResolver = Boolean(options.resolve);
+  let agent: any;
+  if (isCustomResolver) {
+    agent = new Agent({ connect: { lookup: buildPublicLookup(resolver) } });
+  } else {
+    if (!sharedDefaultAgent) {
+      sharedDefaultAgent = new Agent({ connect: { lookup: buildPublicLookup(defaultResolver) } });
+    }
+    agent = sharedDefaultAgent;
+  }
+  const closeCustomAgent = () => {
+    if (isCustomResolver && agent?.close) {
+      void Promise.resolve(agent.close()).catch(() => {});
+    }
+  };
 
-  let current = await assertPublicHttpUrl(raw, resolver);
+  let current: URL;
+  try {
+    current = await assertPublicHttpUrl(raw, resolver);
+  } catch (err) {
+    closeCustomAgent();
+    throw err;
+  }
   let activeHeaders = options.headers ? { ...options.headers } : undefined;
   const timeoutMs = options.timeoutMs ?? 15_000;
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop++) {
-    const response = await undiciFetch(current, {
-      method: options.method ?? "GET",
-      headers: activeHeaders,
-      body: options.body,
-      redirect: "manual",
-      dispatcher: agent,
-      signal: timeoutSignal,
-    } as never);
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get("location");
-      if (!location) return response as unknown as Response;
-      try {
-        await response.body?.cancel();
-      } catch { /* body already consumed */ }
-      const next = new URL(location, current);
-      const validatedNext = await assertPublicHttpUrl(next.toString(), resolver);
-      // Strip credential headers when redirecting across origins so a public
-      // endpoint cannot bounce an Authorization/Cookie header to a third party.
-      if (activeHeaders && validatedNext.origin !== current.origin) {
-        const stripped: Record<string, string> = {};
-        for (const [k, v] of Object.entries(activeHeaders)) {
-          if (!/^(authorization|proxy-authorization|cookie)$/i.test(k)) {
-            stripped[k] = v;
+  const combinedSignal = options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
+  try {
+    for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop++) {
+      const response = await undiciFetch(current, {
+        method: options.method ?? "GET",
+        headers: activeHeaders,
+        body: options.body,
+        redirect: "manual",
+        dispatcher: agent,
+        signal: combinedSignal,
+      } as never);
+      if (response.status >= 300 && response.status < 400) {
+        if (options.followRedirects === false) return response as unknown as Response;
+        const location = response.headers.get("location");
+        if (!location) return response as unknown as Response;
+        try {
+          await response.body?.cancel();
+        } catch { /* body already consumed */ }
+        const next = new URL(location, current);
+        const validatedNext = await assertPublicHttpUrl(next.toString(), resolver);
+        // Strip credential headers when redirecting across origins so a public
+        // endpoint cannot bounce an Authorization/Cookie header to a third party.
+        if (activeHeaders && validatedNext.origin !== current.origin) {
+          const stripped: Record<string, string> = {};
+          for (const [k, v] of Object.entries(activeHeaders)) {
+            if (!/^(authorization|proxy-authorization|cookie)$/i.test(k)) {
+              stripped[k] = v;
+            }
           }
+          activeHeaders = stripped;
         }
-        activeHeaders = stripped;
+        current = validatedNext;
+        continue;
       }
-      current = validatedNext;
-      continue;
+      return response as unknown as Response;
     }
-    return response as unknown as Response;
+    throw new Error(`Too many redirects (${MAX_SAFE_REDIRECTS}) while fetching a public URL.`);
+  } catch (err) {
+    closeCustomAgent();
+    throw err;
   }
-  throw new Error(`Too many redirects (${MAX_SAFE_REDIRECTS}) while fetching a public URL.`);
 }

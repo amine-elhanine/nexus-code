@@ -71,12 +71,18 @@ export function createAgentEventSink(options: AgentEventSinkOptions) {
   let rafId: number | null = null;
   let dirtyLiveEvents = false;
   let pendingTokens: Record<string, string> = {};
+  let disposed = false;
 
   function flushPending(): void {
     if (rafId !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(rafId);
     }
     rafId = null;
+    if (disposed) {
+      dirtyLiveEvents = false;
+      pendingTokens = {};
+      return;
+    }
     if (dirtyLiveEvents) {
       dirtyLiveEvents = false;
       options.setLiveEvents(liveEventsRef.current);
@@ -109,7 +115,8 @@ export function createAgentEventSink(options: AgentEventSinkOptions) {
     });
   }
 
-  return function handleEvent(event: import("../types.js").AgentEvent): void {
+  const handleEvent = function handleEvent(event: import("../types.js").AgentEvent): void {
+    if (disposed) return;
     const bucket = event.sessionId || "unknown";
 
     if (event.type === "thinking") {
@@ -207,5 +214,17 @@ export function createAgentEventSink(options: AgentEventSinkOptions) {
 
     liveEventsRef.current = pushLiveEvent(liveEventsRef.current, bucket, item);
     options.setLiveEvents(liveEventsRef.current);
+  } as ((event: import("../types.js").AgentEvent) => void) & { dispose: () => void };
+
+  handleEvent.dispose = () => {
+    disposed = true;
+    if (rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = null;
+    dirtyLiveEvents = false;
+    pendingTokens = {};
   };
+
+  return handleEvent;
 }

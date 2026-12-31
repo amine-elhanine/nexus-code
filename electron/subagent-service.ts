@@ -7,9 +7,11 @@ import { createChatModel } from "./providers.js";
 import { createCodeIntelligenceTools } from "./code-tools.js";
 import { getAgentBackend, getRunAbortSignal } from "./command-service.js";
 import { createFilesystemTools } from "./agentcore/builtin-file-tools.js";
+import type { AgentBackend } from "./agentcore/backend.js";
 import { withRateLimitRetry, createProgressTracker, sanitizeResumeCheckpoint } from "./rate-limit.js";
 import { StreamUsageTracker } from "./context-service.js";
 import { loopPreventionMiddleware } from "./loop-prevention.js";
+import { createVaultRedactionMiddleware } from "./vault/vault-tools.js";
 import type { PluginMode } from "./plugin-manifest.js";
 import type { ProviderConfig } from "./store.js";
 import type { AgentUsage } from "./agent-service.js";
@@ -229,6 +231,7 @@ export type SubagentItem = {
   id: string;
   role: SubagentRole;
   task: string;
+  model?: string;
   status: "running" | "completed" | "failed";
   steps: SubagentStep[];
   output?: string;
@@ -587,8 +590,13 @@ export async function executeSubagentTask(options: {
   signal?: AbortSignal;
   /** Optional override for retry backoff base delay (primarily for tests). */
   retryBaseDelayMs?: number;
+  /** Optional allowlist of tool names exposed to this subagent. */
+  toolset?: string[];
+  /** Optional model name override for this subagent call. */
+  modelOverride?: string;
 }): Promise<string> {
-  const { role, task, projectRoot, provider, modelName, projectRecord, mcpTools, skills, skillListings, skillsBackend, onEvent, isCancelled, runId } = options;
+  const { role, task, projectRoot, provider, projectRecord, mcpTools, skills, skillListings, skillsBackend, onEvent, isCancelled, runId } = options;
+  const modelName = options.modelOverride?.trim() || options.modelName;
   const signal = options.signal ?? (runId ? getRunAbortSignal(runId) : undefined);
   const availableAgents = getAvailableAgents(projectRoot, options.mode);
   const config = (SUBAGENT_CONFIGS as any)[role] || availableAgents.get(role) || SUBAGENT_CONFIGS.researcher;
@@ -607,9 +615,11 @@ export async function executeSubagentTask(options: {
     id: subagentId,
     role,
     task,
+    model: modelName,
     status: "running",
     steps: [],
   };
+  const usage = new StreamUsageTracker();
 
   onEvent?.({ type: "subagent_start", subagent: { ...subagentItem } });
 
@@ -621,6 +631,11 @@ export async function executeSubagentTask(options: {
       runId,
       fullAccess: options.fullAccess,
     });
+    if (config.readOnly && skillsBackend?.mounts) {
+      for (const [route, mountBackend] of Object.entries(skillsBackend.mounts)) {
+        if (!backend.mounts[route]) backend.mount(route, mountBackend as AgentBackend);
+      }
+    }
 
     const client = options.clientOverride ?? await createChatModel(provider, modelName, {
       reasoningEffort: options.reasoningEffort,
@@ -629,8 +644,8 @@ export async function executeSubagentTask(options: {
     const codeTools = options.mode === "home"
       ? rawCodeTools.filter((t) => t.name === "grep_search" || t.name === "read_file_range")
       : rawCodeTools;
-    // Read-only subagents MUST stay on the read-only backend; never swap in
-    // the parent's writable composite/skills backend.
+    // Read-only subagents MUST stay on the read-only backend (with read-only
+    // skill mounts copied above); never swap in the parent's writable backend.
     const fileTools = createFilesystemTools(config.readOnly ? backend : (skillsBackend || backend));
     const mergedTools: AgentTool[] = [
       ...fileTools,
@@ -639,8 +654,10 @@ export async function executeSubagentTask(options: {
       ...(config.readOnly ? [] : (mcpTools || [])),
     ];
     const seenToolNames = new Set<string>();
+    const toolAllow = options.toolset?.length ? new Set(options.toolset.map((n) => String(n).trim()).filter(Boolean)) : null;
     const tools = mergedTools.filter((t) => {
       if (!t?.name || seenToolNames.has(t.name)) return false;
+      if (toolAllow && !toolAllow.has(t.name)) return false;
       seenToolNames.add(t.name);
       return true;
     });
@@ -648,7 +665,6 @@ export async function executeSubagentTask(options: {
     // Bounded autonomy: honor per-role recursionLimit without arbitrary starvation,
     // while still preventing runaway loops in delegated subtasks.
     const stepBudget = Math.max(config.recursionLimit ?? 25, 25);
-    const usage = new StreamUsageTracker();
 
     // Mirrors the main agent: a provider 429 or dropped connection during a
     // delegated task must not fail the whole parent run, so the loop is
@@ -684,6 +700,7 @@ export async function executeSubagentTask(options: {
         messages: runMessages,
         tools,
         middleware: [
+          createVaultRedactionMiddleware(),
           loopPreventionMiddleware({ autonomous: true, general: options.mode === "home" }),
           ...(subagentHooksMw ? [subagentHooksMw] : []),
         ],
@@ -778,6 +795,9 @@ export async function executeSubagentTask(options: {
     const errorMsg = error instanceof Error ? error.message : String(error);
     subagentItem.status = "failed";
     subagentItem.output = `Subagent failed: ${errorMsg}`;
+    if (usage.inputTokens > 0 || usage.outputTokens > 0) {
+      subagentItem.usage = calculateAgentUsage(usage.inputTokens, usage.outputTokens, modelName, usage.cacheReadTokens, usage.cacheCreationTokens);
+    }
     onEvent?.({ type: "subagent_finish", subagent: { ...subagentItem } });
     return `[Subagent: ${config.title} Failed]\n${errorMsg}`;
   } finally {
@@ -814,35 +834,83 @@ export function createSubagentDelegationTool(options: {
   signal?: AbortSignal;
 }) {
   return tool(
-    async ({ role, task }: { role: SubagentRole; task: string }) => {
-      return await executeSubagentTask({
-        role,
-        task,
-        projectRoot: options.projectRoot,
-        provider: options.getProvider ? options.getProvider() : options.provider,
-        modelName: options.getModelName ? options.getModelName() : options.modelName,
-        projectRecord: options.projectRecord,
-        mcpTools: options.mcpTools,
-        skills: options.skills,
-        skillListings: options.skillListings,
-        skillsBackend: options.skillsBackend,
-        onEvent: options.onEvent,
-        isCancelled: options.isCancelled,
-        runId: options.runId,
-        fullAccess: options.fullAccess,
-        reasoningEffort: options.reasoningEffort,
-        mode: options.mode,
-        extraTools: options.extraTools,
-        clientOverride: options.clientOverride,
-        signal: options.signal,
-      });
+    async ({
+      role,
+      task,
+      model,
+      toolset,
+      tasks,
+    }: {
+      role?: SubagentRole;
+      task?: string;
+      model?: string;
+      toolset?: string[];
+      tasks?: Array<{ role: SubagentRole; task: string; model?: string; toolset?: string[] }>;
+    }) => {
+      const runSingle = (spec: { role: SubagentRole; task: string; model?: string; toolset?: string[] }) =>
+        executeSubagentTask({
+          role: spec.role,
+          task: spec.task,
+          projectRoot: options.projectRoot,
+          provider: options.getProvider ? options.getProvider() : options.provider,
+          modelName: options.getModelName ? options.getModelName() : options.modelName,
+          modelOverride: spec.model,
+          toolset: spec.toolset,
+          projectRecord: options.projectRecord,
+          mcpTools: options.mcpTools,
+          skills: options.skills,
+          skillListings: options.skillListings,
+          skillsBackend: options.skillsBackend,
+          onEvent: options.onEvent,
+          isCancelled: options.isCancelled,
+          runId: options.runId,
+          fullAccess: options.fullAccess,
+          reasoningEffort: options.reasoningEffort,
+          mode: options.mode,
+          extraTools: options.extraTools,
+          clientOverride: options.clientOverride,
+          signal: options.signal,
+        });
+
+      if (Array.isArray(tasks) && tasks.length > 0) {
+        const batch = tasks.slice(0, MAX_SUBAGENTS_PER_RUN);
+        const available = getAvailableAgents(options.projectRoot, options.mode);
+        const isReadOnlyRole = (r: string) => {
+          const cfg = (SUBAGENT_CONFIGS as any)[r] || available.get(r) || SUBAGENT_CONFIGS.researcher;
+          return Boolean(cfg?.readOnly);
+        };
+        const readOnlySpecs = batch.filter((s) => isReadOnlyRole(s.role));
+        const mutatingSpecs = batch.filter((s) => !isReadOnlyRole(s.role));
+        const outputs: string[] = [];
+        if (readOnlySpecs.length > 0) {
+          const roResults = await Promise.all(readOnlySpecs.map((s) => runSingle(s)));
+          outputs.push(...roResults);
+        }
+        for (const spec of mutatingSpecs) {
+          outputs.push(await runSingle(spec));
+        }
+        return outputs.join("\n\n---\n\n");
+      }
+
+      if (!role || !task) {
+        return "delegate_task requires either { role, task } or a non-empty `tasks` array.";
+      }
+      return await runSingle({ role, task, model, toolset });
     },
     {
       name: "delegate_task",
-      description: `Delegate a focused sub-task to a specialized engineering subagent. Read-only specialists may run concurrently, but only one write-capable subagent may modify the workspace at a time. ${getAllSubagentRoles(options.projectRoot).length} specialist roles are available — the full catalog with each role's purpose is in your system instructions under "SPECIALIST SUBAGENTS".`,
+      description: `Delegate a focused sub-task (or up to ${MAX_SUBAGENTS_PER_RUN} parallel read-only sub-tasks via \`tasks\`) to specialized engineering subagents. Supports optional per-task \`model\` override and \`toolset\` allowlist. Only one write-capable subagent modifies the workspace at a time. ${getAllSubagentRoles(options.projectRoot).length} specialist roles are available — see "SPECIALIST SUBAGENTS" in your instructions.`,
       schema: z.object({
-        role: z.string().min(1).describe(`The specialized subagent role to execute the task. Pick from the SPECIALIST SUBAGENTS catalog in your instructions (e.g. 'architect', 'code-reviewer', 'security-reviewer', 'build-error-resolver', 'researcher').`),
-        task: z.string().min(1).max(4_000).describe("Clear, focused instructions for the subagent describing what to find, design, test, review, or implement. Maximum 4,000 characters."),
+        role: z.string().min(1).optional().describe("Specialized subagent role (for single-task delegation)."),
+        task: z.string().min(1).max(4_000).optional().describe("Clear, focused instructions for the subagent (max 4,000 chars)."),
+        model: z.string().optional().describe("Optional model name override for this subagent."),
+        toolset: z.array(z.string()).optional().describe("Optional allowlist of tool names the subagent may use."),
+        tasks: z.array(z.object({
+          role: z.string().min(1),
+          task: z.string().min(1).max(4_000),
+          model: z.string().optional(),
+          toolset: z.array(z.string()).optional(),
+        })).max(MAX_SUBAGENTS_PER_RUN).optional().describe(`Run up to ${MAX_SUBAGENTS_PER_RUN} subagent tasks in one call (read-only tasks run in parallel).`),
       }),
     }
   );
